@@ -620,6 +620,11 @@ interface BatonUi {
    * 한도는 `confirm`과 같아요.
    */
   input(options: InputOptions): Promise<string | null>;
+  /**
+   * 주소를 기본 브라우저로 열어요. 권한이 필요 없고 `http`, `https` 주소만 돼요. 이 확장이 연 서버는 바로 열고,
+   * 다른 주소는 Baton이 주소를 보여주며 매번 물어봐요. 열면 `true`, 취소하면 `false`예요.
+   */
+  openUrl(url: string | URL): Promise<boolean>;
 }
 
 /** 편집기에서 앞에 보이는 파일이에요. 내용은 없어요. */
@@ -893,6 +898,47 @@ interface BatonSocket {
   connect(options: SocketOptions): Promise<Socket>;
 }
 
+/** 서버가 보여줄 폴더예요. */
+interface ServerFiles {
+  /** 열린 폴더부터 `/`로 나눠 적은 폴더의 경로예요. 폴더 전체는 `""`예요. */
+  dir: string;
+  /** 없는 주소를 `Accept`에 `text/html`이 있는 `GET`, `HEAD`로 열면 대신 보낼, `dir` 안의 파일이에요. 예: `"index.html"`. */
+  fallback?: string;
+}
+
+/** `baton.server.start`의 설정이에요. `files`와 `fetch` 중 하나는 있어야 해요. */
+interface ServerOptions {
+  /** 1024~65535의 정수예요. 없으면 비어 있는 포트를 써요. */
+  port?: number;
+  /** 보여줄 폴더예요. 글로 적으면 `dir`이에요. `files.read` 권한으로 읽을 수 있는 파일만 나가요. */
+  files?: string | ServerFiles;
+  /**
+   * 요청에 답하는 함수예요. `null`(또는 `undefined`)을 주면 "내 것이 아님"이에요.
+   * 오류를 던지면 상대는 500을 받아요. `GET`과 `HEAD`는 파일이 없을 때만 불러요.
+   */
+  fetch?: (request: Request) => Response | null | undefined | Promise<Response | null | undefined>;
+}
+
+/** 이 컴퓨터에서만 접속할 수 있는 웹 서버예요. `baton.server.start`로만 만들어요. */
+interface Server {
+  /** `"http://127.0.0.1:3000"`처럼 끝에 `/`가 없는 주소예요. */
+  readonly url: string;
+  readonly port: number;
+  /** `close`를 불렀으면 `true`예요. */
+  readonly closed: boolean;
+  /** 서버를 닫아요. 여러 번 불러도 돼요. */
+  close(): Promise<void>;
+}
+
+/** `server` 권한이 필요해요. */
+interface BatonServer {
+  /**
+   * `127.0.0.1`에 웹 서버를 열어요. 확장마다 4개까지이고, 확장이 멈추면 모두 닫혀요.
+   * 다른 기기와 다른 사이트의 요청은 거절해요.
+   */
+  start(options: ServerOptions): Promise<Server>;
+}
+
 /** Baton이 주는 모든 것이에요. 바꿀 수 없어요. 실패한 요청은 이유가 적힌 `Error`를 던져요. */
 interface BatonApi {
   /** extension.json의 `contributes.code.api`와 같은 숫자예요. */
@@ -908,6 +954,7 @@ interface BatonApi {
   readonly history: BatonHistory;
   readonly secrets: BatonSecrets;
   readonly socket: BatonSocket;
+  readonly server: BatonServer;
 }
 
 /** 확장 페이지의 "기록"에 남겨요. 마지막 200개가 보이고, 하나에 1,000자까지 한 줄로 나와요. */

@@ -82,6 +82,7 @@ icon_assets!(
         RefreshCw,
         Regex,
         Replace,
+        Server,
         ReplaceAll,
         Rows2,
         ShieldCheck,

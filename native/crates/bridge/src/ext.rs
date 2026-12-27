@@ -24,6 +24,7 @@ use crate::ext_ask::{Answer, Ask, Asker, Question};
 use crate::ext_http::Http;
 use crate::ext_net::{Net, Origins};
 use crate::ext_secrets::{self, Owner, Secrets};
+use crate::ext_server::Servers;
 use crate::ext_socket::Sockets;
 use crate::ext_storage::StorageManager;
 
@@ -55,11 +56,15 @@ const ALLOWED_WINDOW_METHODS: &[&str] = &[
     "ui.toast",
     "ui.confirm",
     "ui.input",
+    "ui.openUrl",
     "editor.open",
 ];
 
 /// For the window as well, with the permission of the same name.
 const EDITOR_ACTIVE: &str = "editor.active";
+
+/// Tells the helper of a request to a web server of its script.
+const SERVER_REQUEST: &str = "server.request";
 
 const STORAGE_METHODS: &[&str] = &[
     "storage.get",
@@ -78,6 +83,9 @@ pub enum ExtEvent {
     /// never come here, and `editor.active` only with the permission.
     Request { id: u64, ext: String, method: String, params: Value },
     Log { ext: String, level: Level, text: String },
+    /// The ports of all web servers it has open now, in the order they were opened. Told after each change, except when the
+    /// extension stops: that closes them all.
+    Servers { ext: String, ports: Vec<u16> },
     /// Baton itself, not the extension, needs the user or the key store; answer with [`ExtBackend::answer`].
     Ask { id: u64, ext: String, ask: Ask },
 }
@@ -316,6 +324,10 @@ pub(crate) enum HostMsg {
     AccessDone { proc_epoch: u64, ext: String, run_id: u64, host_id: u64, folder: Option<String>, result: Result<Value, String> },
     /// Like `StorageDone`, for a web request.
     HttpDone { proc_epoch: u64, ext: String, run_id: u64, host_id: u64, result: Result<Value, String> },
+    /// The end of `server.start`, for the server `id`: its port. Comes before any request to that server.
+    ServerStarted { proc_epoch: u64, ext: String, run_id: u64, host_id: u64, id: u64, result: Result<u16, String> },
+    /// [`SERVER_REQUEST`] and its data.
+    ServerRequest { proc_epoch: u64, ext: String, run_id: u64, data: Value },
     Ask(Question),
 }
 
@@ -485,6 +497,10 @@ struct ExtEntry {
     fetches: Vec<Fetch>,
     /// Closed with the entry.
     sockets: Sockets,
+    /// Closed with the entry too.
+    servers: Servers,
+    /// Requests to them that came while it was starting.
+    requests_waiting: Vec<Value>,
     /// When it was last told of changed files, and when it is to be told next.
     files_told: Option<Instant>,
     files_due: Option<Instant>,
@@ -600,6 +616,11 @@ impl Manager {
         let asker = Asker { ext: ext.clone(), run_id, host_tx: self.host_tx.clone() };
         let sockets = Sockets::new(self.net.clone(), Origins::of_sockets(&allowed.socket, origins.clone()), asker);
         let origins = Arc::new(Origins::new(allowed.http.clone(), origins));
+        let access = Arc::new(Access::new(allowed));
+        let (host_tx, to) = (self.host_tx.clone(), ext.clone());
+        let servers = Servers::new(access.clone(), move |data| {
+            let _ = host_tx.send(HostMsg::ServerRequest { proc_epoch, ext: to.clone(), run_id, data });
+        });
         self.extensions.insert(
             ext,
             ExtEntry {
@@ -607,11 +628,13 @@ impl Manager {
                 run_id,
                 folder,
                 phase: ExtPhase::Starting { reply, deadline: Instant::now() + START_TIMEOUT },
-                access: Arc::new(Access::new(allowed)),
+                access,
                 owner,
                 origins,
                 fetches: Vec::new(),
                 sockets,
+                servers,
+                requests_waiting: Vec::new(),
                 files_told: None,
                 files_due: None,
                 editor_waiting: None,
@@ -760,6 +783,11 @@ impl Manager {
                 {
                     let _ = proc.send(&ToHost::Event { ext: ext.clone(), name: "editor.changed".into(), data });
                 }
+                for data in std::mem::take(&mut entry.requests_waiting) {
+                    if let Some(proc) = &self.process {
+                        let _ = proc.send(&ToHost::Event { ext: ext.clone(), name: SERVER_REQUEST.into(), data });
+                    }
+                }
                 let _ = self.events_tx.try_send(ExtEvent::Started { ext });
             }
             ToApp::Stopped { ext, error } => {
@@ -846,6 +874,11 @@ impl Manager {
 
                 if method.starts_with("socket.") {
                     self.start_socket(host_id, ext, &method, &params);
+                    return;
+                }
+
+                if method.starts_with("server.") {
+                    self.start_server(host_id, ext, &method, &params);
                     return;
                 }
 
@@ -938,6 +971,67 @@ impl Manager {
         entry.sockets.request(method, params, move |result| {
             let _ = host_tx.send(HostMsg::StorageDone { proc_epoch, ext, run_id, host_id, result });
         });
+    }
+
+    /// Passes a request on to the web servers of the extension.
+    fn start_server(&mut self, host_id: u64, ext: String, method: &str, params: &Value) {
+        let Some(entry) = self.extensions.get_mut(&ext) else { return };
+        if let Err(error) = entry.access.require("server") {
+            return self.answer(host_id, Err(error));
+        }
+        let result = match method {
+            "server.start" => {
+                let (proc_epoch, run_id, host_tx, to) = (entry.proc_epoch, entry.run_id, self.host_tx.clone(), ext);
+                let started = entry.servers.start(params, entry.folder.clone(), move |id, result| {
+                    let _ = host_tx.send(HostMsg::ServerStarted { proc_epoch, ext: to, run_id, host_id, id, result });
+                });
+                match started {
+                    Ok(()) => return,
+                    Err(error) => Err(error),
+                }
+            }
+            "server.respond" => entry.servers.respond(params).map(|()| Value::Null),
+            "server.close" => {
+                if entry.servers.close(params["id"].as_u64()) {
+                    self.tell_servers(&ext);
+                }
+                Ok(Value::Null)
+            }
+            _ => Err(format!("허용되지 않은 요청이에요: {method}")),
+        };
+        self.answer(host_id, result);
+    }
+
+    fn tell_servers(&self, ext: &str) {
+        if let Some(entry) = self.extensions.get(ext) {
+            let _ = self.events_tx.try_send(ExtEvent::Servers { ext: ext.to_owned(), ports: entry.servers.ports() });
+        }
+    }
+
+    /// The extension, if it is still this run of it.
+    fn run_of(&mut self, proc_epoch: u64, ext: &str, run_id: u64) -> Option<&mut ExtEntry> {
+        self.process.as_ref().filter(|proc| proc.epoch == proc_epoch)?;
+        self.extensions.get_mut(ext).filter(|entry| entry.proc_epoch == proc_epoch && entry.run_id == run_id)
+    }
+
+    fn handle_server_started(&mut self, proc_epoch: u64, ext: &str, run_id: u64, host_id: u64, id: u64, result: Result<u16, String>) {
+        let Some(entry) = self.run_of(proc_epoch, ext, run_id) else { return };
+        let result = entry.servers.started(id, result);
+        if result.is_ok() {
+            self.tell_servers(ext);
+        }
+        self.answer(host_id, result.map(|port| serde_json::json!({ "port": port })));
+    }
+
+    /// While the script is still being run, the request waits.
+    fn handle_server_request(&mut self, proc_epoch: u64, ext: String, run_id: u64, data: Value) {
+        let Some(entry) = self.run_of(proc_epoch, &ext, run_id).filter(|entry| entry.servers.is_waiting(&data)) else { return };
+        if !entry.is_running() {
+            entry.requests_waiting.retain(|request| entry.servers.is_waiting(request));
+            entry.requests_waiting.push(data);
+        } else if let Some(proc) = &self.process {
+            let _ = proc.send(&ToHost::Event { ext, name: SERVER_REQUEST.into(), data });
+        }
     }
 
     fn handle_access_done(
@@ -1151,6 +1245,12 @@ async fn run_manager(
                             entry.fetches.retain(|fetch| fetch.host_id != host_id);
                         }
                         mgr.handle_storage_done(proc_epoch, ext, run_id, host_id, result);
+                    }
+                    HostMsg::ServerStarted { proc_epoch, ext, run_id, host_id, id, result } => {
+                        mgr.handle_server_started(proc_epoch, &ext, run_id, host_id, id, result);
+                    }
+                    HostMsg::ServerRequest { proc_epoch, ext, run_id, data } => {
+                        mgr.handle_server_request(proc_epoch, ext, run_id, data);
                     }
                     HostMsg::Ask(question) => mgr.handle_question(question),
                     HostMsg::AccessDone { proc_epoch, ext, run_id, host_id, folder, result } => {
@@ -1697,6 +1797,144 @@ mod tests {
             // The read's error, which is of a run that is over.
             let Some(HostMsg::StorageDone { run_id: of, result: Err(_), .. }) = host_rx.recv().await else { panic!("{end}") };
             assert_eq!(of, run_id);
+        }
+    }
+
+    /// Takes in what comes of the servers until the helper is sent something.
+    async fn sent_next(mgr: &mut Manager, host_rx: &mut mpsc::UnboundedReceiver<HostMsg>, sent: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> ToHost {
+        loop {
+            if let Ok(bytes) = sent.try_recv() {
+                return serde_json::from_slice(&bytes).unwrap();
+            }
+            server_msg(mgr, host_rx).await;
+        }
+    }
+
+    async fn server_msg(mgr: &mut Manager, host_rx: &mut mpsc::UnboundedReceiver<HostMsg>) {
+        match tokio::time::timeout(Duration::from_secs(10), host_rx.recv()).await.expect("nothing came") {
+            Some(HostMsg::ServerStarted { proc_epoch, ext, run_id, host_id, id, result }) => {
+                mgr.handle_server_started(proc_epoch, &ext, run_id, host_id, id, result);
+            }
+            Some(HostMsg::ServerRequest { proc_epoch, ext, run_id, data }) => mgr.handle_server_request(proc_epoch, ext, run_id, data),
+            _ => panic!("expected something of a server"),
+        }
+    }
+
+    fn port_of(sent: ToHost) -> u16 {
+        let ToHost::Reply { result: Ok(result), .. } = sent else { panic!("{sent:?}") };
+        result["port"].as_u64().unwrap() as u16
+    }
+
+    async fn send_get(port: u16) -> tokio::net::TcpStream {
+        let mut client = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let head = format!("GET /a HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n");
+        client.write_all(head.as_bytes()).await.unwrap();
+        client
+    }
+
+    async fn read_all(mut client: tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut text = String::new();
+        let read = tokio::time::timeout(Duration::from_secs(10), client.read_to_string(&mut text)).await.expect("still open");
+        read.map(|_| text).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn web_servers_need_a_permission_and_tell_the_window_their_ports() {
+        let tmp = TempDir::new("servers");
+        let (mut mgr, events_rx, mut host_rx) = manager(&tmp);
+        let (process, mut sent) = make_fake_process(2);
+        mgr.process = Some(process);
+        for (ext, allowed) in [("none", json!({ "files.read": ["**"] })), ("some", json!({ "server": true }))] {
+            mgr.handle_start(ext.into(), loaded(allowed), Some(tmp.0.to_string_lossy().into_owned()), oneshot::channel().0);
+            read_sent(&mut sent);
+        }
+        for method in ["server.start", "server.respond", "server.close"] {
+            mgr.handle_host_line(2, request(1, "none", method, json!({ "id": 1, "port": null, "files": null, "fetch": true, "request": 1 })));
+            assert!(matches!(read_sent(&mut sent), ToHost::Reply { result: Err(error), .. } if error.starts_with("server 권한")), "{method}");
+        }
+        let start = |id: u64, files: Value| request(id, "some", "server.start", json!({ "id": id, "port": null, "files": files, "fetch": true }));
+        mgr.handle_host_line(2, start(1, json!({ "dir": "", "fallback": null })));
+        assert!(matches!(read_sent(&mut sent), ToHost::Reply { result: Err(error), .. } if error.starts_with("files.read 권한")));
+        mgr.handle_host_line(2, request(1, "some", "server.other", json!({})));
+        assert!(matches!(read_sent(&mut sent), ToHost::Reply { result: Err(error), .. } if error.contains("server.other")));
+
+        // Opened while the script is still being run: a request to it waits for the script.
+        mgr.handle_host_line(2, start(2, Value::Null));
+        let one = port_of(sent_next(&mut mgr, &mut host_rx, &mut sent).await);
+        assert_eq!(events_rx.try_recv().unwrap(), ExtEvent::Servers { ext: "some".into(), ports: vec![one] });
+        let client = send_get(one).await;
+        server_msg(&mut mgr, &mut host_rx).await;
+        assert!(sent.try_recv().is_err());
+        mgr.handle_host_line(2, ToApp::Started { ext: "some".into() });
+        assert_eq!(events_rx.try_recv().unwrap(), ExtEvent::Started { ext: "some".into() });
+        let ToHost::Event { ext, name, data } = read_sent(&mut sent) else { panic!("expected an event") };
+        assert_eq!((ext.as_str(), name.as_str(), &data["server"]), ("some", "server.request", &json!(2)));
+        assert!(sent.try_recv().is_err());
+        let answer = json!({ "request": data["request"], "response": { "status": 200, "statusText": "", "headers": [], "body": { "text": "hi" } } });
+        mgr.handle_host_line(2, request(3, "some", "server.respond", answer));
+        assert_eq!(read_sent(&mut sent), ToHost::Reply { id: 3, result: Ok(Value::Null) });
+        assert!(read_all(client).await.ends_with("\r\n\r\nhi"));
+
+        // Now they come at once.
+        let _client = send_get(one).await;
+        assert!(matches!(sent_next(&mut mgr, &mut host_rx, &mut sent).await, ToHost::Event { .. }));
+
+        mgr.handle_host_line(2, start(3, Value::Null));
+        let two = port_of(sent_next(&mut mgr, &mut host_rx, &mut sent).await);
+        assert_eq!(events_rx.try_recv().unwrap(), ExtEvent::Servers { ext: "some".into(), ports: vec![one, two] });
+        for (id, ports) in [(2, Some(vec![two])), (2, None), (99, None), (3, Some(vec![]))] {
+            mgr.handle_host_line(2, request(4, "some", "server.close", json!({ "id": id })));
+            assert_eq!(read_sent(&mut sent), ToHost::Reply { id: 4, result: Ok(Value::Null) });
+            assert_eq!(events_rx.try_recv().ok(), ports.map(|ports| ExtEvent::Servers { ext: "some".into(), ports }));
+        }
+
+        // Closed before it was open: only an error.
+        mgr.handle_host_line(2, start(5, Value::Null));
+        mgr.handle_host_line(2, request(6, "some", "server.close", json!({ "id": 5 })));
+        assert_eq!(read_sent(&mut sent), ToHost::Reply { id: 6, result: Ok(Value::Null) });
+        assert!(matches!(sent_next(&mut mgr, &mut host_rx, &mut sent).await, ToHost::Reply { id: 5, result: Err(_) }));
+        assert!(events_rx.try_recv().is_err());
+        mgr.shutdown().await;
+    }
+
+    /// However the run ends. The next one gets the same port, and nothing of the last.
+    #[tokio::test]
+    async fn web_servers_end_with_the_run() {
+        let tmp = TempDir::new("servers-end");
+        let (mut mgr, events_rx, mut host_rx) = manager(&tmp);
+        let mut port = None;
+        for end in ["stop", "restart", "stopped", "died", "shutdown"] {
+            let (process, mut sent) = make_fake_process(2);
+            mgr.process = Some(process);
+            let allowed = json!({ "server": true });
+            mgr.handle_start("demo".into(), loaded(allowed.clone()), None, oneshot::channel().0);
+            read_sent(&mut sent);
+            mgr.handle_host_line(2, ToApp::Started { ext: "demo".into() });
+            mgr.handle_host_line(2, request(1, "demo", "server.start", json!({ "id": 1, "port": port, "files": null, "fetch": true })));
+            let opened = port_of(sent_next(&mut mgr, &mut host_rx, &mut sent).await);
+            assert!(port.is_none_or(|port| port == opened), "{end}");
+            port = Some(opened);
+            let (waits, late) = (send_get(opened).await, send_get(opened).await);
+            assert!(matches!(sent_next(&mut mgr, &mut host_rx, &mut sent).await, ToHost::Event { .. }), "{end}");
+            while events_rx.try_recv().is_ok() {}
+            match end {
+                "stop" => mgr.handle_stop("demo"),
+                "restart" => mgr.handle_start("demo".into(), loaded(allowed), None, oneshot::channel().0),
+                "stopped" => mgr.handle_host_line(2, ToApp::Stopped { ext: "demo".into(), error: "x".into() }),
+                "died" => mgr.handle_process_closed(2),
+                _ => mgr.shutdown().await,
+            }
+            assert_eq!((read_all(waits).await, read_all(late).await), (String::new(), String::new()), "{end}");
+            while sent.try_recv().is_ok() {}
+            // The second request may have come before the end; it is of a run that is over.
+            while let Ok(HostMsg::ServerRequest { proc_epoch, ext, run_id, data }) = host_rx.try_recv() {
+                mgr.handle_server_request(proc_epoch, ext, run_id, data);
+            }
+            assert!(sent.try_recv().is_err(), "{end}");
+            while let Ok(event) = events_rx.try_recv() {
+                assert!(!matches!(event, ExtEvent::Servers { .. }), "{end}");
+            }
         }
     }
 }

@@ -24,6 +24,8 @@ pub struct Permissions {
     pub http: Vec<String>,
     /// Servers that sockets may be opened to, written `host:port`; [`origin::ASK`] too.
     pub socket: Vec<String>,
+    /// Web servers that only this computer can connect to.
+    pub server: bool,
     /// Passwords, which Baton puts into requests without showing them.
     pub secrets: bool,
     /// Reading them as well.
@@ -43,6 +45,7 @@ impl Permissions {
                 "editor.active" => all.editor_active = flag(name, value)?,
                 "http" => all.http = addresses(name, value, origin::is_pattern)?,
                 "socket" => all.socket = addresses(name, value, origin::is_address_pattern)?,
+                "server" => all.server = flag(name, value)?,
                 "secrets" => all.secrets = flag(name, value)?,
                 "secrets.read" => all.secrets_read = flag(name, value)?,
                 _ => return Err(format!("이 버전의 Baton에 없는 권한이에요: {name}")),
@@ -64,6 +67,7 @@ impl Permissions {
             ("git.read", self.git_read),
             ("history.read", self.history_read),
             ("editor.active", self.editor_active),
+            ("server", self.server),
             ("secrets", self.secrets),
             ("secrets.read", self.secrets_read),
         ];
@@ -103,6 +107,7 @@ impl Permissions {
             editor_active: flags(self.editor_active, other.editor_active),
             http: lists(&self.http, &other.http),
             socket: lists(&self.socket, &other.socket),
+            server: flags(self.server, other.server),
             secrets: flags(self.secrets, other.secrets),
             secrets_read: flags(self.secrets_read, other.secrets_read),
         }
@@ -159,7 +164,7 @@ mod tests {
     fn requests_are_read_and_checked() {
         let all = json!({
             "files.read": ["**/*.rs", "docs/**"], "files.write": ["TODO.md"], "git.read": true, "history.read": true, "editor.active": true,
-            "http": ["https://api.github.com", "ask"], "socket": ["localhost:*", "ask"], "secrets": true, "secrets.read": true
+            "http": ["https://api.github.com", "ask"], "socket": ["localhost:*", "ask"], "server": true, "secrets": true, "secrets.read": true
         });
         let read_all = read(all.clone()).unwrap();
         assert_eq!(read_all.files_read, ["**/*.rs", "docs/**"]);
@@ -170,7 +175,7 @@ mod tests {
         for wrong in [
             json!({ "socket": true }),
             json!({ "socket": ["https://a.b"] }),
-            json!({ "server": true }),
+            json!({ "ipc": true }),
             json!({ "http": ["https://a.b/path"] }),
             json!({ "http": "ask" }),
             json!({ "git.read": "yes" }),

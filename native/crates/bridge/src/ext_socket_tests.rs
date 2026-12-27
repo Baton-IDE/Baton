@@ -297,14 +297,13 @@ async fn there_are_limits() {
 
 #[test]
 fn numbers_of_sockets_are_used_once() {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let mut demo = runtime.block_on(Demo::new("ids", &[]));
+    let mut used = UsedIds::default();
     for id in (0..5000).chain([u64::MAX]) {
-        assert!(demo.sockets.use_id(id).is_ok());
-        assert!(demo.sockets.use_id(id).is_err());
-        assert!(demo.sockets.used.len() <= USED_IDS);
+        assert!(used.take(id));
+        assert!(!used.take(id));
+        assert!(used.known.len() <= USED_IDS);
     }
-    assert!([0, 3000, 4999].into_iter().all(|id| demo.sockets.use_id(id).is_err()));
+    assert!([0, 3000, 4999].into_iter().all(|id| !used.take(id)));
 }
 
 #[tokio::test]

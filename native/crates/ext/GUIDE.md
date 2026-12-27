@@ -11,7 +11,7 @@
 - **탭 화면**: 파일처럼 본문에 열려요. 같은 화면을 여러 탭으로 열 수 있어요.
 - **명령**: 버튼, 행, 메뉴, 명령 팔레트에서 실행해요.
 - 그 안에서 값 저장하기, 알림과 대화 상자 띄우기, 폴더의 파일을 편집기로 열기를 할 수 있어요.
-- 사용자가 [허락](#권한)하면 폴더의 파일을 읽고 바꾸기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기, [웹 요청 보내기](#웹-요청과-비밀번호), [서버에 직접 연결하기](#서버에-직접-연결하기소켓)도 할 수 있어요.
+- 사용자가 [허락](#권한)하면 폴더의 파일을 읽고 바꾸기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기, [웹 요청 보내기](#웹-요청과-비밀번호), [서버에 직접 연결하기](#서버에-직접-연결하기소켓), [이 컴퓨터에 웹 서버 열기](#로컬-웹-서버)도 할 수 있어요.
 
 확장은 **무엇을 보여줄지만 데이터로** 돌려주고, 그리는 일은 Baton이 해요. 그래서 HTML이나 CSS는 없고, 어떤 테마에서도 Baton과 어울려요.
 
@@ -549,6 +549,7 @@ baton.commands.on("save", (args, { values }) => console.log(args, values.name ??
 | `secrets` | `true` | 비밀번호와 토큰을 보관하고, 값을 보지 않고 요청에 넣기 |
 | `secrets.read` | `true` | 보관한 비밀번호의 값 읽기 |
 | `socket` | 주소 목록 | 그 서버에 TCP/TLS로 직접 연결하기([적는 방법](#서버에-직접-연결하기소켓)) |
+| `server` | `true` | 이 컴퓨터에서만 접속하는 [웹 서버](#로컬-웹-서버) 열기 |
 
 - 경로 패턴은 열린 폴더부터 `/`로 나눠 적어요. `**`는 모든 파일이에요. 목록 하나에 50개까지, 하나에 200자까지예요.
 - `"files.read": ["**"]`처럼 전부 요청하지 말고 **필요한 파일만** 적으세요. 사용자는 적힌 그대로를 보고 허락할지 정해요.
@@ -812,7 +813,8 @@ DB처럼 HTTP가 아닌 방식으로 말하는 서버에는 `baton.socket`으로
 | `"ask"` | 사용자가 주소를 직접 적을 때. 목록에 없는 주소에 처음 연결할 때마다 Baton이 물어봐요 |
 
 `http`에 허락받은 주소로 소켓을 열 수는 없고, 그 반대도 안 돼요. [웹 요청](#웹-요청과-비밀번호)처럼 인터넷 주소로 허락받은 이름이 이 컴퓨터나
-내부망을 가리키면 거절하고, Baton 자신의 포트에는 연결하지 못해요. 연결을 받는 서버는 만들 수 없어요.
+내부망을 가리키면 거절하고, Baton 자신의 포트에는 연결하지 못해요. 소켓으로는 연결을 받을 수 없어요.
+이 컴퓨터에서만 접속하는 웹 서버는 [로컬 웹 서버](#로컬-웹-서버)로 열어요.
 
 ### 한 줄 보내고 답 받기
 
@@ -989,6 +991,131 @@ async function connectPostgres() {
 Node의 `net`, `tls`를 쓰는 패키지는 그대로 동작하지 않아요. 연결을 바꿔 끼울 수 있거나 규약만 다루는 순수 JavaScript 패키지를 고르고,
 연결하는 부분은 `baton.socket`으로 만드세요.
 
+## 로컬 웹 서버
+
+`baton.server`로 **이 컴퓨터에서만** 접속하는 웹 서버를 열어요. 만든 사이트를 미리 보거나, 가짜 API를 두거나, 로그인 뒤 돌아올 주소를
+만들 때 써요. `server: true` 권한이 필요하고, 폴더의 파일을 보여주려면 `files.read`도 필요해요.
+
+### 폴더 보여주기
+
+`dist` 폴더를 보여주는 서버를 버튼으로 열고 닫아요.
+
+```json
+{
+  "id": "site-preview",
+  "name": "사이트 미리 보기",
+  "version": "0.1.0",
+  "contributes": {
+    "code": {
+      "api": 1,
+      "main": "main.js",
+      "permissions": { "server": true, "files.read": ["dist/**"] }
+    },
+    "views": [{ "id": "site", "title": "미리 보기", "icon": "globe" }]
+  }
+}
+```
+
+```js
+/** @type {Server | null} */
+let server = null;
+
+baton.views.provide("site", () => {
+  if (!server) {
+    const button = { label: "시작", command: "start" };
+    return { body: { type: "message", text: "dist 폴더를 보여줄 서버를 열어요.", button } };
+  }
+  return {
+    toolbar: [{ label: "멈추기", icon: "square", command: "stop" }],
+    body: { type: "message", text: server.url, button: { label: "브라우저에서 열기", command: "open" } },
+  };
+});
+
+baton.commands.on("start", async () => {
+  if (server) return;
+  server = await baton.server.start({ files: { dir: "dist", fallback: "index.html" } });
+  await baton.views.refresh("site");
+});
+baton.commands.on("stop", async () => {
+  await server?.close();
+  server = null;
+  await baton.views.refresh("site");
+});
+baton.commands.on("open", () => server && baton.ui.openUrl(server.url));
+```
+
+- `files`는 `{ dir, fallback }`이고, `fallback`이 없으면 `"dist"`처럼 글로 적어도 돼요. 폴더 전체는 `""`예요. `"./dist"`나 `"dist/"`처럼 적으면 오류예요.
+- 아직 없는 폴더도 돼요. 나중에 생기면 그때부터 보여요.
+- 폴더 주소는 그 안의 `index.html`을 보내요. 폴더의 목록은 보여주지 않아요.
+- 파일은 Baton이 바로 보내서 크기 제한이 없고 확장이 바쁘지 않아요.
+- 파일은 **서버를 연 때의 폴더**에서 찾아요. 다른 폴더를 열어도 서버는 그대로예요.
+
+### 직접 답하기: `fetch`
+
+`fetch`는 웹 표준 `Request`를 받아 `Response`를 돌려줘요. `null`은 "내 것이 아님"이에요.
+
+```js
+/** @type {Server | null} */
+let api = null;
+const todos = [{ id: 1, title: "우유 사기" }];
+
+baton.commands.on("startApi", async () => {
+  if (api) return;
+  api = await baton.server.start({
+    port: 4000,
+    files: { dir: "public", fallback: "index.html" },
+    async fetch(request) {
+      const { pathname } = new URL(request.url);
+      if (pathname !== "/api/todos") return null;
+      if (request.method === "POST") {
+        const { title } = await request.json();
+        todos.push({ id: todos.length + 1, title: String(title) });
+        return Response.json(todos, { status: 201 });
+      }
+      return Response.json(todos);
+    },
+  });
+  await baton.ui.toast(`${api.url}에서 기다려요.`);
+});
+```
+
+요청은 이 순서로 답해요.
+
+1. `GET`과 `HEAD`는 **파일**을 먼저 찾아요.
+2. 파일이 없거나 다른 메서드면 **`fetch`**를 불러요.
+3. `fetch`가 `null`이거나 없으면, `Accept`에 `text/html`이 있는 `GET`, `HEAD`에는 **`fallback`** 파일을 보내요. 주소를 화면에서 나누는 앱(SPA)에 써요.
+4. 그래도 없으면 **404**예요.
+
+`fetch`가 오류를 던지거나 `Response`도 `null`도 아닌 것을 돌려주면 상대는 500을 받고, 오류는 [기록](#기록과-오류)에 남아요.
+`Response`는 한 번만 보낼 수 있으니 요청마다 새로 만드세요.
+
+- **가짜 API**: `localhost:5173` 같은 다른 포트의 개발 서버에서 부르면 브라우저가 CORS를 확인해요. Baton은 헤더를 더하지 않으니
+  `Access-Control-Allow-Origin`을 직접 넣고, `OPTIONS` 요청에도 답하세요.
+- **로그인 뒤 돌아오는 주소(OAuth)**: 포트를 정해 `http://127.0.0.1:4000/callback`처럼 서비스에 등록해요. `fetch`에서 주소의 `code`를 읽되,
+  보낼 때 넣은 `state`와 같은지 꼭 확인하세요. 브라우저가 `GET`으로 돌아오는 방식만 돼요.
+
+### 포트
+
+`port`가 없으면 비어 있는 포트를 써요. 열 때마다 달라질 수 있으니 주소는 `server.url`에서 읽으세요. 다른 곳에 주소를 적어 두어야 할 때만
+1024~65535 가운데 하나를 정하세요. 이미 쓰는 포트면 `start`가 오류를 던져요.
+
+### 거절하는 것
+
+- **다른 기기**: `127.0.0.1`에서만 열려서 같은 와이파이의 휴대폰에서는 접속할 수 없어요.
+- **다른 사이트**: `Host`가 `127.0.0.1:포트`나 `localhost:포트`가 아니면 거절해요. `Origin`이 `localhost`나 `127.0.0.1`이 아닌 요청도 거절해요.
+  `Origin`이 없는 `curl` 같은 요청과, 링크를 눌러 새 화면으로 여는 것은 받아요.
+- **보면 안 되는 파일**: `files.read` 권한 밖의 파일과 `.env*`처럼 [항상 막는 파일](#항상-지키는-것)은 없는 파일과 똑같이 404예요.
+
+브라우저는 쿠키를 포트별로 나누지 않아요. 그래서 `fetch`가 받는 `Cookie`에 이 컴퓨터의 다른 개발 서버가 둔 쿠키가 섞여 올 수 있어요.
+자기 것만 읽고, 자기 쿠키에는 겹치지 않는 이름을 쓰세요.
+
+### 다 쓰면 닫기
+
+- 서버는 확장마다 4개까지예요. `close`를 부르면 자리가 나요. 확장이 멈추면 모두 닫혀요.
+- 열린 서버는 확장 페이지에 보여요.
+- 요청의 본문과 답의 본문은 5 MB까지이고, `fetch`는 30초 안에 답해야 해요(넘으면 504). 한 번에 32개까지 답하고 나머지는 기다려요.
+- 웹소켓과 스트리밍은 아직 없어요.
+
 ## 알림과 대화 상자
 
 모두 앞에 확장 이름이 붙어요. 대화 상자는 열린 폴더가 있을 때만 쓸 수 있어요.
@@ -1008,6 +1135,9 @@ baton.commands.on("rename", async () => {
 ```
 
 알림의 `tone`은 `ok`, `warn`, `danger`일 때만 모양이 달라요.
+
+`baton.ui.openUrl(url)`은 `http`, `https` 주소를 기본 브라우저로 열어요. 권한은 필요 없어요. 이 확장이 [연 서버](#로컬-웹-서버)는 바로 열고,
+다른 주소는 내용을 실어 보낼 수 있어서 Baton이 주소를 보여주며 **매번** 물어봐요. 열면 `true`, 취소하면 `false`예요.
 
 ## 파일 열기
 
@@ -1090,6 +1220,11 @@ const stop = baton.workspace.onChange((name) => {
 | 열었거나 연결 중인 소켓 | 16개 | `connect`가 실패해요 |
 | 소켓의 `read` 한 번 | 64 KB | 나머지는 다음 `read`에 와요 |
 | 소켓의 `write` | 1 MB씩 나눠 보냄 | 크기는 메모리 한도 안에서 자유예요 |
+| 열었거나 여는 중인 서버 | 4개 | `start`가 실패해요 |
+| 서버가 한 번에 답하는 `fetch` | 32개 | 순서대로 기다려요 |
+| 서버의 `fetch`가 받는 본문 / 답하는 본문 | 5 MB / 5 MB | 요청이 거절돼요 / 500이에요 |
+| 서버의 `fetch`가 답하는 `Response`의 헤더 | 모두 64 KB | 500이에요 |
+| 서버의 `fetch`의 답 | 30초 | 504예요 |
 | `files.list` | 기본 5,000개, 최대 20,000개 | 나머지가 빠져요 |
 | `files.search` | 기본 200곳, 최대 2,000곳 | 나머지가 빠져요 |
 | `files.search`의 줄 하나 | 500자 | 잘려요 |
@@ -1146,7 +1281,7 @@ Baton은 시작 파일 하나만 실행하고, `import`와 `require`로 다른 �
 
 - **앞으로도 못 해요**: 컴퓨터의 프로그램 실행, 계정과 토큰 보기, 대화 내용 읽기, 에이전트에게 메시지 보내기, 권한 요청에 대신 답하기,
   터미널에 입력하기, 다른 확장의 데이터 보기, HTML로 직접 그리기.
-- **사용자의 [허락](#권한)을 받아야 해요**: 파일 읽기와 쓰기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기, 웹 요청 보내기, 서버에 직접 연결하기, 비밀번호 보관.
+- **사용자의 [허락](#권한)을 받아야 해요**: 파일 읽기와 쓰기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기, 웹 요청 보내기, 서버에 직접 연결하기, 이 컴퓨터에 웹 서버 열기, 비밀번호 보관.
 - **나중에 더할 계획이에요**: 목록의 검색 칸과 배지, 펼칠 때 불러오는 하위 행.
 
 계획은 [DESIGN.md](../../../extensions/DESIGN.md)에 있고 바뀔 수 있어요.

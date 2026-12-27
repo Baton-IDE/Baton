@@ -577,6 +577,15 @@
         placeholder: o.placeholder === undefined || o.placeholder === null ? "" : String_(o.placeholder),
       });
     },
+    openUrl: function (url) {
+      return sendChecked(
+        "ui.openUrl",
+        function () {
+          return { url: webBridge.urlText(url) };
+        },
+        sendRequest
+      );
+    },
   });
 
   const editorObj = freeze({
@@ -746,6 +755,13 @@
     },
   });
 
+  // Web servers are there too; it sets `webBridge.startServer` and `webBridge.serveRequest`.
+  const serverObj = freeze({
+    start: function (opts) {
+      return webBridge.startServer(opts);
+    },
+  });
+
   const batonObj = freeze({
     api: 1,
     workspace: workspaceObj,
@@ -759,6 +775,7 @@
     history: historyObj,
     secrets: secretsObj,
     socket: socketObj,
+    server: serverObj,
   });
 
   // Expose frozen `baton` and globals; internal dispatch stays hidden in the return value.
@@ -910,6 +927,8 @@
       notify(fileListeners, []);
     } else if (name === "editor.changed") {
       notify(editorListeners, [jsonParse(dataJson)]);
+    } else if (name === "server.request") {
+      webBridge.serveRequest(jsonParse(dataJson));
     }
   }
 

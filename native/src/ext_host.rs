@@ -22,6 +22,7 @@ use baton_ext::{
 use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use url::Url;
 
 use crate::{code_text, ext_keys::{self, KeyStore}, extensions_store::ExtensionsStore, store_api::Reply, themes};
 
@@ -77,6 +78,8 @@ pub const MAX_WAITING_DIALOGS: usize = 5;
 /// Maximum letters shown of an extension's name and of what it calls a password, in Baton's own questions.
 const MAX_QUESTION_NAME: usize = 60;
 const MAX_QUESTION_TITLE: usize = 200;
+/// Maximum letters of an address that an extension wants opened.
+pub const MAX_URL: usize = 2_000;
 /// Maximum log entries retained per extension.
 pub const MAX_LOGS: usize = 200;
 /// Maximum characters kept per log entry (preserving line breaks for stack traces).
@@ -215,6 +218,8 @@ pub enum ExtDialogKind {
     Origin { origin: String, private: bool },
     /// [`Ask::Secret`]; `readable`: the extension may read the passwords it has saved.
     Secret { title: String, origin: Option<String>, readable: bool },
+    /// `ui.openUrl` for anything but a server of its own. The address is opened as it stands here.
+    OpenUrl { url: String },
 }
 
 impl ExtDialogKind {
@@ -299,6 +304,8 @@ struct ExtEntry {
     open_times: VecDeque<Instant>,
     question_times: VecDeque<Instant>,
     pending_commands: Vec<PendingCommand>,
+    /// The ports of the web servers this run has open.
+    servers: Vec<u16>,
 }
 
 struct PageEntry {
@@ -652,6 +659,7 @@ impl ExtHost {
                                 open_times: VecDeque::new(),
                                 question_times: VecDeque::new(),
                                 pending_commands: Vec::new(),
+                                servers: Vec::new(),
                             },
                         );
                         changed = true;
@@ -690,6 +698,7 @@ impl ExtHost {
             }
             entry.run_gen += 1;
             entry.state = ExtState::Idle;
+            entry.servers.clear();
             entry.stops.clear();
             entry.auto_start_blocked = false;
             for pending in entry.pending_commands.drain(..) {
@@ -743,6 +752,11 @@ impl ExtHost {
 
     pub fn state(&self, ext: &str) -> ExtState {
         self.exts.get(ext).map_or(ExtState::Idle, |entry| entry.state.clone())
+    }
+
+    /// The ports of the web servers it has open, on `127.0.0.1`.
+    pub fn servers(&self, ext: &str) -> &[u16] {
+        self.exts.get(ext).map_or(&[], |entry| &entry.servers)
     }
 
     pub fn auto_start_blocked(&self, ext: &str) -> bool {
@@ -936,6 +950,7 @@ impl ExtHost {
         entry.stops.clear();
         entry.auto_start_blocked = false;
         entry.state = ExtState::Idle;
+        entry.servers.clear();
         // What the run before asked is of no use to the next one.
         self.cancel_dialogs_for(Some(ext), "확장을 다시 시작했어요.", cx);
         for (k, page) in &mut self.pages {
@@ -996,6 +1011,7 @@ impl ExtHost {
                 }
                 if let Err(error) = result {
                     entry.state = ExtState::Failed(error.clone());
+                    entry.servers.clear();
                     for pending in entry.pending_commands.drain(..) {
                         pending.done.send(Err(error.clone()));
                     }
@@ -1362,6 +1378,7 @@ impl ExtHost {
                 }
                 let msg = if error.trim().is_empty() { "확장이 예기치 않게 중지됐어요.".to_owned() } else { error };
                 entry.state = ExtState::Failed(msg.clone());
+                entry.servers.clear();
                 for pending in entry.pending_commands.drain(..) {
                     pending.done.send(Err(msg.clone()));
                 }
@@ -1382,6 +1399,16 @@ impl ExtHost {
                 self.on_request(id, ext, method, params, cx);
             }
             ExtEvent::Ask { id, ext, ask } => self.on_ask(id, ext, ask, cx),
+            ExtEvent::Servers { ext, ports } => {
+                // One told late, after the run has ended, is of no use.
+                let runs = |entry: &&mut ExtEntry| matches!(entry.state, ExtState::Starting | ExtState::Running);
+                if let Some(entry) = self.exts.get_mut(&ext).filter(runs)
+                    && entry.servers != ports
+                {
+                    entry.servers = ports;
+                    cx.notify();
+                }
+            }
             ExtEvent::Log { ext, level, text } => {
                 self.push_log(&ext, level, text);
                 cx.notify();
@@ -1484,7 +1511,7 @@ impl ExtHost {
             return;
         };
 
-        if matches!(method.as_str(), "views.open" | "editor.open" | "ui.confirm" | "ui.input") {
+        if matches!(method.as_str(), "views.open" | "editor.open" | "ui.confirm" | "ui.input" | "ui.openUrl") {
             let now = self.now();
             let entry = self.exts.get_mut(&ext);
             if !entry.is_some_and(|entry| take_slot(&mut entry.open_times, now, OPEN_WINDOW, MAX_OPENS)) {
@@ -1610,6 +1637,29 @@ impl ExtHost {
                     cx,
                 );
             }
+            "ui.openUrl" => {
+                #[derive(Deserialize)]
+                struct Params {
+                    url: String,
+                }
+                let Ok(p) = serde_json::from_value::<Params>(params) else {
+                    self.reply_once(id, Err("ui.openUrl 인자가 올바르지 않아요.".into()));
+                    return;
+                };
+                let url = match web_url(&p.url) {
+                    Ok(url) => url,
+                    Err(error) => return self.reply_once(id, Err(error.into())),
+                };
+                if is_own_server(&url, self.servers(&ext)) {
+                    cx.open_url(url.as_str());
+                    self.reply_once(id, Ok(Value::Bool(true)));
+                    return;
+                }
+                // Asked each time: an address can carry data out.
+                let ext_name = one_line(&ext_name, MAX_QUESTION_NAME);
+                let kind = ExtDialogKind::OpenUrl { url: url.into() };
+                self.enqueue_dialog(ExtDialogRequest { request_id: id, ext_id: ext, ext_name, kind }, cx);
+            }
             "editor.active" => self.reply_once(id, Ok(self.active_editor())),
             "editor.open" => {
                 let Some(folder) = self.folder.clone() else {
@@ -1701,10 +1751,13 @@ impl ExtHost {
 
     /// Called by the window when the user confirms, cancels, or closes an extension dialog.
     pub fn answer_dialog(&mut self, request_id: u64, result: Result<Value, String>, cx: &mut Context<Self>) {
-        if self.active_dialog.as_ref().is_none_or(|active| active.request_id != request_id) {
-            return;
+        let Some(active) = self.active_dialog.take_if(|active| active.request_id == request_id) else { return };
+        // Opened here, so that it is the address that was shown.
+        if let ExtDialogKind::OpenUrl { url } = &active.kind
+            && result == Ok(Value::Bool(true))
+        {
+            cx.open_url(url);
         }
-        self.active_dialog = None;
         self.reply_once(request_id, result);
         self.show_next_dialog(cx);
     }
@@ -1791,6 +1844,28 @@ fn take_slot(times: &mut VecDeque<Instant>, now: Instant, window: Duration, max:
         times.push_back(now);
     }
     free
+}
+
+/// An address that an extension wants opened in the browser: a web address without a user name or password.
+fn web_url(text: &str) -> Result<Url, &'static str> {
+    if text.chars().nth(MAX_URL).is_some() {
+        return Err("주소가 너무 길어요. 2,000자까지 열 수 있어요.");
+    }
+    let url = Url::parse(text).map_err(|_| "올바른 주소가 아니에요.")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("http나 https 주소만 열 수 있어요.");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("사용자 이름이나 비밀번호가 들어 있는 주소는 열 수 없어요.");
+    }
+    Ok(url)
+}
+
+/// Whether it leads to one of the extension's own servers, which listen on `ports`.
+fn is_own_server(url: &Url, ports: &[u16]) -> bool {
+    url.scheme() == "http"
+        && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
+        && url.port().is_some_and(|port| ports.contains(&port))
 }
 
 fn parse_tone(raw: Option<&str>) -> Tone {

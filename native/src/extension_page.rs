@@ -518,6 +518,26 @@ impl ExtensionPage {
                 .label("다시 시작")
                 .on_click(move |_, _, cx| ext_host.update(cx, |host, cx| host.restart(&id, cx)))
         });
+        let servers = host.servers(&one.id).iter().map(|&port| {
+            let address = format!("http://127.0.0.1:{port}");
+            let name = format!("page-open-server-{port}");
+            let (selector, opened) = (name.clone(), address.clone());
+            let open = Button::new(SharedString::from(name))
+                .debug_selector(move || selector.clone())
+                .xsmall()
+                .label("열기")
+                .accessibility_label(format!("{address} 열기"))
+                .on_click(move |_, _, cx| cx.open_url(&opened));
+            div()
+                .debug_selector(move || format!("page-server-{port}"))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(text(12.))
+                .child(div().flex_none().text_color(t.muted).child("열린 서버"))
+                .child(div().flex_1().min_w_0().font_family(MONO_FONT).child(address))
+                .child(div().flex_none().child(open))
+        });
         let status_card = div()
             .debug_selector(|| "page-ext-state".into())
             .flex()
@@ -539,7 +559,8 @@ impl ExtensionPage {
             .children(state_error.map(|err| div().text_size(text(12.)).text_color(t.danger).child(err)))
             .when(blocked, |card| {
                 card.child(div().text_size(text(11.5)).text_color(t.muted).child("반복해서 중지되어 자동 시작을 멈췄어요."))
-            });
+            })
+            .children(servers);
         out = out.child(status_card);
 
         let contrib = host.contributions(&one.id).cloned().or_else(|| {

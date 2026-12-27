@@ -986,3 +986,57 @@ fn reading_files_and_sending_requests_together_is_warned_about(cx: &mut TestAppC
     app.click("update-todo");
     assert!(app.shown("ask-permission-http") && !app.shown("ask-permission-git.read") && app.shown("ask-leaks"));
 }
+
+fn open_url(app: &mut App, id: u64, url: &str) {
+    let params = json!({ "url": url });
+    app.host_event(ExtEvent::Request { id, ext: "todo".into(), method: "ui.openUrl".into(), params });
+}
+
+#[gpui::test]
+fn open_servers_are_on_the_page(cx: &mut TestAppContext) {
+    let (mut app, _) = open_running("servers", json!({ "server": true }), cx);
+    app.click("installed-todo");
+    assert!(app.shown("page-ext-state") && !app.shown("page-server-3000"));
+    app.host_event(ExtEvent::Servers { ext: "todo".into(), ports: vec![3000, 8080] });
+    assert!(app.shown("page-server-3000") && app.shown("page-server-8080"));
+    app.click("page-open-server-8080");
+    assert_eq!(app.cx.opened_url().as_deref(), Some("http://127.0.0.1:8080"));
+    app.host_event(ExtEvent::Servers { ext: "todo".into(), ports: vec![8080] });
+    assert!(!app.shown("page-server-3000") && app.shown("page-server-8080"));
+    app.host_event(ExtEvent::Stopped { ext: "todo".into(), error: "boom".into() });
+    assert!(!app.shown("page-server-8080"));
+}
+
+#[gpui::test]
+fn an_address_is_only_opened_by_its_button(cx: &mut TestAppContext) {
+    let (mut app, api) = open_running("open-url", json!({}), cx);
+    open_url(&mut app, 1, "https://a.b/");
+    assert!(app.dialog() && app.shown("open-url-address") && !app.shown("open-url-long"));
+    // By accident: the focus is on "취소".
+    crate::dialog_keys::press_enter(app.cx);
+    app.settle();
+    open_url(&mut app, 2, "https://a.b/");
+    app.keys("escape");
+    app.settle();
+    open_url(&mut app, 3, "https://a.b/");
+    app.click("open-url-cancel");
+    app.settle();
+    // Enter when nothing in the dialog has the focus.
+    open_url(&mut app, 4, "https://a.b/");
+    app.cx.dispatch_action(gpui_component::dialog::Confirm { secondary: false });
+    app.settle();
+    assert!(!app.dialog() && app.cx.opened_url().is_none());
+
+    app.cx.simulate_resize(size(px(800.), px(600.)));
+    let long = format!("https://a.b/?q={}", "a".repeat(1_900));
+    open_url(&mut app, 5, &long);
+    assert!(app.shown("open-url-long"));
+    assert!(app.cx.debug_bounds("open-url-open").unwrap().bottom() < px(600.));
+    app.click("open-url-open");
+    app.settle();
+    assert!(!app.dialog());
+    assert_eq!(app.cx.opened_url(), Some(long));
+    let replies: Vec<_> = (1..=5).map(|id| api.reply_for(id)).collect();
+    let no = Some(Ok(json!(false)));
+    assert_eq!(replies, [no.clone(), no.clone(), no.clone(), no, Some(Ok(json!(true)))]);
+}

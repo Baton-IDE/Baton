@@ -14,6 +14,9 @@ async-channel = "=2.5.0"
 base64 = "=0.22.1"
 dirs = "=6.0.0"
 globset = "=0.4.22"
+# What axum in baton-core uses; it is too much for one handler that answers everything itself.
+hyper = { version = "=1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "=0.1.21", features = ["tokio"] }
 ignore = "=0.4.34"
 lsp-types = "=0.97.0"
 notify = "=9.0.0"

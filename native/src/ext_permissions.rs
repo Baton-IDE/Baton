@@ -34,6 +34,7 @@ const KINDS: &[Kind] = &[
     Kind { id: "editor.active", icon: IconName::Eye, words: "지금 보는 파일의 이름을 알아요", risky: false },
     Kind { id: "http", icon: IconName::Globe, words: "인터넷으로 요청을 보내요", risky: true },
     Kind { id: "socket", icon: IconName::Plug, words: "서버에 직접 연결해요(데이터베이스 등)", risky: true },
+    Kind { id: "server", icon: IconName::Server, words: "이 컴퓨터에서만 열리는 웹 서버를 켜요", risky: false },
     Kind { id: "secrets", icon: IconName::Key, words: "비밀번호를 보관하고 요청에 넣어요", risky: false },
     Kind { id: "secrets.read", icon: IconName::KeyRound, words: "보관한 비밀번호의 내용을 읽어요", risky: true },
 ];
@@ -267,6 +268,7 @@ mod tests {
             editor_active: true,
             http: list(&["https://api.github.com", "ask"]),
             socket: list(&["localhost:*", "ask"]),
+            server: true,
             secrets: true,
             secrets_read: true,
         }

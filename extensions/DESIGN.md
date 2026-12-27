@@ -1,6 +1,6 @@
 # 코드 확장 설계 (제안)
 
-상태: **만드는 중(4단계 끝, 5단계 중 웹 요청, 비밀번호, 소켓 끝, 다음은 로컬 웹 서버).** 외부에 공개하기 전까지 형식이 바뀔 수 있어요.
+상태: **만드는 중(4단계 끝, 5단계 중 웹 요청, 비밀번호, 소켓, 로컬 웹 서버 끝, 다음은 `ipc`).** 외부에 공개하기 전까지 형식이 바뀔 수 있어요.
 지금 동작하는 확장(테마, 아이콘, 언어 서버)은 [README.md](README.md)에 있어요.
 
 ## 목표
@@ -134,7 +134,7 @@ baton.commands.on("refresh", () => baton.views.refresh("todos"));
 | `history.read` | 히스토리 탭의 수정 기록 | "파일 수정 기록을 읽어요" | 보통 |
 | `http` | 적은 주소에 요청(`["https://api.github.com"]`). `"ask"`면 사용자가 정한 주소로 보내고 **새 주소마다 Baton이 물어봄** | "다음 사이트와 통신해요: …" 또는 "입력한 주소로 요청을 보내요" | 높음 |
 | `socket` | TCP/TLS 연결. 주소마다 Baton이 물어봄. DB처럼 HTTP가 아닌 통신을 확장이 직접 구현 | "허락한 서버에 직접 연결해요" | 높음 |
-| `server` | 이 컴퓨터에서만 열리는 서버(`127.0.0.1`). 요청은 확장이 답하거나 폴더의 파일을 보여줌 | "이 컴퓨터에서 웹 서버를 열어요" | 보통 |
+| `server` | 이 컴퓨터에서만 열리는 서버(`127.0.0.1`). 요청은 확장이 답하거나 폴더의 파일을 보여줌 | "이 컴퓨터에서만 열리는 웹 서버를 켜요" | 보통 |
 | `ipc` | Baton이 허용한 로컬 앱 연결만(처음에는 `discord`) | "Discord 앱과 연결해요" | 보통 |
 | `secrets` | 비밀번호를 운영체제의 키 저장소에 보관 | "비밀번호를 보관해요" | 보통 |
 | `editor.active` | 지금 연 파일의 이름과 언어, 폴더 이름(내용은 아님) | "지금 연 파일 이름을 알아요" | 보통 |
@@ -171,7 +171,8 @@ baton.commands.on("refresh", () => baton.views.refresh("todos"));
   `.idea/`, `.zed/`, `.husky/`, `.githooks/`, `.mcp.json`, `.envrc`)과 에이전트에게 주는 지침(`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`)도
   바꾸지 못해요. 목록은 `crates/bridge/src/ext_access.rs`의 `PROTECTED*`예요.
 - 파일, Git, 기록 요청은 확장마다 한 번에 8개까지 처리해요. 더 부르면 도우미가 줄을 세워요.
-- `files.read`를 `http`, `socket`, `server`, `ipc`와 함께 요청하면 "파일 내용을 밖으로 보낼 수 있어요"라고 따로 알려요.
+- `files.read`를 `http`, `socket`, `ipc`와 함께 요청하면 "파일 내용을 밖으로 보낼 수 있어요"라고 따로 알려요.
+  `server`는 이 컴퓨터에서만 접속할 수 있어서 넣지 않아요.
 - 비밀번호는 Baton의 입력창으로 받아요. 저장한 확장만 쓸 수 있고 기록에 남기지 않아요. HTTP 요청에는 이름만 적어
   값을 보지 않고 쓸 수 있어요. 소켓으로 직접 로그인하는 확장은 값을 읽어야 하므로 설치할 때 그렇게 알려요.
 - `ipc`에 아무 소켓이나 허용하지 않아요. Docker 소켓처럼 프로그램 실행으로 이어지는 것이 있기 때문이에요.
@@ -225,6 +226,32 @@ socket.close();                       // 닫기. 기다리던 read와 write는 �
 - 확장마다 소켓 16개까지, `read` 한 번에 64 KB까지예요. `write`는 도우미가 1 MB씩 나눠 보내요(요청 하나는 5 MB까지). 확장이 멈추면 모두 닫혀요. 서버처럼 연결을 받는 일은 못 해요.
 - 비밀번호로 로그인하는 규약은 값을 계산해야 해서 `secrets.read`가 필요해요.
 
+### 로컬 웹 서버 (api 1)
+**권한.** `server: true`. 폴더의 파일을 보여주려면 `files.read`도 필요하고, 그 권한으로 읽을 수 있는 파일만 나가요.
+
+```js
+const server = await baton.server.start({
+  port: 3000,                                    // 1024~65535. 없으면 비어 있는 포트
+  files: { dir: "dist", fallback: "index.html" }, // "dist"라고만 적어도 됨. 폴더 전체는 ""
+  fetch: async (request) => new Response("안녕하세요"), // 표준 Request를 받아 Response를 돌려줌. null이면 "내 것이 아님"
+});
+server.url;      // "http://127.0.0.1:3000"
+server.port; server.closed;
+await server.close();
+await baton.ui.openUrl(server.url); // 기본 브라우저로 열기
+```
+
+- `files`와 `fetch` 중 하나는 있어야 해요. `GET`과 `HEAD`는 파일을 먼저 찾고(폴더면 `index.html`), 없으면 `fetch`, 그것도 `null`이거나 없으면
+  `fallback`(`Accept`에 `text/html`이 있는 `GET`, `HEAD`만), 끝으로 404예요. 파일은 Baton이 바로 보내므로 크기 제한이 없고 확장이 바쁘지 않아요.
+- 볼 수 없는 파일(권한 밖, `.env*` 등)은 없는 파일과 똑같이 404예요. 폴더의 목록은 보여주지 않아요. 파일은 **서버를 연 때의 폴더**에서 찾아요. 다른 폴더를 열어도 서버는 그대로예요.
+- `127.0.0.1`에서만 열려요. `Host`가 `127.0.0.1:포트`나 `localhost:포트`가 아니면 거절해요(DNS 리바인딩).
+- 다른 사이트의 요청은 거절해요. `Origin`이 있으면 `http(s)://localhost`나 `127.0.0.1`(포트 무관)이어야 하고, `Origin`이 없는데 `Sec-Fetch-Site: cross-site`면
+  새 화면으로 여는 `GET`(`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`)만 받아요. 그래서 로그인 뒤 돌아오는 주소(OAuth)로는 쓸 수 있어요. 두 헤더가 다 없는 요청(`curl` 등)은 받아요.
+- 확장마다 서버 4개, 한 번에 답하는 `fetch` 32개(넘으면 기다림), 본문은 받는 것과 답하는 것 모두 5 MB, 답의 헤더는 64 KB, `fetch`의 답은 30초까지예요(넘으면 504). 웹소켓과 스트리밍은 아직 없어요.
+- 확장이 멈추면 모두 닫혀요. 열린 서버는 확장 페이지에 보여요.
+- 브라우저는 쿠키를 포트별로 나누지 않아서, `fetch`에 이 컴퓨터의 다른 개발 서버가 둔 쿠키가 보일 수 있어요. 구별할 방법이 없어 그대로 넘기고 가이드에 적어요.
+- `ui.openUrl(url)`은 권한이 필요 없어요. 자기가 연 서버는 바로 열고, 다른 `http(s)` 주소는 Baton이 주소를 보여주며 매번 물어봐요(주소에 내용을 실어 보낼 수 있어서). 열면 `true`, 취소하면 `false`.
+
 **도우미와 주고받는 요청** (`ToApp::Request`)
 
 | 요청 | 내용 | 답 |
@@ -241,6 +268,13 @@ socket.close();                       // 닫기. 기다리던 read와 write는 �
 | `socket.startTls` | `{ id, servername, verify, ca }` | `null` |
 | `socket.end` | `{ id }` | `null` |
 | `socket.close` | `{ id }`. 연결 중인 것도 취소 | `null`. 모르는 번호여도 됨 |
+| `server.start` | `{ id, port, files: null \| { dir, fallback }, fetch }`. `id`는 도우미가 정하는 서버 번호(실행 중 다시 쓰지 않음), `port`와 `fallback`은 없으면 `null`, `fetch`는 함수가 있는지(`true`/`false`) | `{ port }` |
+| `server.respond` | `{ request, response: null \| { status, statusText, headers: [[이름, 값]], body: null \| { text } \| { base64 } } }`. `null`은 "내 것이 아님". 함수가 오류를 던지면 `{ request, error: true }` → 500 | `null`. 이미 끝난 요청이어도 됨 |
+| `server.close` | `{ id }` | `null`. 모르는 번호여도 됨 |
+| `ui.openUrl` | `{ url }`. 창이 처리 | `true`, `false` |
+
+서버에 온 요청은 `ToHost::Event`로 알려요: 이름 `server.request`, 내용 `{ server, request, method, url, headers: [[이름, 값]], body: null | { text } | { base64 } }`.
+`server`는 서버 번호, `request`는 Baton이 정하는 번호(실행 중 다시 쓰지 않음), `url`은 전체 주소예요. 도우미는 하나마다 `server.respond`를 한 번 보내요.
 
 알아 둘 점: 시스템 프록시를 쓰면 이름을 프록시가 다시 찾아서 "확인한 주소로만 연결"을 보장하지 못해요. 모든 이름에 `198.18.x.x` 같은 가짜 주소를 주는
 VPN에서는 인터넷 주소도 내부망으로 보여서, 목록에 적은 주소가 거절돼요.
@@ -280,7 +314,7 @@ Baton이 만들 확장이 아니라, 일반 도구만으로 만들 수 있는지
 2. **만드는 환경(끝)**: 폴더에서 확장 불러오기와 자동 다시 불러오기, 기록, TypeScript 타입, 시작용 예제, 개발 가이드.
 3. **권한**: 설치 화면, `files.read`, `files.write`, `editor.active`, `git.read`, `history.read`.
 4. **화면**: `form`, `code`, `table`, `split`, `markdown`.
-5. **연결**: `http`, `secrets`, `socket`(끝), 이어서 `server`, `ipc`, `background`.
+5. **연결**: `http`, `secrets`, `socket`, `server`(끝), 이어서 `ipc`, `background`.
    npm 패키지를 덜 고치고 쓰도록 웹 표준 `fetch`와 Node `net`/`tls`를 흉내 내는 호환 모듈도 검토해요(어떤 패키지까지 되는지 시험).
 6. **공개**: 예로 든 네 가지를 작은 예제로 만들어 부족한 점을 고친 뒤, 형식을 고정하고 외부 확장을 받아요.
 

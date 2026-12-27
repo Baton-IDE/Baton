@@ -2004,7 +2004,183 @@
     });
   }
 
+  // ---------- local web servers (`baton.server`) ----------
+
+  const MAX_SERVERS = 4;
+  const MAX_ANSWER_BYTES = 5 * 1024 * 1024;
+  // An answer with more would not surely fit in one message, and Baton would never get it.
+  const MAX_ANSWER_HEADERS = 64 * 1024;
+
+  let nextServerId = 1;
+  let openServers = 0;
+  // The `fetch` of each open server by its number, `null` for one that only has files.
+  const serverHandlers = objectCreate(null);
+
+  function filesOption(value) {
+    if (value === undefined || value === null) return null;
+    if (typeof value === "string") return { dir: usv(value), fallback: null };
+    if (typeof value !== "object") throw new TypeError_("files must be a string or { dir, fallback }");
+    const dir = value.dir;
+    if (typeof dir !== "string") throw new TypeError_("files.dir must be a string");
+    return { dir: usv(dir), fallback: optionalString(value.fallback, "files.fallback") };
+  }
+
+  function startServer(options) {
+    return new Promise_(function (resolve, reject) {
+      if (typeof options !== "object" || options === null) throw new TypeError_("start requires { files } or { fetch }");
+      let port = options.port;
+      if (port === undefined || port === null) {
+        port = null;
+      } else if (typeof port !== "number" || port !== mathFloor(port) || port < 1024 || port > 65535) {
+        throw new TypeError_("port must be an integer from 1024 to 65535");
+      }
+      const files = filesOption(options.files);
+      let handler = options.fetch;
+      if (handler === undefined) handler = null;
+      if (handler !== null && typeof handler !== "function") throw new TypeError_("fetch must be a function");
+      if (files === null && handler === null) throw new TypeError_("start requires files or fetch");
+      if (openServers >= MAX_SERVERS) throw new Error_("서버는 한 번에 4개까지 열 수 있어요.");
+
+      const id = nextServerId++;
+      openServers++;
+      // Before asking: a request may be handled before the answer to `server.start` is.
+      serverHandlers[id] = handler;
+      __bridge.request(
+        "server.start",
+        { id: id, port: port, files: files, fetch: handler !== null },
+        function (data) {
+          resolve(makeServer(id, data.port));
+        },
+        function (err) {
+          delete serverHandlers[id];
+          openServers--;
+          reject(err);
+        }
+      );
+    });
+  }
+
+  function makeServer(id, port) {
+    // The promise of the first `close`.
+    let closing = null;
+    function close() {
+      if (closing) return closing;
+      delete serverHandlers[id];
+      openServers--;
+      closing = new Promise_(function (resolve, reject) {
+        __bridge.request(
+          "server.close",
+          { id: id },
+          function () {
+            resolve();
+          },
+          reject
+        );
+      });
+      return closing;
+    }
+    return freeze({
+      url: "http://127.0.0.1:" + port,
+      port: port,
+      close: close,
+      get closed() {
+        return closing !== null;
+      },
+    });
+  }
+
+  // What came over the network, as it is: the constructor's checks are for what a script writes.
+  function incomingRequest(data) {
+    const headers = new Headers();
+    const hSt = getSlot(headersState, headers);
+    for (let i = 0; i < data.headers.length; i++) {
+      appendHeaderRaw(hSt, toLower(data.headers[i][0]), data.headers[i][1]);
+    }
+    let body = null;
+    if (data.body !== null) {
+      body = hasKey(data.body, "text")
+        ? { kind: "text", text: data.body.text }
+        : { kind: "base64", base64: data.body.base64 };
+    }
+    return new Request(REQUEST_TOKEN, {
+      url: data.url,
+      method: data.method,
+      headers: headers,
+      redirect: "follow",
+      signal: createSignal(),
+      body: body,
+      bodyUsed: false,
+    });
+  }
+
+  // A script's `toJSON` on a prototype must not rewrite the answer.
+  function plain(value) {
+    value.toJSON = undefined;
+    return value;
+  }
+
+  // What `server.respond` carries for what `fetch` gave; throws for what can't be sent.
+  function wireResponse(response) {
+    if (response === null || response === undefined) return null;
+    const st = getSlot(responseState, response);
+    if (!st) throw new TypeError_("fetch는 Response나 null을 돌려줘야 해요.");
+    if (st.type === "error") throw new TypeError_("Response.error()는 보낼 수 없어요.");
+    if (st.bodyUsed) throw new TypeError_("이미 사용한 본문은 보낼 수 없어요. 요청마다 새 Response를 만드세요.");
+
+    const headers = sortedHeaderEntries(getSlot(headersState, st.headers));
+    let size = st.statusText.length;
+    for (let i = 0; i < headers.length; i++) {
+      size += headers[i][0].length + headers[i][1].length;
+      plain(headers[i]);
+    }
+    if (size > MAX_ANSWER_HEADERS) throw new RangeError_("응답 헤더가 너무 커요.");
+
+    let body = st.body;
+    let wireBody = null;
+    if (body !== null) {
+      st.bodyUsed = true;
+      st.body = null;
+      if (body.kind === "text" && body.text.length <= MAX_PLAIN_TEXT) {
+        wireBody = plain({ text: body.text });
+      } else {
+        const bytes = bodyBytes(body);
+        if (reflectApply(taByteLengthGet, bytes, []) > MAX_ANSWER_BYTES) {
+          throw new RangeError_("응답 본문은 5 MB까지예요.");
+        }
+        wireBody = plain({ base64: __host.base64Encode(bytes) });
+      }
+    }
+    return plain({ status: st.status, statusText: st.statusText, headers: plain(headers), body: wireBody });
+  }
+
+  // The event `server.request`: each is answered exactly once.
+  async function serveRequest(data) {
+    const request = data.request;
+    let answer;
+    try {
+      // None for a server that was closed meanwhile.
+      const handler = serverHandlers[data.server];
+      const response = handler ? await handler(incomingRequest(data)) : null;
+      answer = plain({ request: request, response: wireResponse(response) });
+    } catch (err) {
+      __bridge.reportError(err);
+      answer = plain({ request: request, error: true });
+    }
+    __bridge.send("server.respond", answer);
+  }
+
+  // What `ui.openUrl` takes, as text.
+  function urlText(value) {
+    if (typeof value === "string") return usv(value);
+    const st = getSlot(urlState, value);
+    if (!st) throw new TypeError_("url must be a string or URL");
+    return st.parts[0];
+  }
+
   __bridge.connect = connect;
+  __bridge.startServer = startServer;
+  __bridge.serveRequest = serveRequest;
+  __bridge.urlText = urlText;
 
   // ---------- Expose globals (writable, configurable, enumerable like setTimeout) ----------
 

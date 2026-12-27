@@ -389,6 +389,9 @@ impl Shell {
                 ExtDialogKind::Secret { title, origin, readable } => {
                     ext_questions::open_secret(ext_host, request_id, &req.ext_name, title, origin, readable, window, cx)
                 }
+                ExtDialogKind::OpenUrl { url } => {
+                    ext_questions::open_url(ext_host, request_id, &req.ext_name, url, window, cx)
+                }
                 ExtDialogKind::Confirm { title, text, ok, danger } => {
                     let full_title = format!("{} · {title}", req.ext_name);
                     let ok_label = ok.unwrap_or_else(|| "확인".into());

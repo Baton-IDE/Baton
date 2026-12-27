@@ -24,7 +24,7 @@ const MAX_LINE_CHARS: usize = 500;
 /// For walking the folder; less than what a page may take.
 const WALK_TIME: Duration = Duration::from_secs(20);
 
-const NO_FOLDER: &str = "열린 폴더가 없어요. 폴더를 먼저 열어 주세요.";
+pub(crate) const NO_FOLDER: &str = "열린 폴더가 없어요. 폴더를 먼저 열어 주세요.";
 const NO_REPO: &str = "git 저장소가 아니에요.";
 
 /// Folders and files that no permission opens, in lower case.
@@ -80,6 +80,7 @@ impl Access {
             "history.read" => self.allowed.history_read,
             "editor.active" => self.allowed.editor_active,
             "socket" => !self.allowed.socket.is_empty(),
+            "server" => self.allowed.server,
             "http" => !self.allowed.http.is_empty(),
             "secrets" => self.allowed.secrets || self.allowed.secrets_read,
             "secrets.read" => self.allowed.secrets_read,
@@ -109,6 +110,14 @@ impl Access {
             "git.diff" => at.git_diff(params),
             _ => at.history(params),
         }
+    }
+
+    /// The file that `path` leads to in `root`, a real path, if it exists and `files.read` opens it. Blocks.
+    pub(crate) fn readable(&self, root: &Path, path: &str) -> Option<PathBuf> {
+        let at = Folder { access: self, folder: "", root: root.to_owned() };
+        let real = at.locate(path, Use::Read).ok()?;
+        at.file(&real, path).ok()?;
+        Some(at.root.join(real))
     }
 
     fn matches(&self, path: &str, to: Use) -> bool {
@@ -335,6 +344,13 @@ impl Folder<'_> {
         };
         Ok(shown.map(one).collect())
     }
+}
+
+/// Fails if nothing at or below `path` in `root`, a real path, can ever be read. Whether it exists isn't told. Blocks.
+pub(crate) fn check_place(root: &Path, path: &str) -> Result<(), String> {
+    guard(path, path, Use::Read)?;
+    let real = real_path(root, path).ok_or_else(|| outside(path))?;
+    guard(&real, path, Use::Read)
 }
 
 fn outside(path: &str) -> String {

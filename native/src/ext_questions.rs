@@ -1,5 +1,6 @@
-//! The questions Baton itself asks for an extension (`ExtEvent::Ask`): whether it may send requests to an address, and
-//! for a password. They take their turn with the extension's own dialogs in [`ExtHost`].
+//! The questions Baton itself asks for an extension: whether it may send requests to an address and for a password
+//! (`ExtEvent::Ask`), and whether it may open an address in the browser (`ui.openUrl`). They take their turn with the
+//! extension's own dialogs in [`ExtHost`].
 
 use baton_bridge::{Answer, Secret};
 use baton_ext::origin;
@@ -11,6 +12,7 @@ use gpui_component::{
     input::{Input, InputState},
 };
 use gpui_kit_assets::IconName;
+use serde_json::Value;
 
 use crate::{
     ext_host::{ExtHost, ExtHostEvent},
@@ -113,6 +115,59 @@ pub fn open_origin(
                 true
             })
             .on_close(move |_, _, cx| closed.update(cx, |host, cx| host.answer_question(id, Answer::Deny, cx)))
+    })
+}
+
+/// From this length on an address may not fit its box, which is then said.
+const LONG_URL: usize = 300;
+
+/// Whether `url` may be opened in the browser. Anything but "열기" cancels, Enter too.
+pub fn open_url(host: Entity<ExtHost>, id: u64, name: &str, url: String, window: &mut Window, cx: &mut App) -> DialogId {
+    let title = SharedString::from(format!("‘{name}’ 확장이 브라우저로 이 주소를 열려고 해요"));
+    // It is ASCII, as the parser writes it.
+    let long = (url.len() > LONG_URL)
+        .then(|| SharedString::from(format!("긴 주소예요({}자). 상자를 스크롤해 끝까지 확인해 주세요.", url.len())));
+    let url = SharedString::from(url);
+    window.open_alert_dialog(cx, move |dialog, _, cx| {
+        let t = tokens(cx);
+        let answer = |name, label, open: bool| {
+            let host = host.clone();
+            button(name, label).on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                host.update(cx, |host, cx| host.answer_dialog(id, Ok(Value::Bool(open)), cx));
+            })
+        };
+        // The focus starts on the first one.
+        let footer = DialogFooter::new()
+            .child(answer("open-url-cancel", "취소", false))
+            .child(answer("open-url-open", "열기", true));
+        let cancel = {
+            let host = host.clone();
+            move |cx: &mut App| host.update(cx, |host, cx| host.answer_dialog(id, Ok(Value::Bool(false)), cx))
+        };
+        let cancelled = cancel.clone();
+        dialog
+            .centered()
+            .title(title.clone())
+            .child(
+                div()
+                    .debug_selector(|| "open-url-question".into())
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .text_size(text(12.5))
+                    .child(address("open-url-address", url.clone(), cx))
+                    .children(long.clone().map(|words| {
+                        div().debug_selector(|| "open-url-long".into()).text_color(t.warn).child(words)
+                    }))
+                    .child(div().text_color(t.text_2).child("주소에 내용을 실어 보낼 수 있어요. 모르는 주소라면 ‘취소’를 눌러 주세요.")),
+            )
+            .footer(footer)
+            .on_ok(move |_, _, cx| {
+                cancel(cx);
+                true
+            })
+            .on_close(move |_, _, cx| cancelled(cx))
     })
 }
 

@@ -23,7 +23,7 @@ use crate::ext_secrets::{Owner, Secrets};
 const MAX_METHOD_LEN: usize = 20;
 const MAX_HEADERS: usize = 100;
 const MAX_HEADERS_BYTES: usize = 64 * 1024;
-const MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 10;
 const DEFAULT_USER_AGENT: &str = "Baton-extension";
 
@@ -267,7 +267,7 @@ fn parse_method(val: Option<&Value>) -> Result<Method, String> {
     Method::from_bytes(normalized.as_bytes()).map_err(|_| "요청 메서드가 올바르지 않아요.".to_owned())
 }
 
-fn is_forbidden_header(lower_name: &str) -> bool {
+pub(crate) fn is_forbidden_header(lower_name: &str) -> bool {
     matches!(
         lower_name,
         "host"
@@ -523,7 +523,7 @@ async fn read_body_capped(mut resp: reqwest::Response) -> Result<Vec<u8>, String
 }
 
 /// As text if it is, unless its quotes and line ends would make the message to the helper longer than one may be.
-fn answer_body(bytes: Vec<u8>) -> Value {
+pub(crate) fn answer_body(bytes: Vec<u8>) -> Value {
     let escaped = |bytes: &[u8]| -> usize { bytes.iter().map(|b| if *b < 0x20 { 6 } else if matches!(b, b'"' | b'\\') { 2 } else { 1 }).sum() };
     if escaped(&bytes) > MAX_BODY_BYTES.div_ceil(3) * 4 {
         return json!({ "base64": STANDARD.encode(bytes) });

@@ -97,7 +97,7 @@ impl FakeExtApi {
         counts
     }
 
-    fn reply_for(&self, id: u64) -> Option<Result<Value, String>> {
+    pub fn reply_for(&self, id: u64) -> Option<Result<Value, String>> {
         self.replies.borrow().iter().find(|(rid, _)| *rid == id).map(|(_, res)| res.clone())
     }
 }
@@ -1293,4 +1293,173 @@ fn only_an_address_that_is_forgotten_starts_the_extension_again(cx: &mut TestApp
     broken.manifest.contributes["code"] = json!({ "api": 1 });
     save(&h, broken, cx);
     assert_eq!(counts(&h), (4, 3));
+}
+
+fn servers(h: &Harness, ext: &str, ports: &[u16], cx: &mut TestAppContext) {
+    h.host.update(cx, |host, cx| host.on_event(ExtEvent::Servers { ext: ext.into(), ports: ports.to_vec() }, cx));
+}
+
+fn open_url(h: &Harness, id: u64, url: &str, cx: &mut TestAppContext) {
+    let request = ExtEvent::Request { id, ext: "todo-ext".into(), method: "ui.openUrl".into(), params: json!({ "url": url }) };
+    h.host.update(cx, |host, cx| host.on_event(request, cx));
+    cx.run_until_parked();
+}
+
+/// The address the dialog on top asks about.
+fn asked_url(h: &Harness, id: u64, cx: &mut TestAppContext) -> String {
+    assert!(h.host.read_with(cx, |host, _| host.is_asking(id)), "{id} isn't asked about");
+    let events = h.events.borrow();
+    let url = events.iter().find_map(|event| match event {
+        ExtHostEvent::ShowDialog(ExtDialogRequest { request_id, kind: ExtDialogKind::OpenUrl { url }, .. }) if *request_id == id => {
+            Some(url.clone())
+        }
+        _ => None,
+    });
+    url.unwrap()
+}
+
+fn answer(h: &Harness, id: u64, open: bool, cx: &mut TestAppContext) {
+    h.host.update(cx, |host, cx| host.answer_dialog(id, Ok(json!(open)), cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn its_own_server_is_opened_at_once_and_any_other_address_is_asked_about(cx: &mut TestAppContext) {
+    let h = both_running(cx);
+    servers(&h, "todo-ext", &[3000, 4000], cx);
+    servers(&h, "other-ext", &[5000], cx);
+    for (id, url, opened) in [
+        (1, "http://127.0.0.1:3000", "http://127.0.0.1:3000/"),
+        (2, "HTTP://LOCALHOST:4000/a?b=c#d", "http://localhost:4000/a?b=c#d"),
+    ] {
+        open_url(&h, id, url, cx);
+        assert_eq!(cx.opened_url().as_deref(), Some(opened));
+        assert_eq!(h.api.reply_for(id), Some(Ok(json!(true))));
+    }
+    assert!(dialogs(&h).0.is_empty());
+
+    // Another port, that of another extension, another scheme, another site: each time, also when asked before.
+    let others = [
+        "http://127.0.0.1:3001/",
+        "http://localhost:5000/",
+        "https://127.0.0.1:3000/",
+        "http://127.0.0.1.example.com:3000/",
+        "http://127.0.0.1/",
+        "https://example.com/?q=%EB%82%B4%EC%9A%A9",
+        "https://example.com/?q=%EB%82%B4%EC%9A%A9",
+    ];
+    for (id, url) in (10..).zip(others) {
+        let before = cx.opened_url();
+        open_url(&h, id, url, cx);
+        assert_eq!(asked_url(&h, id, cx), url);
+        assert_eq!((cx.opened_url(), h.api.reply_for(id)), (before.clone(), None), "{url}");
+        answer(&h, id, false, cx);
+        assert_eq!((cx.opened_url(), h.api.reply_for(id)), (before, Some(Ok(json!(false)))), "{url}");
+    }
+
+    // What is shown is what is opened, with the name as punycode.
+    open_url(&h, 30, "https://bücher.example/a b", cx);
+    let shown = asked_url(&h, 30, cx);
+    assert_eq!(shown, "https://xn--bcher-kva.example/a%20b");
+    answer(&h, 30, true, cx);
+    // As the dialog does when it closes.
+    answer(&h, 30, false, cx);
+    assert_eq!((cx.opened_url(), h.api.reply_for(30)), (Some(shown), Some(Ok(json!(true)))));
+    assert!(h.api.reply_counts().values().all(|count| *count == 1));
+}
+
+#[gpui::test]
+fn addresses_that_are_not_opened_are_errors_and_openings_are_counted(cx: &mut TestAppContext) {
+    let h = both_running(cx);
+    servers(&h, "todo-ext", &[3000], cx);
+    let long = format!("https://a.b/{}", "a".repeat(MAX_URL - "https://a.b/".len() + 1));
+    let wrong = [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "mailto:a@b.c",
+        "http://user@127.0.0.1:3000/",
+        "http://:secret@127.0.0.1:3000/",
+        "https://user:secret@example.com/",
+        "example.com",
+        "",
+        &long,
+    ];
+    for (id, url) in (1..).zip(wrong) {
+        open_url(&h, id, url, cx);
+        assert!(matches!(h.api.reply_for(id), Some(Err(_))), "{url}");
+    }
+    assert!(dialogs(&h).0.is_empty() && cx.opened_url().is_none());
+
+    h.clock.advance(OPEN_WINDOW);
+    for id in 100..100 + MAX_OPENS as u64 {
+        open_url(&h, id, "http://127.0.0.1:3000/", cx);
+        assert_eq!(h.api.reply_for(id), Some(Ok(json!(true))));
+    }
+    open_url(&h, 200, "http://127.0.0.1:3000/more", cx);
+    assert!(matches!(h.api.reply_for(200), Some(Err(_))));
+    confirm(&h, 201, cx);
+    assert!(matches!(h.api.reply_for(201), Some(Err(_))), "one count for both");
+    assert_eq!(cx.opened_url().as_deref(), Some("http://127.0.0.1:3000/"));
+
+    h.clock.advance(OPEN_WINDOW);
+    let longest = &long[..MAX_URL];
+    open_url(&h, 202, longest, cx);
+    assert_eq!(asked_url(&h, 202, cx), longest);
+    stopped(&h, "boom", cx);
+    answer(&h, 202, true, cx);
+    assert!(matches!(h.api.reply_for(202), Some(Err(_))));
+    assert_eq!(dialogs(&h).1, [202]);
+    assert_eq!(cx.opened_url().as_deref(), Some("http://127.0.0.1:3000/"));
+}
+
+#[gpui::test]
+fn open_servers_are_kept_until_the_run_ends(cx: &mut TestAppContext) {
+    let h = setup(Some("/ws"), vec![granted_ext(1, json!({}))], cx);
+    let ports = |cx: &mut TestAppContext| h.host.read_with(cx, |host, _| host.servers("todo-ext").to_vec());
+    let run = |cx: &mut TestAppContext| {
+        h.host.update(cx, |host, cx| {
+            host.restart("todo-ext", cx);
+            host.on_event(ExtEvent::Started { ext: "todo-ext".into() }, cx);
+        });
+        servers(&h, "todo-ext", &[3000, 4000], cx);
+        assert_eq!(ports(cx), [3000, 4000]);
+    };
+    servers(&h, "nobody", &[3000], cx);
+    servers(&h, "todo-ext", &[3000], cx);
+    assert!(ports(cx).is_empty(), "nothing runs");
+    assert!(h.host.read_with(cx, |host, _| host.servers("nobody").is_empty()));
+
+    run(cx);
+    servers(&h, "todo-ext", &[4000], cx);
+    assert_eq!(ports(cx), [4000]);
+    stopped(&h, "boom", cx);
+    assert!(ports(cx).is_empty());
+    servers(&h, "todo-ext", &[3000], cx);
+    assert!(ports(cx).is_empty(), "told late");
+
+    run(cx);
+    h.host.update(cx, |host, cx| host.restart("todo-ext", cx));
+    assert!(ports(cx).is_empty());
+    // One that fails to start.
+    servers(&h, "todo-ext", &[3000], cx);
+    h.api.resolve_last_start(Err("boom".into()));
+    cx.run_until_parked();
+    assert!(ports(cx).is_empty());
+
+    run(cx);
+    save(&h, granted_ext(1, json!({ "git.read": true })), cx);
+    assert!(ports(cx).is_empty(), "allowed something else");
+    run(cx);
+    save(&h, granted_ext(2, json!({ "git.read": true })), cx);
+    assert!(ports(cx).is_empty(), "saved anew");
+    run(cx);
+    h.host.update(cx, |host, cx| host.stop_all(cx));
+    assert!(ports(cx).is_empty());
+    run(cx);
+    save(&h, InstalledExtension { enabled: false, ..granted_ext(2, json!({})) }, cx);
+    assert!(ports(cx).is_empty());
+    save(&h, granted_ext(2, json!({})), cx);
+    run(cx);
+    h.host.update(cx, |host, cx| host.sync_installed(&[], true, cx));
+    assert!(ports(cx).is_empty());
 }

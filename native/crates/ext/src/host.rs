@@ -756,8 +756,9 @@ fn install_prelude(ctx: &Context, cfg: &WorkerConfig, state: &Rc<WorkerState>) -
                 Function::new(ctx.clone(), move |method: String, params_json: String| -> f64 {
                     // The prelude lets only a few of these wait at a time (of sockets, one read and one write each),
                     // so many in a second are no flood. Opening and closing sockets counts.
+                    // `server.respond` is one per request that came in, and at most 32 of those wait at a time.
                     let in_turn = ["files.", "git.", "history.", "http."].iter().any(|start| method.starts_with(start))
-                        || matches!(method.as_str(), "socket.read" | "socket.write");
+                        || matches!(method.as_str(), "socket.read" | "socket.write" | "server.respond");
                     if state.fatal().is_some() || (!in_turn && !state.record_event()) {
                         return 0.0;
                     }

@@ -658,6 +658,8 @@ dependencies = [
  "dirs 6.0.0",
  "futures-executor",
  "globset",
+ "hyper",
+ "hyper-util",
  "ignore",
  "libc",
  "lsp-types",
@@ -735,6 +737,7 @@ dependencies = [
  "serde",
  "serde_json",
  "similar",
+ "url",
  "winresource",
 ]
 

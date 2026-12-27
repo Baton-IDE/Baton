@@ -62,10 +62,31 @@ pub(crate) struct Sockets {
     asker: Asker,
     /// By the helper's number.
     sockets: HashMap<u64, Socket>,
-    used: BTreeSet<u64>,
-    /// Every number below was used, or is too old to be known.
-    used_below: u64,
+    used: UsedIds,
     waiting: Arc<Semaphore>,
+}
+
+/// The numbers that the helper has given to something in this run; each may be used once.
+#[derive(Default)]
+pub(crate) struct UsedIds {
+    known: BTreeSet<u64>,
+    /// Every number below was used, or is too old to be known.
+    below: u64,
+}
+
+impl UsedIds {
+    /// `false` if it was used before.
+    pub fn take(&mut self, id: u64) -> bool {
+        if id < self.below || !self.known.insert(id) {
+            return false;
+        }
+        if self.known.len() > USED_IDS
+            && let Some(oldest) = self.known.pop_first()
+        {
+            self.below = oldest + 1;
+        }
+        true
+    }
 }
 
 /// Each half goes from one request to the next, so writes keep their order. It is gone once one of them has failed.
@@ -128,8 +149,7 @@ impl Sockets {
             origins: Arc::new(origins),
             asker,
             sockets: HashMap::new(),
-            used: BTreeSet::new(),
-            used_below: 0,
+            used: UsedIds::default(),
             waiting: Arc::new(Semaphore::new(MAX_WAITING)),
         }
     }
@@ -193,7 +213,9 @@ impl Sockets {
         if self.sockets.len() >= MAX_SOCKETS {
             return Err("소켓은 16개까지 열 수 있어요. 쓰지 않는 소켓을 닫아 주세요.".into());
         }
-        self.use_id(id)?;
+        if !self.used.take(id) {
+            return Err("이미 쓴 소켓 번호예요.".into());
+        }
 
         let (net, origins, asker, at) = (self.net.clone(), self.origins.clone(), self.asker.clone(), host.clone());
         let phase = if tls.is_some() { Phase::Tls } else { Phase::Plain };
@@ -215,18 +237,6 @@ impl Sockets {
             budget.run(connected).await
         });
         Ok((socket, work))
-    }
-
-    fn use_id(&mut self, id: u64) -> Result<(), String> {
-        if id < self.used_below || !self.used.insert(id) {
-            return Err("이미 쓴 소켓 번호예요.".into());
-        }
-        if self.used.len() > USED_IDS
-            && let Some(oldest) = self.used.pop_first()
-        {
-            self.used_below = oldest + 1;
-        }
-        Ok(())
     }
 }
 
