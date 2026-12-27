@@ -32,6 +32,8 @@ pub struct Permissions {
     pub ipc: Vec<String>,
     /// Web servers that only this computer can connect to.
     pub server: bool,
+    /// Running from Baton's start on, without a view of it being opened first.
+    pub background: bool,
     /// Passwords, which Baton puts into requests without showing them.
     pub secrets: bool,
     /// Reading them as well.
@@ -53,6 +55,7 @@ impl Permissions {
                 "socket" => all.socket = addresses(name, value, origin::is_address_pattern)?,
                 "ipc" => all.ipc = apps(name, value)?,
                 "server" => all.server = flag(name, value)?,
+                "background" => all.background = flag(name, value)?,
                 "secrets" => all.secrets = flag(name, value)?,
                 "secrets.read" => all.secrets_read = flag(name, value)?,
                 _ => return Err(format!("이 버전의 Baton에 없는 권한이에요: {name}")),
@@ -77,6 +80,7 @@ impl Permissions {
             ("server", self.server),
             ("secrets", self.secrets),
             ("secrets.read", self.secrets_read),
+            ("background", self.background),
         ];
         let lists = lists.into_iter().filter(|(_, list)| !list.is_empty()).map(|(name, list)| (name.to_owned(), json!(list)));
         lists.chain(flags.into_iter().filter(|(_, on)| *on).map(|(name, _)| (name.to_owned(), json!(true)))).collect()
@@ -116,6 +120,7 @@ impl Permissions {
             socket: lists(&self.socket, &other.socket),
             ipc: lists(&self.ipc, &other.ipc),
             server: flags(self.server, other.server),
+            background: flags(self.background, other.background),
             secrets: flags(self.secrets, other.secrets),
             secrets_read: flags(self.secrets_read, other.secrets_read),
         }
@@ -176,7 +181,7 @@ mod tests {
     fn requests_are_read_and_checked() {
         let all = json!({
             "files.read": ["**/*.rs", "docs/**"], "files.write": ["TODO.md"], "git.read": true, "history.read": true, "editor.active": true,
-            "http": ["https://api.github.com", "ask"], "socket": ["localhost:*", "ask"], "ipc": ["discord"], "server": true, "secrets": true, "secrets.read": true
+            "http": ["https://api.github.com", "ask"], "socket": ["localhost:*", "ask"], "ipc": ["discord"], "server": true, "secrets": true, "secrets.read": true, "background": true
         });
         let read_all = read(all.clone()).unwrap();
         assert_eq!(read_all.files_read, ["**/*.rs", "docs/**"]);
@@ -190,7 +195,7 @@ mod tests {
             json!({ "ipc": true }),
             json!({ "ipc": ["docker"] }),
             json!({ "ipc": ["ask"] }),
-            json!({ "background": true }),
+            json!({ "chat.insert": true }),
             json!({ "http": ["https://a.b/path"] }),
             json!({ "http": "ask" }),
             json!({ "git.read": "yes" }),

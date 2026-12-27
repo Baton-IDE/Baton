@@ -38,6 +38,7 @@ const KINDS: &[Kind] = &[
     Kind { id: "server", icon: IconName::Server, words: "이 컴퓨터에서만 열리는 웹 서버를 켜요", risky: false },
     Kind { id: "secrets", icon: IconName::Key, words: "비밀번호를 보관하고 요청에 넣어요", risky: false },
     Kind { id: "secrets.read", icon: IconName::KeyRound, words: "보관한 비밀번호의 내용을 읽어요", risky: true },
+    Kind { id: "background", icon: IconName::Power, words: "Baton이 켜져 있는 동안 계속 동작해요", risky: false },
 ];
 
 const ALL_FILES: &str = "모든 파일";
@@ -281,6 +282,7 @@ mod tests {
             server: true,
             secrets: true,
             secrets_read: true,
+            background: true,
         }
     }
 

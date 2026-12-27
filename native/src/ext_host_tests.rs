@@ -1463,3 +1463,270 @@ fn open_servers_are_kept_until_the_run_ends(cx: &mut TestAppContext) {
     h.host.update(cx, |host, cx| host.sync_installed(&[], true, cx));
     assert!(ports(cx).is_empty());
 }
+
+/// The extension requesting to run in the background and to read Git, with this granted.
+fn background_ext(at: u64, granted: Value) -> InstalledExtension {
+    let mut one = InstalledExtension { installed_at: at, ..todo_ext(true) };
+    one.manifest.contributes["code"]["permissions"] = json!({ "background": true, "git.read": true });
+    one.granted = granted.as_object().unwrap().clone();
+    one
+}
+
+fn background() -> Value {
+    json!({ "background": true })
+}
+
+fn wait(by: Duration, cx: &mut TestAppContext) {
+    cx.executor().advance_clock(by);
+    cx.run_until_parked();
+}
+
+/// What `connect` does, which needs a real backend for its events.
+fn connected(h: &Harness, cx: &mut TestAppContext) {
+    h.host.update(cx, |host, cx| host.start_background_later(cx));
+    cx.run_until_parked();
+}
+
+/// With one running in the background, no view of it on screen.
+fn in_background(cx: &mut TestAppContext) -> Harness {
+    let h = setup(None, vec![background_ext(1, background())], cx);
+    connected(&h, cx);
+    wait(BACKGROUND_DELAY, cx);
+    assert_eq!(h.api.starts(), 1);
+    started(&h, cx);
+    h
+}
+
+fn state(h: &Harness, cx: &mut TestAppContext) -> ExtState {
+    h.host.read_with(cx, |host, _| host.state("todo-ext"))
+}
+
+fn show(h: &Harness, shown: bool, cx: &mut TestAppContext) {
+    let key = PageKey::side("todo-ext", "todos");
+    h.host.update(cx, |host, cx| host.set_visible(shown.then_some(key).into_iter().collect(), cx));
+    cx.run_until_parked();
+}
+
+const ALMOST: Duration = Duration::from_millis(1);
+
+#[gpui::test]
+fn background_extensions_start_a_while_after_baton(cx: &mut TestAppContext) {
+    // One doesn't request it.
+    let h = setup(None, vec![other_ext(), background_ext(1, background())], cx);
+    wait(BACKGROUND_DELAY * 2, cx);
+    assert_eq!((h.api.starts(), state(&h, cx)), (0, ExtState::Idle), "not connected");
+    connected(&h, cx);
+    wait(BACKGROUND_DELAY - ALMOST, cx);
+    save(&h, background_ext(2, background()), cx);
+    assert_eq!(h.api.starts(), 0, "too early");
+    h.host.update(cx, |host, cx| host.sync_installed(&[other_ext(), background_ext(2, background())], true, cx));
+    wait(ALMOST, cx);
+    assert_eq!((h.api.start_count("todo-ext"), h.api.starts()), (1, 1));
+    started(&h, cx);
+    wait(CRASH_WINDOW, cx);
+    assert_eq!((h.api.starts(), state(&h, cx)), (1, ExtState::Running));
+}
+
+#[gpui::test]
+fn background_extensions_start_at_once_later_on(cx: &mut TestAppContext) {
+    // Also when the list comes after the delay.
+    let h = setup(None, Vec::new(), cx);
+    connected(&h, cx);
+    wait(BACKGROUND_DELAY, cx);
+    save(&h, background_ext(1, background()), cx);
+    assert_eq!(h.api.starts(), 1, "installed");
+    started(&h, cx);
+    save(&h, background_ext(1, background()), cx);
+    assert_eq!(h.api.starts(), 1, "nothing changed");
+    save(&h, background_ext(2, background()), cx);
+    assert_eq!((h.api.starts(), h.api.stops()), (2, 1), "updated");
+    started(&h, cx);
+    save(&h, InstalledExtension { enabled: false, ..background_ext(2, background()) }, cx);
+    assert_eq!((h.api.starts(), h.api.stops()), (2, 2));
+    save(&h, background_ext(2, background()), cx);
+    assert_eq!(h.api.starts(), 3, "enabled");
+    started(&h, cx);
+
+    // Granted later, and not before.
+    h.host.update(cx, |host, cx| host.sync_installed(&[], true, cx));
+    save(&h, background_ext(3, json!({ "git.read": true })), cx);
+    wait(BACKGROUND_RETRY, cx);
+    assert_eq!((h.api.starts(), state(&h, cx)), (3, ExtState::Idle), "not granted");
+    save(&h, background_ext(3, background()), cx);
+    assert_eq!(h.api.starts(), 4, "granted");
+    // Another grant restarts it once.
+    started(&h, cx);
+    save(&h, background_ext(3, json!({ "background": true, "git.read": true })), cx);
+    assert_eq!(h.api.starts(), 5);
+}
+
+#[gpui::test]
+fn a_background_extension_that_stopped_starts_again_until_it_is_blocked(cx: &mut TestAppContext) {
+    let h = in_background(cx);
+    for starts in 1..MAX_CRASHES {
+        stopped(&h, "boom", cx);
+        wait(BACKGROUND_RETRY - ALMOST, cx);
+        assert_eq!((h.api.starts(), state(&h, cx)), (starts, ExtState::Failed("boom".into())), "too early");
+        wait(ALMOST, cx);
+        assert_eq!(h.api.starts(), starts + 1);
+        started(&h, cx);
+    }
+    stopped(&h, "boom", cx);
+    wait(CRASH_WINDOW, cx);
+    save(&h, background_ext(1, background()), cx);
+    assert_eq!(h.api.starts(), MAX_CRASHES, "blocked");
+    assert!(h.host.read_with(cx, |host, _| host.auto_start_blocked("todo-ext")));
+
+    h.host.update(cx, |host, cx| host.restart("todo-ext", cx));
+    assert_eq!(h.api.starts(), MAX_CRASHES + 1);
+    started(&h, cx);
+    stopped(&h, "boom", cx);
+    wait(BACKGROUND_RETRY, cx);
+    assert_eq!(h.api.starts(), MAX_CRASHES + 2, "counted anew");
+}
+
+#[gpui::test]
+fn only_background_extensions_start_again(cx: &mut TestAppContext) {
+    let h = setup(Some("/ws"), vec![background_ext(1, json!({}))], cx);
+    connected(&h, cx);
+    wait(BACKGROUND_DELAY, cx);
+    show(&h, true, cx);
+    started(&h, cx);
+    stopped(&h, "boom", cx);
+    wait(BACKGROUND_RETRY * 2, cx);
+    assert_eq!(h.api.starts(), 1);
+}
+
+#[gpui::test]
+fn a_view_shown_meanwhile_starts_it_only_once(cx: &mut TestAppContext) {
+    let h = setup(Some("/ws"), vec![background_ext(1, background())], cx);
+    connected(&h, cx);
+    show(&h, true, cx);
+    assert_eq!(h.api.starts(), 1);
+    wait(BACKGROUND_DELAY, cx);
+    assert_eq!(h.api.starts(), 1, "before the delay was over");
+    started(&h, cx);
+    show(&h, false, cx);
+
+    // Shown while it waits. The next stop then waits its full time.
+    stopped(&h, "boom", cx);
+    wait(BACKGROUND_RETRY / 2, cx);
+    show(&h, true, cx);
+    assert_eq!(h.api.starts(), 2);
+    started(&h, cx);
+    stopped(&h, "boom", cx);
+    wait(BACKGROUND_RETRY / 2, cx);
+    assert_eq!(h.api.starts(), 2, "the timer of the run before");
+    wait(BACKGROUND_RETRY / 2, cx);
+    assert_eq!(h.api.starts(), 3);
+}
+
+#[gpui::test]
+fn pages_are_loaded_from_the_new_run(cx: &mut TestAppContext) {
+    let h = setup(Some("/ws"), vec![background_ext(1, background())], cx);
+    connected(&h, cx);
+    show(&h, true, cx);
+    started(&h, cx);
+    h.api.resolve_call(0, Ok(list_page(None, "하나")));
+    cx.run_until_parked();
+    h.clock.advance(BACKGROUND_RETRY);
+    stopped(&h, "boom", cx);
+    wait(BACKGROUND_RETRY, cx);
+    started(&h, cx);
+    assert_eq!(h.api.call_count(), 2, "on screen");
+    h.api.resolve_call(1, Ok(list_page(None, "둘")));
+    cx.run_until_parked();
+    assert_eq!(side(&h, cx), (Some("둘".into()), false));
+
+    show(&h, false, cx);
+    h.clock.advance(BACKGROUND_RETRY);
+    stopped(&h, "boom", cx);
+    wait(BACKGROUND_RETRY, cx);
+    started(&h, cx);
+    assert_eq!(h.api.call_count(), 2, "hidden");
+    show(&h, true, cx);
+    assert_eq!(h.api.call_count(), 3, "shown again");
+}
+
+#[gpui::test]
+fn without_the_permission_it_stops_unless_it_is_on_screen(cx: &mut TestAppContext) {
+    let h = in_background(cx);
+    save(&h, background_ext(1, json!({ "git.read": true })), cx);
+    assert_eq!((h.api.starts(), h.api.stops(), state(&h, cx)), (1, 1, ExtState::Idle));
+    // Its start is told late.
+    h.host.update(cx, |host, cx| host.on_event(ExtEvent::Started { ext: "todo-ext".into() }, cx));
+    assert_eq!(state(&h, cx), ExtState::Idle);
+
+    show(&h, true, cx);
+    assert_eq!(h.api.starts(), 2, "needed");
+    started(&h, cx);
+    save(&h, background_ext(1, background()), cx);
+    started(&h, cx);
+    assert_eq!((h.api.starts(), h.api.stops()), (3, 2));
+    save(&h, background_ext(1, json!({})), cx);
+    assert_eq!((h.api.starts(), h.api.stops(), state(&h, cx)), (4, 3, ExtState::Starting));
+}
+
+#[gpui::test]
+fn what_changes_while_it_waits_ends_the_waiting(cx: &mut TestAppContext) {
+    let h = in_background(cx);
+    stopped(&h, "boom", cx);
+    save(&h, InstalledExtension { enabled: false, ..background_ext(1, background()) }, cx);
+    wait(BACKGROUND_RETRY * 2, cx);
+    assert_eq!(h.api.starts(), 1, "disabled");
+
+    // Enabled again while the old timer would still run: it has nothing to do with the new run.
+    save(&h, background_ext(1, background()), cx);
+    started(&h, cx);
+    stopped(&h, "boom", cx);
+    wait(BACKGROUND_RETRY / 2, cx);
+    save(&h, InstalledExtension { enabled: false, ..background_ext(1, background()) }, cx);
+    save(&h, background_ext(1, background()), cx);
+    started(&h, cx);
+    stopped(&h, "boom", cx);
+    assert_eq!(h.api.starts(), 3);
+    wait(BACKGROUND_RETRY / 2, cx);
+    assert_eq!(h.api.starts(), 3);
+    wait(BACKGROUND_RETRY / 2, cx);
+    assert_eq!(h.api.starts(), 4);
+
+    started(&h, cx);
+    stopped(&h, "boom", cx);
+    save(&h, background_ext(1, json!({})), cx);
+    wait(BACKGROUND_RETRY * 2, cx);
+    assert_eq!((h.api.starts(), state(&h, cx)), (4, ExtState::Idle), "no longer allowed");
+}
+
+#[gpui::test]
+fn nothing_starts_after_stop_all(cx: &mut TestAppContext) {
+    let h = setup(None, vec![background_ext(1, background())], cx);
+    connected(&h, cx);
+    h.host.update(cx, |host, cx| host.stop_all(cx));
+    wait(BACKGROUND_DELAY * 2, cx);
+    save(&h, background_ext(2, background()), cx);
+    assert_eq!(h.api.starts(), 0);
+
+    let h = in_background(cx);
+    stopped(&h, "boom", cx);
+    h.host.update(cx, |host, cx| host.stop_all(cx));
+    // The end of a run may still be on its way.
+    wait(BACKGROUND_RETRY, cx);
+    stopped(&h, "boom", cx);
+    wait(BACKGROUND_RETRY * 2, cx);
+    assert_eq!(h.api.starts(), 1);
+}
+
+#[gpui::test]
+fn a_background_extension_that_cannot_start_is_not_tried_again(cx: &mut TestAppContext) {
+    let h = setup(None, vec![background_ext(1, background())], cx);
+    connected(&h, cx);
+    wait(BACKGROUND_DELAY, cx);
+    h.api.resolve_last_start(Err("main.js를 읽지 못했어요.".into()));
+    cx.run_until_parked();
+    wait(BACKGROUND_RETRY * 2, cx);
+    save(&h, background_ext(1, background()), cx);
+    assert_eq!(h.api.starts(), 1);
+    assert!(matches!(state(&h, cx), ExtState::Failed(_)));
+    save(&h, background_ext(2, background()), cx);
+    assert_eq!(h.api.starts(), 2, "changed");
+}

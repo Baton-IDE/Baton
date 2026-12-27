@@ -80,6 +80,7 @@ icon_assets!(
         Paperclip,
         Pencil,
         Plug,
+        Power,
         RefreshCw,
         Regex,
         Replace,

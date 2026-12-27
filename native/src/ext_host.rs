@@ -65,6 +65,10 @@ pub const REFRESH_MIN_GAP: Duration = Duration::from_millis(100);
 pub const CRASH_WINDOW: Duration = Duration::from_secs(300);
 /// Number of unexpected stops within [`CRASH_WINDOW`] before blocking automatic starts.
 pub const MAX_CRASHES: usize = 3;
+/// How long extensions with the permission `background` wait after the start of Baton, which they shall not slow down.
+pub const BACKGROUND_DELAY: Duration = Duration::from_secs(3);
+/// How long one of them that stopped by itself waits before it starts again.
+pub const BACKGROUND_RETRY: Duration = Duration::from_secs(5);
 /// Window for toast rate limiting per extension.
 pub const TOAST_WINDOW: Duration = Duration::from_secs(10);
 /// Maximum toasts allowed per extension in [`TOAST_WINDOW`].
@@ -298,6 +302,8 @@ struct ExtEntry {
     run_gen: u64,
     stops: VecDeque<Instant>,
     auto_start_blocked: bool,
+    /// Starts one with the permission `background` again after it stopped. Dropped with any other start or stop.
+    retry: Option<Task<()>>,
     /// The last log entry before this run.
     start_seq: u64,
     toast_times: VecDeque<Instant>,
@@ -431,6 +437,9 @@ pub struct ExtHost {
     /// UI buttons currently executing a command (prevents concurrent double-runs of the same button).
     running_buttons: HashSet<String>,
     clock: Clock,
+    /// Whether extensions with the permission `background` may start by themselves.
+    background: bool,
+    background_timer: Option<Task<()>>,
     _events: Option<Task<()>>,
     _store_sub: Option<Subscription>,
 }
@@ -462,6 +471,8 @@ impl Default for ExtHost {
             key_lookup: false,
             running_buttons: HashSet::new(),
             clock: Rc::new(Instant::now),
+            background: false,
+            background_timer: None,
             _events: None,
             _store_sub: None,
         }
@@ -497,6 +508,30 @@ impl ExtHost {
                 }
             }
         }));
+        self.start_background_later(cx);
+    }
+
+    fn start_background_later(&mut self, cx: &mut Context<Self>) {
+        self.background_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BACKGROUND_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.background = true;
+                this.start_background(cx);
+            });
+        }));
+    }
+
+    /// Starts the idle ones with the permission `background`. One that failed isn't idle: it has its own timer, or waits
+    /// for the user.
+    fn start_background(&mut self, cx: &mut Context<Self>) {
+        if !self.background {
+            return;
+        }
+        let idle = |id: &&String| self.exts.get(*id).is_some_and(|entry| entry.sig.allowed.background && entry.state == ExtState::Idle);
+        let ids: Vec<String> = self.ext_order.iter().filter(idle).cloned().collect();
+        for id in ids {
+            self.start_ext(&id, cx);
+        }
     }
 
     pub fn set_work(&mut self, work: Work) {
@@ -593,8 +628,10 @@ impl ExtHost {
             let (Some(cur), Some((_, sig, _, is_dev))) = (self.exts.get(id), next_enabled.get(id)) else { continue };
             let regranted = cur.sig.same_copy(sig);
             let reloaded = *is_dev && !regranted;
+            // Without its views on screen, nothing but this permission kept it running.
+            let retired = cur.sig.allowed.background && !sig.allowed.background && !self.visible.iter().any(|key| key.ext == *id);
             let restart = match regranted {
-                true => matches!(cur.state, ExtState::Starting | ExtState::Running),
+                true => matches!(cur.state, ExtState::Starting | ExtState::Running) && !retired,
                 false => reloaded && !matches!(cur.state, ExtState::Idle),
             };
             // Its side view and tabs stay, keeping the previous page visible until the new one arrives
@@ -654,6 +691,7 @@ impl ExtHost {
                                 run_gen: run_gens.get(id).copied().unwrap_or_default(),
                                 stops: VecDeque::new(),
                                 auto_start_blocked: false,
+                                retry: None,
                                 start_seq: 0,
                                 toast_times: VecDeque::new(),
                                 open_times: VecDeque::new(),
@@ -687,6 +725,7 @@ impl ExtHost {
             }
             cx.notify();
         }
+        self.start_background(cx);
     }
 
     fn stop_and_drop(&mut self, ext: &str, reason: &str, cx: &mut Context<Self>) {
@@ -701,6 +740,7 @@ impl ExtHost {
             entry.servers.clear();
             entry.stops.clear();
             entry.auto_start_blocked = false;
+            entry.retry = None;
             for pending in entry.pending_commands.drain(..) {
                 pending.done.send(Err(reason.to_owned()));
             }
@@ -993,6 +1033,7 @@ impl ExtHost {
             return;
         }
         entry.run_gen += 1;
+        entry.retry = None;
         entry.start_seq = self.log_seq;
         let run_gen = entry.run_gen;
         let main = entry.contrib.code.main.clone();
@@ -1352,7 +1393,8 @@ impl ExtHost {
         match event {
             ExtEvent::Started { ext } => {
                 let pending = {
-                    let Some(entry) = self.exts.get_mut(&ext) else { return };
+                    // Told late, one that was stopped meanwhile doesn't run.
+                    let Some(entry) = self.exts.get_mut(&ext).filter(|entry| entry.state != ExtState::Idle) else { return };
                     entry.state = ExtState::Running;
                     std::mem::take(&mut entry.pending_commands)
                 };
@@ -1376,6 +1418,17 @@ impl ExtHost {
                 if entry.stops.len() >= MAX_CRASHES {
                     entry.auto_start_blocked = true;
                 }
+                entry.retry = (entry.sig.allowed.background && !entry.auto_start_blocked).then(|| {
+                    let ext = ext.clone();
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(BACKGROUND_RETRY).await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.background {
+                                this.start_ext(&ext, cx);
+                            }
+                        });
+                    })
+                });
                 let msg = if error.trim().is_empty() { "확장이 예기치 않게 중지됐어요.".to_owned() } else { error };
                 entry.state = ExtState::Failed(msg.clone());
                 entry.servers.clear();
@@ -1389,6 +1442,8 @@ impl ExtHost {
                         page.waiting = false;
                         page.loading = false;
                         page.throttle_task = None;
+                        // It may run again before a hidden one is shown, which then has to be asked for anew.
+                        page.stale = true;
                     }
                 }
                 self.log_failure(&ext, msg);
@@ -1827,6 +1882,8 @@ impl ExtHost {
 
     /// Stops all running extensions (on app shutdown).
     pub fn stop_all(&mut self, cx: &mut Context<Self>) {
+        self.background = false;
+        self.background_timer = None;
         let ids: Vec<String> = self.exts.keys().cloned().collect();
         for id in ids {
             self.stop_and_drop(&id, "앱이 종료됐어요.", cx);
