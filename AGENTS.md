@@ -7,6 +7,8 @@ them one workspace UI: chat, file tree + CodeMirror editor, git panel, search, t
 "Agent mode": a lead agent delegates tasks to team members through Baton's own MCP server; each
 file-writing task runs in its own git worktree and is merged back by Baton.
 
+`README.md` (English) and `README.ko.md` (the same in Korean) are for users, `CONTRIBUTING.md` for contributors: change both READMEs together.
+
 ## Layout
 Backend `src-tauri/` is a cargo workspace (`Cargo.lock` and `target` live there) of three crates:
 - `baton` (lib `baton_lib`, `src-tauri/src/`) — the Tauri front end, and only it: everything that touches tauri or its plugins.
