@@ -1,6 +1,6 @@
 # 코드 확장 설계 (제안)
 
-상태: **만드는 중(3단계 끝, 다음은 4단계).** 외부에 공개하기 전까지 형식이 바뀔 수 있어요.
+상태: **만드는 중(4단계 끝, 다음은 5단계).** 외부에 공개하기 전까지 형식이 바뀔 수 있어요.
 지금 동작하는 확장(테마, 아이콘, 언어 서버)은 [README.md](README.md)에 있어요.
 
 ## 목표
@@ -97,6 +97,29 @@ baton.commands.on("refresh", () => baton.views.refresh("todos"));
 
 그 밖의 표시: 명령 팔레트의 명령, 알림(`baton.ui.toast`), 확인 창(`baton.ui.confirm`, 확장 이름이 항상 보임).
 편집기 줄 표시와 대화 안의 카드는 api 2에서 다뤄요.
+
+### 4단계의 형식 (api 1)
+정확한 모양은 `native/crates/ext/src/page.rs`예요. 화면은 `{ title?, toolbar?, banner?, version?, body }`이고, `banner`는 위쪽에 나오는 알림
+`{ text, tone?, button? }`이에요.
+
+| `body.type` | 내용 |
+| --- | --- |
+| `form` | `fields`, `buttons?`(6개까지, `primary`가 주 버튼), `submit?`(한 줄 입력에서 Enter, 어디서나 ⌘/Ctrl+Enter) |
+| `code` | `text`, `language?`, `wrap?`. `id`가 있으면 고칠 수 있고 `placeholder?`, `submit?`(⌘/Ctrl+Enter)도 돼요 |
+| `table` | `columns: [{ title, width?, align? }]`, `rows: [{ id?, cells, tone?, menu?, open?, command? }]`, `more?`(버튼), `empty?`(문구) |
+| `markdown` | `text`. 링크는 시스템 브라우저로, 이미지는 불러오지 않음 |
+| `split` | `first`, `second`, `direction?`(`down`, `right`), `size?`(0.1~0.9). 세 겹까지 |
+| `loading` | `text?` |
+
+입력(`fields[].type`): `text`(`multiline`, `password`), `select`(`options`, `change`), `check`(`change`), `note`(글), `row`(옆으로 나란히, `small`은 좁게).
+
+- 명령은 두 번째 인자로 그 화면의 **지금 값**을 받아요: `on("send", (args, { values }) => …)`. `values`의 이름은 입력과 `code`의 `id`예요.
+  그래서 입력할 때마다 확장에 알리지 않아요.
+- 화면을 다시 보내도 사용자가 입력한 값은 그대로예요. 보낸 `value`가 전과 달라진 입력만 바뀌고, `version`을 바꾸면 모두 보낸 값으로 돌아가요.
+  잠깐 `loading`을 보여줬다가 같은 입력을 다시 보내도 적은 값이 돌아와요.
+- 값은 메모리에만 두고 저장하거나 기록하지 않아요.
+- 표의 정렬, 열 너비, 셀과 행 복사는 Baton이 해요. 정렬은 받은 행만 해요.
+- 목록의 `search`, `badge`, `selected`, 펼칠 때 묻는 `lazy`는 아직 없어요.
 
 ## 권한
 설치 전에 확장이 요청한 권한을 우리말로 모두 보여주고 한 번에 허락받아요. 업데이트로 권한이 **늘어나면** 다시

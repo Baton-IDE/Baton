@@ -1,52 +1,37 @@
-//! Renders one code-extension view (`Page`) in either the side bar or a main-area tab,
-//! plus the lucide-style icon lookup table shared across extension UI.
+//! Renders one code-extension view (`Page`) in either the side bar or a main-area tab: toolbar, banner and the parts of
+//! the body, each drawn by an entity of its own (`ext_list.rs`, `ext_form.rs`, …); plus the lucide-style icon lookup
+//! table shared across extension UI.
 
-use std::{collections::HashMap, ops::Range, rc::Rc};
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
-use baton_ext::page::{Body, Button as ExtButton, Page, Row as PageRow, Section as PageSection, Target, Tone};
+use baton_ext::page::{Banner, Body, Button as ExtButton, Direction, MAX_TOOLBAR, Page, Split, Tone};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Disableable as _, Icon, Sizable as _,
+    Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
-    menu::{ContextMenuExt as _, PopupMenu},
     spinner::Spinner,
 };
 use gpui_kit_assets::IconName;
 
 use crate::{
-    ext_host::{ExtHost, ExtState},
-    file_icons::FileIcons,
+    ext_code::ExtCode,
+    ext_form::{self, ExtForm},
+    ext_host::{ExtHost, ExtState, PageKey},
+    ext_list::{self, ExtList},
+    ext_markdown::ExtMarkdown,
+    ext_part::Part,
+    ext_table::ExtTable,
     shell_frame::Frame,
-    shell_menu::tip,
-    side_ui::{self, ROW_HEIGHT, chevron_slot, count_pill, empty_page, head_button, head_row, menu_item, note, row_actions, row_button, section_title},
+    side_ui::{empty_page, head_button, head_row, note},
     theme::{Tokens, text, tokens},
 };
 
-const KEY_CONTEXT: &str = "ExtView";
 const UNKNOWN_BODY_TEXT: &str = "이 버전의 Baton에서는 볼 수 없는 화면이에요. Baton을 업데이트해 주세요.";
 
-actions!(
-    baton_ext_view,
-    [
-        MoveUp,
-        MoveDown,
-        CollapseOrParent,
-        ExpandOrChild,
-        ActivateSelected,
-    ]
-);
-
-/// Registers keyboard navigation shortcuts for extension views.
+/// Registers the keys of lists and forms.
 pub fn bind_keys(cx: &mut App) {
-    let context = Some(KEY_CONTEXT);
-    cx.bind_keys([
-        KeyBinding::new("up", MoveUp, context),
-        KeyBinding::new("down", MoveDown, context),
-        KeyBinding::new("left", CollapseOrParent, context),
-        KeyBinding::new("right", ExpandOrChild, context),
-        KeyBinding::new("enter", ActivateSelected, context),
-        KeyBinding::new("space", ActivateSelected, context),
-    ]);
+    ext_list::bind_keys(cx);
+    ext_form::bind_keys(cx);
 }
 
 /// Every lucide-style icon name Baton ships (from `gpui-kit-assets` default bundle and `ExtraIcons`),
@@ -218,7 +203,7 @@ pub fn icon_by_name(name: Option<&str>) -> IconName {
     ICONS.binary_search_by_key(&name, |(key, _)| *key).map_or(IconName::Blocks, |idx| ICONS[idx].1)
 }
 
-fn tone_color(tone: Tone, t: Tokens) -> Rgba {
+pub fn tone_color(tone: Tone, t: Tokens) -> Rgba {
     match tone {
         Tone::Normal => t.text,
         Tone::Muted => t.muted,
@@ -232,189 +217,132 @@ fn tone_color(tone: Tone, t: Tokens) -> Rgba {
 /// Toolbar buttons for a side-bar extension view, rendered inside `Shell::side_card`'s head bar.
 pub fn head_buttons(frame: &Entity<Frame>, ext: &str, view: &str, cx: &App) -> Div {
     let host = frame.read(cx).ext_host.clone();
-    let snap = host.read(cx).page(ext, view, "");
-    toolbar_buttons(&host, ext, view, "", snap.page.as_deref(), snap.loading && snap.page.is_some(), cx)
+    toolbar_buttons(Part { host, key: PageKey::side(ext, view), path: String::new() }, cx)
 }
 
-fn toolbar_buttons(
-    host: &Entity<ExtHost>,
-    ext: &str,
-    view: &str,
-    key: &str,
-    page: Option<&Page>,
-    refreshing: bool,
-    cx: &App,
-) -> Div {
+fn toolbar_buttons(part: Part, cx: &App) -> Div {
+    let snap = part.host.read(cx).page(&part.key.ext, &part.key.view, &part.key.key);
     let mut row = div().flex().flex_none().items_center().gap(px(2.));
-    if refreshing {
+    let Some(page) = snap.page else { return row };
+    if snap.loading {
         row = row.child(div().flex().items_center().px(px(2.)).child(Spinner::new().xsmall()));
     }
-    let Some(page) = page else { return row };
-    for (idx, button) in page.toolbar.iter().enumerate() {
-        let btn_key = format!("toolbar:{ext}/{view}/{key}:{idx}:{}", button.invoke.command);
-        let busy = host.read(cx).is_button_busy(&btn_key);
-        let enabled = !button.disabled && !busy;
-        let icon = icon_by_name(button.icon.as_deref());
-        let id = match idx {
-            0 => "ext-tb-0",
-            1 => "ext-tb-1",
-            2 => "ext-tb-2",
-            3 => "ext-tb-3",
-            4 => "ext-tb-4",
-            _ => "ext-tb-5",
-        };
-        let host_click = host.clone();
-        let ext_id = ext.to_owned();
-        let invoke = button.invoke.clone();
-        let mut el = head_button(id, icon, button.label.clone(), enabled, cx);
+    const IDS: [&str; MAX_TOOLBAR] = ["ext-tb-0", "ext-tb-1", "ext-tb-2", "ext-tb-3", "ext-tb-4", "ext-tb-5"];
+    for ((idx, button), id) in page.toolbar.iter().enumerate().zip(IDS) {
+        let place = format!("toolbar:{idx}");
+        let enabled = !button.disabled && !part.runs(&place, cx);
+        let mut el = head_button(id, icon_by_name(button.icon.as_deref()), button.label.clone(), enabled, cx);
         if enabled {
-            el = el.on_click(move |_, _, cx| {
-                host_click.update(cx, |host, cx| {
-                    host.run_button(btn_key.clone(), &ext_id, &invoke.command, invoke.args.clone(), cx);
-                });
-            });
+            let (part, invoke) = (part.clone(), button.invoke.clone());
+            el = el.on_click(move |_, _, cx| part.run(&place, &invoke, cx));
         }
         row = row.child(el);
     }
     row
 }
 
-// ---- pure list flattening & collapse state ----
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CollapseState {
-    pub sections: HashMap<String, bool>,
-    pub rows: HashMap<String, bool>,
-}
-
-impl CollapseState {
-    pub fn section_open(&mut self, section: &PageSection) -> bool {
-        *self.sections.entry(section.id.clone()).or_insert(!section.collapsed)
-    }
-
-    pub fn row_open(&mut self, row: &PageRow) -> bool {
-        *self.rows.entry(row.id.clone()).or_insert(!row.collapsed)
-    }
-
-    pub fn toggle_section(&mut self, id: &str) -> bool {
-        let entry = self.sections.entry(id.to_owned()).or_insert(true);
-        *entry = !*entry;
-        *entry
-    }
-
-    pub fn toggle_row(&mut self, id: &str) -> bool {
-        let entry = self.rows.entry(id.to_owned()).or_insert(true);
-        *entry = !*entry;
-        *entry
-    }
-
-    pub fn set_section(&mut self, id: &str, open: bool) {
-        self.sections.insert(id.to_owned(), open);
-    }
-
-    pub fn set_row(&mut self, id: &str, open: bool) {
-        self.rows.insert(id.to_owned(), open);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum FlatItem {
-    Section {
-        id: String,
-        title: String,
-        count: usize,
-        open: bool,
-    },
-    Row {
-        id: String,
-        depth: usize,
-        parent: Option<SelectedId>,
-        has_children: bool,
-        open: bool,
-        row: Box<PageRow>,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum SelectedId {
-    Section(String),
-    Row(String),
-}
-
-impl FlatItem {
-    pub fn selected_id(&self) -> SelectedId {
-        match self {
-            Self::Section { id, .. } => SelectedId::Section(id.clone()),
-            Self::Row { id, .. } => SelectedId::Row(id.clone()),
-        }
-    }
-}
-
-/// Flattens top-level rows, sections, and nested children into virtual-list rows while preserving
-/// open/closed state by `id` across page refreshes.
-pub fn flatten_list(rows: &[PageRow], sections: &[PageSection], state: &mut CollapseState) -> Vec<FlatItem> {
-    let mut out = Vec::new();
-    flatten_rows(rows, 0, None, state, &mut out);
-    for section in sections {
-        let open = state.section_open(section);
-        out.push(FlatItem::Section {
-            id: section.id.clone(),
-            title: section.title.clone(),
-            count: section.rows.len(),
-            open,
-        });
-        if open {
-            let parent = Some(SelectedId::Section(section.id.clone()));
-            flatten_rows(&section.rows, 0, parent, state, &mut out);
-        }
-    }
-    out
-}
-
-fn flatten_rows(
-    rows: &[PageRow],
-    depth: usize,
-    parent: Option<SelectedId>,
-    state: &mut CollapseState,
-    out: &mut Vec<FlatItem>,
-) {
-    for row in rows {
-        let has_children = !row.children.is_empty();
-        let open = if has_children { state.row_open(row) } else { false };
-        let id = row.id.clone();
-        out.push(FlatItem::Row {
-            id: id.clone(),
-            depth,
-            parent: parent.clone(),
-            has_children,
-            open,
-            row: Box::new(row.clone()),
-        });
-        if has_children && open {
-            flatten_rows(&row.children, depth + 1, Some(SelectedId::Row(id)), state, out);
-        }
-    }
-}
-
 // ---- ExtView GPUI entity ----
+
+/// Smallest size of a part beside a divider.
+const PART_MIN: f32 = 60.;
+
+/// What draws a part. Those that say something, like a message, are drawn by [`ExtView`] itself.
+#[derive(Clone)]
+enum PartView {
+    List(Entity<ExtList>),
+    Form(Entity<ExtForm>),
+    Code(Entity<ExtCode>),
+    Table(Entity<ExtTable>),
+    Markdown(Entity<ExtMarkdown>),
+}
+
+macro_rules! each_view {
+    ($self:expr, $view:ident => $body:expr) => {
+        match $self {
+            PartView::List($view) => $body,
+            PartView::Form($view) => $body,
+            PartView::Code($view) => $body,
+            PartView::Table($view) => $body,
+            PartView::Markdown($view) => $body,
+        }
+    };
+}
+
+impl PartView {
+    fn new(body: &Body, part: Part, page: Rc<Page>, window: &mut Window, cx: &mut App) -> Option<Self> {
+        Some(match body {
+            Body::List { .. } => Self::List(cx.new(|cx| ExtList::new(part, page, window, cx))),
+            Body::Form(_) => Self::Form(cx.new(|cx| ExtForm::new(part, page, window, cx))),
+            Body::Code(_) => Self::Code(cx.new(|cx| ExtCode::new(part, page, window, cx))),
+            Body::Table(_) => Self::Table(cx.new(|cx| ExtTable::new(part, page, window, cx))),
+            Body::Markdown { .. } => Self::Markdown(cx.new(|cx| ExtMarkdown::new(part, page, window, cx))),
+            Body::Message { .. } | Body::Loading { .. } | Body::Split(_) | Body::Unknown => return None,
+        })
+    }
+
+    fn draws(&self, body: &Body) -> bool {
+        matches!(
+            (self, body),
+            (Self::List(_), Body::List { .. })
+                | (Self::Form(_), Body::Form(_))
+                | (Self::Code(_), Body::Code(_))
+                | (Self::Table(_), Body::Table(_))
+                | (Self::Markdown(_), Body::Markdown { .. })
+        )
+    }
+
+    fn set_page(&self, page: Rc<Page>, window: &mut Window, cx: &mut App) {
+        each_view!(self, view => view.update(cx, |view, cx| view.set_page(page, window, cx)));
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        each_view!(self, view => view.update(cx, |view, cx| view.focus(window, cx)));
+    }
+
+    fn element(&self) -> AnyElement {
+        each_view!(self, view => view.clone().into_any_element())
+    }
+}
+
+struct Shown {
+    view: PartView,
+    /// Around the view, to tell whether the focus is in it.
+    focus: FocusHandle,
+}
+
+#[derive(Default)]
+struct SplitState {
+    /// The first part's share, once the user moved the divider.
+    share: Option<f32>,
+    /// Where the split was last drawn.
+    area: Rc<Cell<Bounds<Pixels>>>,
+}
+
+struct Dragging {
+    path: String,
+    right: bool,
+    /// From the divider to the pointer.
+    grab: f32,
+}
+
+/// `share` of `length` with room for both parts.
+fn fit_share(share: f32, length: f32) -> f32 {
+    if length <= 2. * PART_MIN { 0.5 } else { share.clamp(PART_MIN / length, 1. - PART_MIN / length) }
+}
 
 pub struct ExtView {
     host: Entity<ExtHost>,
-    ext: String,
-    view: String,
-    key: String,
+    key: PageKey,
     is_tab: bool,
-    collapse: CollapseState,
-    selected: Option<SelectedId>,
-    /// Last flattened items (for keyboard nav & rendering).
-    items: Vec<FlatItem>,
-    /// Pointer to the `Page` that `items` was built from, to avoid unnecessary rebuilds.
-    items_page: Option<Rc<Page>>,
-    /// Whether any row in the current page has children (controls chevron slot reservation).
-    has_tree: bool,
-    scroll: UniformListScrollHandle,
+    page: Option<Rc<Page>>,
+    /// By the paths of [`Body::parts`]. Kept while a path has the same kind, so that a refresh loses nothing.
+    parts: HashMap<String, Shown>,
+    splits: HashMap<String, SplitState>,
+    dragging: Option<Dragging>,
     focus: FocusHandle,
-    _subscriptions: [Subscription; 2],
+    /// The path that gets the focus once there is something to focus.
+    awaited: Option<String>,
+    _host: Subscription,
 }
 
 impl ExtView {
@@ -424,417 +352,228 @@ impl ExtView {
         view: String,
         key: String,
         is_tab: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let host = frame.read(cx).ext_host.clone();
-        let subscriptions = [
-            cx.observe(&host, |this, _, cx| {
-                this.sync_items(cx);
+        Self::of_page(host, PageKey { ext, view, key }, is_tab, window, cx)
+    }
+
+    fn of_page(host: Entity<ExtHost>, key: PageKey, is_tab: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            _host: cx.observe_in(&host, window, |this, _, window, cx| {
+                this.sync(window, cx);
                 cx.notify();
             }),
-            cx.observe_global::<FileIcons>(|_, cx| cx.notify()),
-        ];
-        let mut this = Self {
             host,
-            ext,
-            view,
             key,
             is_tab,
-            collapse: CollapseState::default(),
-            selected: None,
-            items: Vec::new(),
-            items_page: None,
-            has_tree: false,
-            scroll: UniformListScrollHandle::new(),
+            page: None,
+            parts: HashMap::new(),
+            splits: HashMap::new(),
+            dragging: None,
             focus: cx.focus_handle(),
-            _subscriptions: subscriptions,
+            awaited: None,
         };
-        this.sync_items(cx);
+        this.sync(window, cx);
         this
     }
 
-    pub fn set_target(&mut self, ext: String, view: String, key: String, cx: &mut Context<Self>) {
-        if self.ext == ext && self.view == view && self.key == key {
+    pub fn set_target(&mut self, ext: String, view: String, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        let key = PageKey { ext, view, key };
+        if self.key == key {
             return;
         }
-        self.ext = ext;
-        self.view = view;
         self.key = key;
-        self.collapse = CollapseState::default();
-        self.selected = None;
-        self.items.clear();
-        self.items_page = None;
-        self.has_tree = false;
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        self.sync_items(cx);
+        self.page = None;
+        self.parts.clear();
+        self.splits.clear();
+        self.dragging = None;
+        self.sync(window, cx);
         cx.notify();
     }
 
-    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Focuses the first part that takes keys, now or once it is there.
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.awaited = Some(String::new());
         self.focus.focus(window, cx);
+        self.give_focus(window, cx);
     }
 
-    fn sync_items(&mut self, cx: &App) {
-        let snap = self.host.read(cx).page(&self.ext, &self.view, &self.key);
-        let same = match (&self.items_page, &snap.page) {
-            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
+    fn give_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            self.awaited = None;
+        }
+        let (Some(path), Some(page)) = (&self.awaited, &self.page) else { return };
+        let target = match page.body.part(path) {
+            Some(Body::Split(_)) | None => {
+                let paths = page.body.parts().into_iter().map(|(path, _)| path);
+                paths.filter_map(|path| self.parts.get(&path)).find(|shown| !matches!(shown.view, PartView::Markdown(_)))
+            }
+            Some(_) => self.parts.get(path),
         };
-        if same {
+        if let Some(target) = target {
+            target.view.clone().focus(window, cx);
+            self.awaited = None;
+        }
+    }
+
+    fn part(&self, path: &str) -> Part {
+        Part { host: self.host.clone(), key: self.key.clone(), path: path.to_owned() }
+    }
+
+    /// Takes the page the host has now.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.host.read(cx).page(&self.key.ext, &self.key.view, &self.key.key).page;
+        if self.page.as_ref().map(Rc::as_ptr) == page.as_ref().map(Rc::as_ptr) {
             return;
         }
-        self.items_page = snap.page.clone();
-        self.rebuild_items();
-    }
-
-    fn rebuild_items(&mut self) {
-        self.items.clear();
-        self.has_tree = false;
-        let Some(page) = &self.items_page else { return };
-        if let Body::List { rows, sections } = &page.body {
-            self.items = flatten_list(rows, sections, &mut self.collapse);
-            self.has_tree = rows.iter().any(|r| !r.children.is_empty())
-                || sections.iter().any(|s| s.rows.iter().any(|r| !r.children.is_empty()));
+        self.page = page.clone();
+        let bodies = page.as_ref().map(|page| page.body.parts()).unwrap_or_default();
+        let mut last = std::mem::take(&mut self.parts);
+        for (path, body) in bodies {
+            let Some(page) = &page else { break };
+            let shown = match last.remove(&path) {
+                Some(shown) if shown.view.draws(body) => {
+                    shown.view.set_page(page.clone(), window, cx);
+                    Some(shown)
+                }
+                other => {
+                    last.extend(other.map(|shown| (path.clone(), shown)));
+                    PartView::new(body, self.part(&path), page.clone(), window, cx)
+                        .map(|view| Shown { view, focus: cx.focus_handle() })
+                }
+            };
+            self.parts.extend(shown.map(|shown| (path, shown)));
         }
+        // The keys go on to what comes in the place of the part that had them.
+        if let Some((path, _)) = last.into_iter().find(|(_, gone)| gone.focus.contains_focused(window, cx)) {
+            self.focus.focus(window, cx);
+            self.awaited = Some(path);
+        }
+        self.give_focus(window, cx);
     }
 
-    fn selected_index(&self) -> Option<usize> {
-        let sel = self.selected.as_ref()?;
-        self.items.iter().position(|item| item.selected_id() == *sel)
+    // ---- dividers ----
+
+    fn grab_divider(&mut self, path: &str, right: bool, share: f32, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        cx.notify();
+        let Some(split) = self.splits.get_mut(path) else { return };
+        if event.click_count == 2 {
+            split.share = None;
+            self.dragging = None;
+            return;
+        }
+        let (at, length) = along(split.area.get(), event.position, right);
+        self.dragging = Some(Dragging { path: path.to_owned(), right, grab: at - fit_share(share, length) * length });
     }
 
-    fn select_at(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if let Some(item) = self.items.get(idx) {
-            self.selected = Some(item.selected_id());
-            self.scroll.scroll_to_item(idx, ScrollStrategy::Nearest);
+    fn drag_divider(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(drag) = &self.dragging else { return };
+        if event.pressed_button != Some(MouseButton::Left) {
+            return self.drop_divider(cx);
+        }
+        let Some(split) = self.splits.get_mut(&drag.path) else { return };
+        let (at, length) = along(split.area.get(), event.position, drag.right);
+        let share = Some(fit_share((at - drag.grab) / length.max(1.), length));
+        if split.share != share {
+            split.share = share;
             cx.notify();
         }
     }
 
-    fn move_vertical(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.items.is_empty() {
-            return;
-        }
-        let next = match self.selected_index() {
-            Some(cur) => (cur as isize + delta).clamp(0, (self.items.len() - 1) as isize) as usize,
-            None if delta >= 0 => 0,
-            None => self.items.len() - 1,
-        };
-        self.select_at(next, cx);
-    }
-
-    fn expand_or_child(&mut self, cx: &mut Context<Self>) {
-        let Some(idx) = self.selected_index() else {
-            if !self.items.is_empty() {
-                self.select_at(0, cx);
-            }
-            return;
-        };
-        match &self.items[idx] {
-            FlatItem::Section { id, open: false, .. } => {
-                let id = id.clone();
-                self.collapse.set_section(&id, true);
-                self.rebuild_items();
-                cx.notify();
-            }
-            FlatItem::Section { open: true, count, .. } if *count > 0 => {
-                if idx + 1 < self.items.len() {
-                    self.select_at(idx + 1, cx);
-                }
-            }
-            FlatItem::Row { id, has_children: true, open: false, .. } => {
-                let id = id.clone();
-                self.collapse.set_row(&id, true);
-                self.rebuild_items();
-                cx.notify();
-            }
-            FlatItem::Row { has_children: true, open: true, .. } if idx + 1 < self.items.len() => {
-                self.select_at(idx + 1, cx);
-            }
-            _ => {}
+    fn drop_divider(&mut self, cx: &mut Context<Self>) {
+        if self.dragging.take().is_some() {
+            cx.notify();
         }
     }
 
-    fn collapse_or_parent(&mut self, cx: &mut Context<Self>) {
-        let Some(idx) = self.selected_index() else { return };
-        match &self.items[idx] {
-            FlatItem::Section { id, open: true, .. } => {
-                let id = id.clone();
-                self.collapse.set_section(&id, false);
-                self.rebuild_items();
-                cx.notify();
-            }
-            FlatItem::Row { id, has_children: true, open: true, .. } => {
-                let id = id.clone();
-                self.collapse.set_row(&id, false);
-                self.rebuild_items();
-                cx.notify();
-            }
-            FlatItem::Row { parent: Some(parent), .. } => {
-                let parent = parent.clone();
-                if let Some(parent_idx) = self.items.iter().position(|it| it.selected_id() == parent) {
-                    self.select_at(parent_idx, cx);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn activate_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(idx) = self.selected_index() else { return };
-        let item = self.items[idx].clone();
-        self.activate_item(&item, cx);
-    }
-
-    fn activate_item(&mut self, item: &FlatItem, cx: &mut Context<Self>) {
-        match item {
-            FlatItem::Section { id, .. } => {
-                self.collapse.toggle_section(id);
-                self.rebuild_items();
-                cx.notify();
-            }
-            FlatItem::Row { id, has_children, row, .. } => {
-                if let Some(target) = &row.open {
-                    self.open_target(target.clone(), cx);
-                } else if let Some(invoke) = &row.command {
-                    let btn_key = format!("row:{}/{}/{}:{id}:{}", self.ext, self.view, self.key, invoke.command);
-                    self.host.update(cx, |host, cx| {
-                        host.run_button(btn_key, &self.ext, &invoke.command, invoke.args.clone(), cx);
-                    });
-                } else if *has_children {
-                    self.collapse.toggle_row(id);
-                    self.rebuild_items();
-                    cx.notify();
-                }
-            }
-        }
-    }
-
-    fn open_target(&mut self, target: Target, cx: &mut Context<Self>) {
-        let ext = self.ext.clone();
-        match target {
-            Target::File { path, line } => {
-                self.host.update(cx, |host, cx| host.open_workspace_file(&ext, path, line, cx));
-            }
-            Target::View(open) => {
-                let res = self.host.update(cx, |host, cx| host.open_own_view(&ext, open, cx));
-                if let Err(err) = res {
-                    let ext_name = self.host.read(cx).ext_name(&ext).unwrap_or(&ext).to_owned();
-                    self.host.update(cx, |_, cx| {
-                        cx.emit(crate::ext_host::ExtHostEvent::Toast {
-                            text: format!("{ext_name}: {err}"),
-                            tone: Tone::Danger,
-                        });
-                    });
-                }
-            }
-        }
-    }
-
-    fn render_item(&self, idx: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let item = self.items.get(idx)?;
-        let t = tokens(cx);
-        let selected = self.selected.as_ref() == Some(&item.selected_id());
-        match item {
-            FlatItem::Section { id, title, count, open } => {
-                let id_click = id.clone();
-                let open = *open;
-                let selector = format!("ext-section-{id}");
-                let el = div()
-                    .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector.clone())
-                    .role(Role::Button)
-                    .aria_expanded(open)
-                    .aria_selected(selected)
-                    .aria_label(format!("{title} {count}개"))
-                    .tab_index(0)
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .w_full()
-                    .h(ROW_HEIGHT)
-                    .pr(px(8.))
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(transparent_black())
-                    .focus_visible(|s| s.border_color(t.accent))
-                    .when(selected, |s| s.bg(t.accent_soft))
-                    .when(!selected, |s| s.hover(|h| h.bg(t.hover)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.focus.focus(window, cx);
-                        this.selected = Some(SelectedId::Section(id_click.clone()));
-                        this.collapse.toggle_section(&id_click);
-                        this.rebuild_items();
-                        cx.notify();
-                    }))
-                    .child(section_title(title.clone(), open, t))
-                    .child(count_pill(count.to_string(), t));
-                Some(el.into_any_element())
-            }
-            FlatItem::Row { id, depth, has_children, open, row, .. } => {
-                let row_id = id.clone();
-                let group_name: SharedString = format!("ext-row-{}", id).into();
-                let selector = format!("ext-row-{id}");
-                let has_children = *has_children;
-                let open = *open;
-                let indent = px(8. + *depth as f32 * 14.);
-
-                let chevron = (self.has_tree || has_children).then(|| {
-                    let toggle_id = row_id.clone();
-                    let slot = chevron_slot(has_children.then_some(open), t);
-                    if has_children {
-                        div()
-                            .id(SharedString::from(format!("ext-chevron-{id}")))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.collapse.toggle_row(&toggle_id);
-                                this.rebuild_items();
-                                cx.notify();
-                            }))
-                            .child(slot)
-                            .into_any_element()
-                    } else {
-                        slot.into_any_element()
+    /// Follows a dragged divider wherever the pointer is.
+    fn divider_tracker(&self, right: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                window.set_window_cursor_style(if right { CursorStyle::ResizeColumn } else { CursorStyle::ResizeRow });
+                let moved = this.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        moved.update(cx, |this, cx| this.drag_divider(event, cx));
                     }
                 });
-
-                let icon_el: Option<AnyElement> = if let Some(path) = &row.file {
-                    Some(side_ui::file_icon(path, t, cx))
-                } else {
-                    row.icon.as_deref().map(|name| {
-                        let color = if row.tone == Tone::Normal { t.muted } else { tone_color(row.tone, t) };
-                        Icon::new(icon_by_name(Some(name))).flex_none().size(px(14.)).text_color(color).into_any_element()
-                    })
-                };
-
-                let title_color = tone_color(row.tone, t);
-                let title_el = div()
-                    .flex_none()
-                    .max_w(relative(0.85))
-                    .truncate()
-                    .text_size(text(12.5))
-                    .text_color(title_color)
-                    .child(row.title.clone());
-
-                let subtitle_el = row.subtitle.as_ref().map(|sub| {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(text(11.5))
-                        .text_color(t.muted)
-                        .child(sub.clone())
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        this.update(cx, Self::drop_divider);
+                    }
                 });
-
-                let spacer = subtitle_el.is_none().then(|| div().flex_1().min_w_0());
-
-                let detail_el = row.detail.as_ref().map(|det| {
-                    div()
-                        .flex_none()
-                        .text_size(text(11.))
-                        .text_color(t.muted)
-                        .child(det.clone())
-                });
-
-                let action_buttons: Vec<AnyElement> = row
-                    .actions
-                    .iter()
-                    .enumerate()
-                    .map(|(act_idx, btn)| {
-                        let btn_key = format!("act:{}/{}/{}:{id}:{act_idx}:{}", self.ext, self.view, self.key, btn.invoke.command);
-                        let busy = self.host.read(cx).is_button_busy(&btn_key);
-                        let enabled = !btn.disabled && !busy;
-                        let icon = icon_by_name(btn.icon.as_deref());
-                        let host = self.host.clone();
-                        let ext = self.ext.clone();
-                        let invoke = btn.invoke.clone();
-                        let mut el = row_button(
-                            SharedString::from(format!("ext-act-{id}-{act_idx}")),
-                            icon,
-                            btn.label.clone(),
-                            enabled,
-                            t,
-                        );
-                        if enabled {
-                            el = el.on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                host.update(cx, |host, cx| {
-                                    host.run_button(btn_key.clone(), &ext, &invoke.command, invoke.args.clone(), cx);
-                                });
-                            });
-                        }
-                        el.into_any_element()
-                    })
-                    .collect();
-
-                let actions_el = (!action_buttons.is_empty()).then(|| {
-                    row_actions(format!("ext-acts-{id}"), group_name.clone(), 5., action_buttons)
-                });
-
-                let item_for_click = item.clone();
-                let id_for_select = row_id.clone();
-                let el = div()
-                    .id(group_name.clone())
-                    .group(group_name)
-                    .debug_selector(move || selector.clone())
-                    .role(if self.has_tree { Role::TreeItem } else { Role::ListItem })
-                    .aria_selected(selected)
-                    .aria_label(row.title.clone())
-                    .when(has_children, |d| d.aria_expanded(open))
-                    .tab_index(0)
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .w_full()
-                    .h(ROW_HEIGHT)
-                    .pl(indent)
-                    .pr(px(8.))
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(transparent_black())
-                    .focus_visible(|s| s.border_color(t.accent))
-                    .when(selected, |s| s.bg(t.accent_soft))
-                    .when(!selected, |s| s.hover(|h| h.bg(t.hover)))
-                    .when_some(row.tooltip.clone(), |d, text| d.tooltip(tip(text)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.focus.focus(window, cx);
-                        this.selected = Some(SelectedId::Row(id_for_select.clone()));
-                        this.activate_item(&item_for_click, cx);
-                        cx.notify();
-                    }))
-                    .children(chevron)
-                    .children(icon_el)
-                    .child(title_el)
-                    .children(subtitle_el)
-                    .children(spacer)
-                    .children(detail_el)
-                    .children(actions_el);
-
-                if !row.menu.is_empty() {
-                    let menu_items = row.menu.clone();
-                    let host = self.host.clone();
-                    let ext = self.ext.clone();
-                    let prefix = format!("menu:{}/{}/{}:{row_id}", self.ext, self.view, self.key);
-                    return Some(
-                        el.context_menu(move |menu, _, cx| {
-                            build_row_menu(menu, &menu_items, &host, &ext, &prefix, cx)
-                        })
-                        .occlude(true)
-                        .into_any_element(),
-                    );
-                }
-
-                Some(el.into_any_element())
-            }
-        }
+            },
+        )
+        .absolute()
+        .size_full()
     }
+
+    fn render_split(&mut self, split: &Split, path: &str, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        // Side by side there is no room in the side bar.
+        let right = self.is_tab && split.direction == Direction::Right;
+        let state = self.splits.entry(path.to_owned()).or_default();
+        let share = state.share.unwrap_or(split.size);
+        let area = state.area.clone();
+        let row = move || div().flex().when(!right, |d| d.flex_col()).size_full();
+        let side = move |share: f32| {
+            let side = div().flex_grow(share).flex_shrink_1().flex_basis(px(0.));
+            if right { side.min_w(px(PART_MIN)).h_full() } else { side.min_h(px(PART_MIN)).w_full() }
+        };
+        let line = move || {
+            let line = div().relative().flex_none().bg(t.border);
+            if right { line.w(px(1.)).h_full() } else { line.h(px(1.)).w_full() }
+        };
+        let first = self.render_part(&split.first, format!("{path}0"), cx);
+        let second = self.render_part(&split.second, format!("{path}1"), cx);
+
+        let selector = format!("ext-divider-{path}");
+        let grabbed = path.to_owned();
+        let handle = div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .absolute()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event, _, cx| this.grab_divider(&grabbed, right, share, event, cx)),
+            );
+        let handle = if right {
+            handle.left(px(-3.)).top_0().w(px(6.)).h_full().cursor_col_resize()
+        } else {
+            handle.top(px(-3.)).left_0().h(px(6.)).w_full().cursor_row_resize()
+        };
+        let dragged = self.dragging.as_ref().is_some_and(|drag| drag.path == path);
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(canvas(move |bounds, _, _| area.set(bounds), |_, _, _, _| {}).absolute().size_full())
+            .child(
+                row()
+                    .child(side(share).overflow_hidden().child(first))
+                    .child(line())
+                    .child(side(1. - share).overflow_hidden().child(second)),
+            )
+            // The same room once more, so that the handle lies above both parts.
+            .child(
+                row().absolute().top_0().left_0().child(side(share)).child(line().child(handle)).child(side(1. - share)),
+            )
+            .when(dragged, |d| d.child(self.divider_tracker(right, cx)))
+            .into_any_element()
+    }
+
+    // ---- drawing ----
 
     fn render_failed(&self, error: &str, blocked: bool, cx: &mut Context<Self>) -> Div {
         let t = tokens(cx);
         let host = self.host.clone();
-        let ext = self.ext.clone();
+        let ext = self.key.ext.clone();
         let restart = Button::new("ext-view-restart")
             .debug_selector(|| "ext-view-restart".into())
             .xsmall()
@@ -858,66 +597,87 @@ impl ExtView {
             .child(restart)
     }
 
-    fn render_message(&self, msg_text: &str, tone: Tone, button: Option<&ExtButton>, cx: &mut Context<Self>) -> Div {
+    fn render_banner(&self, banner: &Banner, cx: &App) -> impl IntoElement + use<> {
         let t = tokens(cx);
-        let color = if tone == Tone::Normal { t.muted } else { tone_color(tone, t) };
-        let btn = button.map(|btn| {
-            let btn_key = format!("msg:{}/{}/{}:{}", self.ext, self.view, self.key, btn.invoke.command);
-            let busy = self.host.read(cx).is_button_busy(&btn_key);
-            let host = self.host.clone();
-            let ext = self.ext.clone();
-            let invoke = btn.invoke.clone();
-            let mut el = Button::new("ext-msg-btn")
-                .debug_selector(|| "ext-msg-btn".into())
-                .xsmall()
-                .label(btn.label.clone())
-                .disabled(btn.disabled || busy)
-                .on_click(move |_, _, cx| {
-                    host.update(cx, |host, cx| {
-                        host.run_button(btn_key.clone(), &ext, &invoke.command, invoke.args.clone(), cx);
-                    });
-                });
-            if btn.danger {
-                el = el.danger();
-            } else {
-                el = el.primary();
-            }
-            el
-        });
+        let color = if banner.tone == Tone::Normal { t.text_2 } else { tone_color(banner.tone, t) };
+        let button = banner.button.as_ref().map(|button| said_button("ext-banner-btn", button, self.part(""), "banner", cx));
         div()
-            .debug_selector(|| "ext-view-message".into())
+            .debug_selector(|| "ext-view-banner".into())
             .flex()
-            .flex_col()
-            .flex_1()
-            .size_full()
+            .flex_none()
             .items_center()
-            .justify_center()
-            .gap(px(10.))
-            .p(px(16.))
-            .text_center()
-            .child(empty_page(msg_text.to_owned(), t).text_color(color))
-            .children(btn)
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(t.border)
+            .bg(t.surface_2)
+            .child(
+                div()
+                    .id("ext-view-banner-text")
+                    .role(if banner.tone == Tone::Danger { Role::Alert } else { Role::Status })
+                    .aria_label(banner.text.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .text_size(text(12.))
+                    .text_color(color)
+                    .child(banner.text.clone()),
+            )
+            .children(button.map(|button| div().flex_none().child(button)))
     }
 
-    fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_part(&mut self, body: &Body, path: String, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
+        let middle = || div().flex().flex_col().size_full().items_center().justify_center().gap(px(10.)).p(px(16.)).text_center();
+        match body {
+            Body::Split(split) => self.render_split(split, &path, cx),
+            Body::Message { text, tone, button } => {
+                let color = if *tone == Tone::Normal { t.muted } else { tone_color(*tone, t) };
+                let button = button.as_ref().map(|button| said_button("ext-msg-btn", button, self.part(&path), "button", cx));
+                middle()
+                    .id(SharedString::from(format!("ext-part-{path}")))
+                    .debug_selector(|| "ext-view-message".into())
+                    .child(empty_page(text.clone(), t).text_color(color))
+                    .children(button)
+                    .into_any_element()
+            }
+            Body::Loading { text } => middle()
+                .debug_selector(|| "ext-view-loading".into())
+                .child(Spinner::new().small())
+                .child(empty_page(text.clone().unwrap_or_else(|| "불러오는 중...".into()), t))
+                .into_any_element(),
+            _ => match self.parts.get(&path) {
+                Some(shown) => div()
+                    .id(SharedString::from(format!("ext-part-{path}")))
+                    .track_focus(&shown.focus)
+                    .size_full()
+                    .child(shown.view.element())
+                    .into_any_element(),
+                None => middle()
+                    .debug_selector(|| "ext-view-unknown".into())
+                    .child(empty_page(UNKNOWN_BODY_TEXT, t))
+                    .into_any_element(),
+            },
+        }
+    }
+
+    fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
+        let PageKey { ext, view, key } = self.key.clone();
         let (state, blocked, snap) = {
             let host = self.host.read(cx);
-            (
-                host.state(&self.ext),
-                host.auto_start_blocked(&self.ext),
-                host.page(&self.ext, &self.view, &self.key),
-            )
+            (host.state(&ext), host.auto_start_blocked(&ext), host.page(&ext, &view, &key))
         };
 
         if let ExtState::Failed(error) = state {
             return self.render_failed(&error, blocked, cx).into_any_element();
         }
 
-        let Some(page) = snap.page else {
+        let Some(page) = self.page.clone() else {
             if let Some(err) = snap.error {
                 let host = self.host.clone();
-                let (ext, view, key) = (self.ext.clone(), self.view.clone(), self.key.clone());
                 let retry = Button::new("ext-page-retry")
                     .debug_selector(|| "ext-page-retry".into())
                     .xsmall()
@@ -939,79 +699,38 @@ impl ExtView {
             return empty_page("표시할 내용이 없어요.", t).flex_1().size_full().p(px(16.)).into_any_element();
         };
 
-        let inline_err = snap.error.map(|err| note(err, t.danger));
-
-        let content: AnyElement = match &page.body {
-            Body::List { .. } => {
-                if self.items.is_empty() {
-                    empty_page("표시할 항목이 없어요.", t)
-                        .flex_1()
-                        .size_full()
-                        .p(px(16.))
-                        .into_any_element()
-                } else {
-                    let list = uniform_list(
-                        "ext-view-list",
-                        self.items.len(),
-                        cx.processor(|this, range: Range<usize>, _, cx| {
-                            range.filter_map(|at| this.render_item(at, cx)).collect::<Vec<_>>()
-                        }),
-                    )
-                    .track_scroll(&self.scroll)
-                    .size_full();
-                    div()
-                        .id("ext-view-list-wrap")
-                        .role(if self.has_tree { Role::Tree } else { Role::List })
-                        .flex_1()
-                        .min_h_0()
-                        .py(px(4.))
-                        .child(list)
-                        .into_any_element()
-                }
-            }
-            Body::Message { text: msg, tone, button } => {
-                self.render_message(msg, *tone, button.as_ref(), cx).into_any_element()
-            }
-            Body::Unknown => empty_page(UNKNOWN_BODY_TEXT, t)
-                .debug_selector(|| "ext-view-unknown".into())
-                .flex_1()
-                .size_full()
-                .p(px(16.))
-                .text_center()
-                .into_any_element(),
-        };
-
-        if let Some(err) = inline_err {
-            div().flex().flex_col().flex_1().min_h_0().child(err).child(content).into_any_element()
-        } else {
-            content
-        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .children(snap.error.map(|err| note(err, t.danger)))
+            .children(page.banner.as_ref().map(|banner| self.render_banner(banner, cx)))
+            .child(div().flex_1().min_h_0().child(self.render_part(&page.body, String::new(), cx)))
+            .into_any_element()
     }
 }
 
-fn build_row_menu(
-    menu: PopupMenu,
-    items: &[ExtButton],
-    host: &Entity<ExtHost>,
-    ext: &str,
-    prefix: &str,
-    cx: &App,
-) -> PopupMenu {
-    items.iter().enumerate().fold(menu.min_w(px(170.)), |menu, (idx, btn)| {
-        let btn_key = format!("{prefix}:{idx}:{}", btn.invoke.command);
-        let busy = host.read(cx).is_button_busy(&btn_key);
-        let disabled = btn.disabled || busy;
-        let host = host.clone();
-        let ext = ext.to_owned();
-        let invoke = btn.invoke.clone();
-        menu.item(menu_item(btn.label.clone(), "", btn.danger, disabled).on_click(move |_, _, cx| {
-            if !disabled {
-                host.update(cx, |host, cx| {
-                    host.run_button(btn_key.clone(), &ext, &invoke.command, invoke.args.clone(), cx);
-                });
-            }
-        }))
-    })
+/// How far `position` is along a split's `area`, and how long that is.
+fn along(area: Bounds<Pixels>, position: Point<Pixels>, right: bool) -> (f32, f32) {
+    let (at, length) = if right {
+        (position.x - area.origin.x, area.size.width)
+    } else {
+        (position.y - area.origin.y, area.size.height)
+    };
+    (at.into(), length.into())
+}
+
+/// The button of a message or a banner.
+fn said_button(id: &'static str, button: &ExtButton, part: Part, place: &'static str, cx: &App) -> Button {
+    let invoke = button.invoke.clone();
+    let element = Button::new(id)
+        .debug_selector(move || id.into())
+        .xsmall()
+        .label(button.label.clone())
+        .disabled(button.disabled || part.runs(place, cx))
+        .on_click(move |_, _, cx| part.run(place, &invoke, cx));
+    if button.danger { element.danger() } else { element.primary() }
 }
 
 impl Focusable for ExtView {
@@ -1022,24 +741,11 @@ impl Focusable for ExtView {
 
 impl Render for ExtView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_items(cx);
         let t = tokens(cx);
         let bg = if self.is_tab { t.bg } else { t.sidebar };
+        let PageKey { ext, view, key } = &self.key;
 
         let tab_head = self.is_tab.then(|| {
-            let (title, snap) = {
-                let host = self.host.read(cx);
-                (host.tab_title(&self.ext, &self.view, &self.key), host.page(&self.ext, &self.view, &self.key))
-            };
-            let buttons = toolbar_buttons(
-                &self.host,
-                &self.ext,
-                &self.view,
-                &self.key,
-                snap.page.as_deref(),
-                snap.loading && snap.page.is_some(),
-                cx,
-            );
             head_row(t)
                 .px(px(12.))
                 .gap(px(8.))
@@ -1051,20 +757,14 @@ impl Render for ExtView {
                         .text_size(text(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.text_2)
-                        .child(title),
+                        .child(self.host.read(cx).tab_title(ext, view, key)),
                 )
-                .child(buttons)
+                .child(toolbar_buttons(self.part(""), cx))
         });
 
         div()
-            .id(SharedString::from(format!("ext-view-{}-{}-{}", self.ext, self.view, self.key)))
+            .id(SharedString::from(format!("ext-view-{ext}-{view}-{key}")))
             .track_focus(&self.focus)
-            .key_context(KEY_CONTEXT)
-            .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_vertical(-1, cx)))
-            .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_vertical(1, cx)))
-            .on_action(cx.listener(|this, _: &CollapseOrParent, _, cx| this.collapse_or_parent(cx)))
-            .on_action(cx.listener(|this, _: &ExpandOrChild, _, cx| this.expand_or_child(cx)))
-            .on_action(cx.listener(|this, _: &ActivateSelected, _, cx| this.activate_selected(cx)))
             .flex()
             .flex_col()
             .size_full()
@@ -1077,12 +777,94 @@ impl Render for ExtView {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
-    use crate::shell_menu::ShellAssets;
-    use baton_ext::page::Page;
-    use serde_json::json;
-    use std::prelude::v1::test;
+    use crate::{
+        ext_host::tests::{FakeExtApi, shown_part},
+        shell_menu::ShellAssets,
+    };
+    use gpui_component::Root;
+    use serde_json::{Value, json};
+    use std::{
+        prelude::v1::test,
+        time::{Duration, Instant},
+    };
+
+    struct Holder(AnyView);
+
+    impl Render for Holder {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    /// A window of 600 x 400 with just the view.
+    pub fn open<V: Render>(
+        cx: &mut TestAppContext,
+        build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static,
+    ) -> (Entity<V>, &mut VisualTestContext) {
+        cx.update(gpui_component::init);
+        cx.update(bind_keys);
+        let made = Rc::new(Cell::new(None));
+        let given = made.clone();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let view = cx.new(|cx| build(window, cx));
+            given.set(Some(view.clone()));
+            Root::new(cx.new(|_| Holder(view.into())), window, cx)
+        });
+        cx.simulate_resize(size(px(600.), px(400.)));
+        cx.run_until_parked();
+        (made.take().unwrap(), cx)
+    }
+
+    /// The extension sends `page` instead of the one that is shown.
+    pub fn send_again(part: &Part, api: &FakeExtApi, page: Value, cx: &mut VisualTestContext) {
+        let call = api.call_count();
+        let now = Instant::now() + Duration::from_secs(60 * call as u64);
+        part.host.update(cx, |host, cx| {
+            host.set_clock(Rc::new(move || now));
+            host.retry_page(&part.key.ext, &part.key.view, &part.key.key, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(api.call_count(), call + 1, "the page wasn't asked for");
+        api.resolve_call(call, Ok(page));
+        cx.run_until_parked();
+    }
+
+    impl ExtView {
+        pub fn form_of(&self, path: &str) -> Option<Entity<ExtForm>> {
+            match &self.parts.get(path)?.view {
+                PartView::Form(form) => Some(form.clone()),
+                _ => None,
+            }
+        }
+    }
+
+    pub fn bounds(selector: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+        cx.run_until_parked();
+        cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"))
+    }
+
+    pub fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let place = bounds(selector, cx).center();
+        cx.simulate_click(place, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    pub fn open_page(
+        page: Value,
+        is_tab: bool,
+        cx: &mut TestAppContext,
+    ) -> (Entity<ExtView>, Part, Rc<FakeExtApi>, &mut VisualTestContext) {
+        let (part, _, api) = shown_part(page, "", cx);
+        let (host, key) = (part.host.clone(), part.key.clone());
+        let (view, cx) = open(cx, move |window, cx| ExtView::of_page(host, key, is_tab, window, cx));
+        (view, part, api, cx)
+    }
+
+    fn form(id: &str, value: &str) -> Value {
+        json!({ "type": "form", "fields": [{ "type": "text", "id": id, "value": value }] })
+    }
 
     #[test]
     fn icon_table_is_sorted_unique_and_every_name_resolves_to_a_shipped_svg() {
@@ -1104,78 +886,110 @@ mod tests {
         assert_eq!(icon_by_name(None), IconName::Blocks);
     }
 
-    #[test]
-    fn flatten_list_preserves_collapse_state_by_id_across_refreshes() {
-        let make_page = || {
-            Page::read(json!({
-                "body": {
-                    "type": "list",
-                    "rows": [
-                        {
-                            "id": "r1",
-                            "title": "Top",
-                            "collapsed": false,
-                            "children": [
-                                { "id": "r1a", "title": "Child A" },
-                                { "id": "r1b", "title": "Child B" }
-                            ]
-                        }
-                    ],
-                    "sections": [
-                        {
-                            "id": "s1",
-                            "title": "Open Section",
-                            "collapsed": false,
-                            "rows": [{ "id": "sr1", "title": "In S1" }]
-                        },
-                        {
-                            "id": "s2",
-                            "title": "Closed Section",
-                            "collapsed": true,
-                            "rows": [{ "id": "sr2", "title": "In S2" }]
-                        }
-                    ]
-                }
-            }))
-            .unwrap()
+    #[gpui::test]
+    fn a_split_keeps_its_parts_over_a_refresh_and_exchanges_other_kinds(cx: &mut TestAppContext) {
+        let page = |url: &str, second: Value| {
+            json!({ "body": { "type": "split", "first": form("url", url), "second": second } })
         };
+        let list = json!({ "type": "list", "rows": [{ "id": "1", "title": "a", "command": { "command": "row" } }] });
+        let (view, part, api, cx) = open_page(page("", list.clone()), true, cx);
+        let ids = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                ["0", "1"].map(|path| view.parts.get(path).map(|shown| each_view!(&shown.view, view => view.entity_id())))
+            })
+        };
+        let first = ids(cx);
+        assert!(first[0].is_some() && first[1].is_some());
 
-        let page1 = make_page();
-        let Body::List { rows, sections } = &page1.body else { panic!() };
-        let mut state = CollapseState::default();
-        let flat = flatten_list(rows, sections, &mut state);
-        let ids: Vec<SelectedId> = flat.iter().map(FlatItem::selected_id).collect();
-        assert_eq!(
-            ids,
-            [
-                SelectedId::Row("r1".into()),
-                SelectedId::Row("r1a".into()),
-                SelectedId::Row("r1b".into()),
-                SelectedId::Section("s1".into()),
-                SelectedId::Row("sr1".into()),
-                SelectedId::Section("s2".into()),
-            ]
-        );
+        view.update_in(cx, |view, window, cx| view.focus(window, cx));
+        cx.simulate_input("ab");
+        cx.simulate_keystrokes("left");
+        send_again(&part, &api, page("", list.clone()), cx);
+        assert_eq!(ids(cx), first);
+        cx.simulate_input("x");
+        assert_eq!(part.host.read_with(cx, |host, _| host.value(&part.key, "url").cloned()), Some(json!("axb")));
 
-        // User collapses r1 and opens s2.
-        state.toggle_row("r1");
-        state.toggle_section("s2");
+        click("ext-row-1", cx);
+        assert_eq!(api.commands(), [("row".into(), Value::Null, json!({ "url": "axb" }))]);
 
-        // On refresh with a freshly parsed page (where r1.collapsed=false, s2.collapsed=true),
-        // the user's open/closed choices stay preserved by id.
-        let page2 = make_page();
-        let Body::List { rows, sections } = &page2.body else { panic!() };
-        let flat2 = flatten_list(rows, sections, &mut state);
-        let ids2: Vec<SelectedId> = flat2.iter().map(FlatItem::selected_id).collect();
-        assert_eq!(
-            ids2,
-            [
-                SelectedId::Row("r1".into()),
-                SelectedId::Section("s1".into()),
-                SelectedId::Row("sr1".into()),
-                SelectedId::Section("s2".into()),
-                SelectedId::Row("sr2".into()),
-            ]
-        );
+        // The list had the focus, and gets it back when it returns.
+        send_again(&part, &api, page("", json!({ "type": "loading" })), cx);
+        assert_eq!((ids(cx)[0], ids(cx)[1]), (first[0], None));
+        assert!(cx.debug_bounds("ext-view-loading").is_some());
+        send_again(&part, &api, page("", list), cx);
+        assert_ne!(ids(cx)[1], first[1]);
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(api.commands().len(), 1, "the first run hasn't ended");
+        view.read_with(cx, |view, _| assert!(view.awaited.is_none()));
+        let in_list = view.update_in(cx, |view, window, cx| view.parts["1"].focus.contains_focused(window, cx));
+        assert!(in_list);
+    }
+
+    #[gpui::test]
+    fn the_divider_can_be_dragged_and_reset(cx: &mut TestAppContext) {
+        let page = json!({ "body": { "type": "split", "direction": "right", "size": 0.25,
+            "first": { "type": "message", "text": "a" }, "second": form("url", "") } });
+        let (_, part, api, cx) = open_page(page.clone(), true, cx);
+        let at = |cx: &mut VisualTestContext| f32::from(bounds("ext-divider-", cx).center().x).round();
+        assert_eq!(at(cx), 150.);
+        let drag = |to: f32, cx: &mut VisualTestContext| {
+            let from = bounds("ext-divider-", cx).center();
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            cx.simulate_mouse_move(point(px(to), from.y), MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(point(px(to), from.y), MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+        };
+        drag(400., cx);
+        assert_eq!(at(cx), 400.);
+        assert_eq!(f32::from(bounds("ext-view-message", cx).size.width).round(), 400.);
+        send_again(&part, &api, page, cx);
+        assert_eq!(at(cx), 400.);
+        drag(5., cx);
+        assert_eq!(at(cx), 60.);
+        let place = bounds("ext-divider-", cx).center();
+        for click_count in 1..=2 {
+            let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+            cx.simulate_event(MouseDownEvent { button, position: place, modifiers, click_count, first_mouse: false });
+            cx.simulate_event(MouseUpEvent { button, position: place, modifiers, click_count });
+        }
+        assert_eq!(at(cx), 150.);
+    }
+
+    #[gpui::test]
+    fn the_side_bar_puts_parts_below_each_other_and_a_banner_above(cx: &mut TestAppContext) {
+        let page = json!({
+            "banner": { "text": "연결하지 못했어요.\n다시 해 주세요.", "tone": "danger", "button": { "label": "다시", "command": "retry" } },
+            "body": { "type": "split", "direction": "right",
+                "first": { "type": "message", "text": "a", "button": { "label": "b", "command": "said" } },
+                "second": { "type": "split", "first": form("url", "typed"), "second": { "type": "chart" } } },
+        });
+        let (_, _, api, cx) = open_page(page, false, cx);
+        let (message, field) = (bounds("ext-view-message", cx), bounds("ext-field-url", cx));
+        assert_eq!(message.size.width, px(600.));
+        assert!(bounds("ext-view-banner", cx).bottom() <= message.top() && message.bottom() < field.top());
+        assert!(cx.debug_bounds("ext-view-unknown").is_some());
+        click("ext-banner-btn", cx);
+        click("ext-msg-btn", cx);
+        let values = json!({ "url": "typed" });
+        assert_eq!(api.commands(), [("retry".into(), Value::Null, values.clone()), ("said".into(), Value::Null, values)]);
+    }
+
+    #[gpui::test]
+    fn the_toolbar_of_the_side_bar_gives_the_values(cx: &mut TestAppContext) {
+        struct Head(Part);
+        impl Render for Head {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().debug_selector(|| "head".into()).flex().child(toolbar_buttons(self.0.clone(), cx))
+            }
+        }
+        let toolbar = json!([{ "label": "보내기", "icon": "play", "command": "send", "args": 7 }]);
+        let (part, _, api) = shown_part(json!({ "toolbar": toolbar, "body": form("url", "a") }), "", cx);
+        part.host.update(cx, |host, _| host.set_value(&part.key, "url", "typed".into()));
+        let (_, cx) = open(cx, move |_, _| Head(part));
+        let place = bounds("head", cx).origin + point(px(11.), px(11.));
+        cx.simulate_click(place, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(api.commands(), [("send".into(), json!(7), json!({ "url": "typed" }))]);
     }
 }

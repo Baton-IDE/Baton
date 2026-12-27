@@ -147,7 +147,7 @@ async fn test_files_and_events_with_permission() {
 
     let (ext, _rx) = backend.extensions();
     ext.start("perm".into(), "main.js".into(), Some(folder.to_string_lossy().into_owned())).await.unwrap();
-    let command = |name: &str| Call::Command { command: name.into(), args: json!(null) };
+    let command = |name: &str| Call::Command { command: name.into(), args: json!(null), values: Default::default() };
     let got = ext.call("perm", command("files")).await.unwrap();
     assert_eq!((&got["count"], &got["same"]), (&json!(300), &json!(true)));
     assert_eq!(got["hits"], json!([{ "path": "src/7.txt", "line": 1, "text": "TODO src/7.txt" }]));
@@ -220,7 +220,7 @@ async fn test_storage_ui_and_disabled_refusal() {
 
     // Storage round-trips are handled in the bridge and NEVER appear on ExtReceiver.
     let res = ext
-        .call("ext-one", Call::Command { command: "storageTest".into(), args: json!(null) })
+        .call("ext-one", Call::Command { command: "storageTest".into(), args: json!(null), values: Default::default() })
         .await
         .unwrap();
     assert_eq!(res["gval"], json!({ "v": 1 }));
@@ -232,13 +232,13 @@ async fn test_storage_ui_and_disabled_refusal() {
     // Clearing folder updates workspace.name and makes workspace storage fail cleanly.
     ext.set_folder(None);
     let err_res = ext
-        .call("ext-one", Call::Command { command: "noFolderStorage".into(), args: json!(null) })
+        .call("ext-one", Call::Command { command: "noFolderStorage".into(), args: json!(null), values: Default::default() })
         .await
         .unwrap();
     assert!(err_res.as_str().unwrap().starts_with("err:"), "got {err_res}");
 
     // Window request (`ui.confirm`) arrives on ExtReceiver and resolves when replied.
-    let call_fut = ext.call("ext-one", Call::Command { command: "askUi".into(), args: json!(null) });
+    let call_fut = ext.call("ext-one", Call::Command { command: "askUi".into(), args: json!(null), values: Default::default() });
     let ext_clone = ext.clone();
     let rx_clone = rx.clone();
     let responder = tokio::spawn(async move {
@@ -289,7 +289,7 @@ async fn test_process_killed_emits_stopped_and_restarts() {
     let first_pid: u32 = pid_text.trim().parse().unwrap();
 
     // Start an in-flight call so we verify pending calls fail when the process dies.
-    let pending_call = ext.call("ext-live", Call::Command { command: "waitForever".into(), args: json!(null) });
+    let pending_call = ext.call("ext-live", Call::Command { command: "waitForever".into(), args: json!(null), values: Default::default() });
     // Wait until the request arrives so we know the call reached the helper.
     assert!(matches!(recv_event(&rx).await, ExtEvent::Request { method, .. } if method == "ui.input"));
 
@@ -314,7 +314,7 @@ async fn test_process_killed_emits_stopped_and_restarts() {
     assert_ne!(first_pid, second_pid, "expected a new helper process");
 
     let pong = ext
-        .call("ext-live", Call::Command { command: "ping".into(), args: json!(null) })
+        .call("ext-live", Call::Command { command: "ping".into(), args: json!(null), values: Default::default() })
         .await
         .unwrap();
     assert_eq!(pong, json!("pong"));

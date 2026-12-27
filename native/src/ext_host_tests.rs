@@ -22,6 +22,7 @@ use super::*;
 use crate::{
     code::{Doc, DocKind, tests::TempFolder},
     commands,
+    ext_part::Part,
     prefs::Prefs,
     shell_frame::{ExtViewId, Frame, SideView},
     shell_saved::Saved,
@@ -33,7 +34,7 @@ type StartRecord = (String, String, Option<String>, Later<Result<(), String>>);
 type CallRecord = (String, Call, Later<Result<Value, String>>);
 
 #[derive(Default)]
-struct FakeExtApi {
+pub struct FakeExtApi {
     starts: RefCell<Vec<StartRecord>>,
     stops: RefCell<Vec<String>>,
     folders: RefCell<Vec<Option<String>>>,
@@ -47,7 +48,7 @@ impl FakeExtApi {
         self.starts.borrow().iter().filter(|(e, _, _, _)| e == ext).count()
     }
 
-    fn call_count(&self) -> usize {
+    pub fn call_count(&self) -> usize {
         self.calls.borrow().len()
     }
 
@@ -55,7 +56,17 @@ impl FakeExtApi {
         self.starts.borrow().last().expect("no start call").3.give(result);
     }
 
-    fn resolve_call(&self, index: usize, result: Result<Value, String>) {
+    /// The commands that were started, with what they were given.
+    pub fn commands(&self) -> Vec<(String, Value, Value)> {
+        let calls = self.calls.borrow();
+        let command = |call: &CallRecord| match &call.1 {
+            Call::Command { command, args, values } => Some((command.clone(), args.clone(), values.clone().into())),
+            Call::View { .. } => None,
+        };
+        calls.iter().filter_map(command).collect()
+    }
+
+    pub fn resolve_call(&self, index: usize, result: Result<Value, String>) {
         self.calls.borrow()[index].2.give(result);
     }
 
@@ -211,6 +222,28 @@ fn setup(folder: Option<&str>, installed: Vec<InstalledExtension>, cx: &mut Test
     });
     cx.run_until_parked();
     Harness { frame, host, api, clock, events }
+}
+
+/// A part of the side view `todos`, whose extension runs and was asked for the page (call 0).
+fn running_part(path: &str, cx: &mut TestAppContext) -> (Part, Rc<FakeExtApi>) {
+    let Harness { host, api, .. } = setup(Some("/ws"), vec![todo_ext(true)], cx);
+    let key = PageKey::side("todo-ext", "todos");
+    host.update(cx, |host, cx| host.set_visible(HashSet::from([key.clone()]), cx));
+    cx.run_until_parked();
+    api.resolve_last_start(Ok(()));
+    host.update(cx, |host, cx| host.on_event(ExtEvent::Started { ext: "todo-ext".into() }, cx));
+    cx.run_until_parked();
+    (Part { host, key, path: path.to_owned() }, api)
+}
+
+/// For the tests of the views in `ext_*.rs`: the part at `path` of `page`, which the extension just sent.
+/// What the part starts is in [`FakeExtApi::commands`].
+pub fn shown_part(page: Value, path: &str, cx: &mut TestAppContext) -> (Part, Rc<Page>, Rc<FakeExtApi>) {
+    let (part, api) = running_part(path, cx);
+    api.resolve_call(0, Ok(page));
+    cx.run_until_parked();
+    let shown = part.host.read_with(cx, |host, _| host.page(&part.key.ext, &part.key.view, &part.key.key));
+    (part, shown.page.expect("the page can't be read"), api)
 }
 
 #[gpui::test]
@@ -925,4 +958,70 @@ fn the_file_in_front_is_answered_and_changes_are_told_to_running_extensions(cx: 
     code.update(cx, |code, cx| code.disk_changed("/other", cx));
     cx.run_until_parked();
     assert_eq!(told(), [("files.changed".to_owned(), Value::Null)], "only of the open folder");
+}
+
+#[gpui::test]
+fn typed_values_stay_until_the_extension_sends_others_and_go_with_commands(cx: &mut TestAppContext) {
+    let clock = FakeClock::new();
+    let (part, api) = running_part("", cx);
+    let Part { host, key, .. } = part;
+    host.update(cx, |host, _| host.set_clock(clock.clock()));
+    let form = |version: i32, url: &str, methods: &[&str]| {
+        let options: Vec<_> = methods.iter().map(|value| json!({ "value": value })).collect();
+        json!({ "version": version, "body": { "type": "form", "fields": [
+            { "type": "text", "id": "url", "value": url },
+            { "type": "select", "id": "method", "value": "GET", "options": options },
+        ] } })
+    };
+    let mut call = 0;
+    let send = |call: &mut usize, page: Value, cx: &mut TestAppContext| {
+        if *call > 0 {
+            clock.advance(Duration::from_secs(60));
+            host.update(cx, |host, cx| host.retry_page("todo-ext", "todos", "", cx));
+            cx.run_until_parked();
+        }
+        api.resolve_call(*call, Ok(page));
+        *call += 1;
+        cx.run_until_parked();
+        host.read_with(cx, |host, _| ["url", "method"].map(|id| host.value(&key, id).unwrap().as_str().unwrap().to_owned()))
+    };
+    let kind = |values: [&str; 2], cx: &mut TestAppContext| {
+        host.update(cx, |host, _| {
+            host.set_value(&key, "url", values[0].into());
+            host.set_value(&key, "method", values[1].into());
+            host.set_value(&key, "other", 1.into());
+        });
+    };
+
+    assert_eq!(send(&mut call, form(1, "a", &["GET", "PUT"]), cx), ["a", "GET"]);
+    kind(["typed", "PUT"], cx);
+    assert_eq!(send(&mut call, form(1, "a", &["GET", "PUT"]), cx), ["typed", "PUT"]);
+    assert_eq!(send(&mut call, form(1, "a", &["GET"]), cx), ["typed", "GET"], "what was chosen is gone");
+    assert_eq!(send(&mut call, form(1, "b", &["GET"]), cx), ["b", "GET"]);
+    kind(["typed", "GET"], cx);
+    assert_eq!(send(&mut call, form(2, "b", &["GET"]), cx), ["b", "GET"], "another version");
+
+    kind(["typed", "GET"], cx);
+    clock.advance(Duration::from_secs(60));
+    host.update(cx, |host, cx| host.retry_page("todo-ext", "todos", "", cx));
+    cx.run_until_parked();
+    api.resolve_call(5, Ok(json!({ "body": { "type": "loading" } })));
+    cx.run_until_parked();
+    assert_eq!(host.read_with(cx, |host, _| host.value(&key, "url").cloned()), None);
+    call = 6;
+    assert_eq!(send(&mut call, form(2, "b", &["GET"]), cx), ["typed", "GET"], "back from behind a loading page");
+
+    let invoke = Invoke { command: "send".into(), args: json!(1) };
+    host.update(cx, |host, cx| {
+        host.run_in_page(&key, "button:0", &invoke, cx);
+        host.run_in_page(&key, "button:0", &invoke, cx);
+        assert!(host.runs_in_page(&key, "button:0") && !host.runs_in_page(&key, "button:1"));
+    });
+    cx.run_until_parked();
+    let values = json!({ "url": "typed", "method": "GET" });
+    // A second click while it runs does nothing.
+    assert_eq!(api.commands(), [("send".into(), json!(1), values)]);
+    api.resolve_call(7, Ok(json!(null)));
+    cx.run_until_parked();
+    assert!(!host.read_with(cx, |host, _| host.runs_in_page(&key, "button:0")));
 }

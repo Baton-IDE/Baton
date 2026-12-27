@@ -1200,7 +1200,7 @@ mod tests {
 
         // Call reply from a wrong process epoch is ignored; right epoch delivers.
         let (call_tx, mut call_rx) = oneshot::channel();
-        mgr.handle_call("demo".into(), Call::Command { command: "c".into(), args: json!(null) }, call_tx);
+        mgr.handle_call("demo".into(), Call::Command { command: "c".into(), args: json!(null), values: Default::default() }, call_tx);
         let ToHost::Call { id: call_id, .. } = read_sent(&mut out_rx) else { panic!("expected Call") };
         mgr.handle_host_line(999, ToApp::Reply { id: call_id, result: Ok(json!("spoofed")) });
         assert!(call_rx.try_recv().is_err());
@@ -1290,7 +1290,7 @@ mod tests {
         start_rx.await.unwrap().unwrap();
 
         let (call_tx, call_rx) = oneshot::channel();
-        mgr.handle_call("ok".into(), Call::Command { command: "hang".into(), args: json!(null) }, call_tx);
+        mgr.handle_call("ok".into(), Call::Command { command: "hang".into(), args: json!(null), values: Default::default() }, call_tx);
         let _ = read_sent(&mut out_rx);
         let (view_tx, view_rx) = oneshot::channel();
         mgr.handle_call("ok".into(), Call::View { view: "v".into(), key: String::new(), params: json!(null) }, view_tx);

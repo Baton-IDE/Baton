@@ -30,6 +30,7 @@ pub fn language(path: &str) -> &'static str {
         Some("html" | "htm" | "xhtml" | "vue" | "svg" | "xml") => "html",
         Some("css" | "scss" | "less") => "css",
         Some("toml") => "toml",
+        Some("sql") => "sql",
         Some("yaml" | "yml") => "yaml",
         Some("diff" | "patch") => "diff",
         Some("go") => "go",

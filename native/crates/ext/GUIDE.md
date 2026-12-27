@@ -7,7 +7,7 @@
 
 ## 무엇을 더할 수 있나요
 
-- **사이드바 화면**: 파일, 검색처럼 왼쪽에 아이콘이 생기고, 누르면 목록이나 안내가 나와요.
+- **사이드바 화면**: 파일, 검색처럼 왼쪽에 아이콘이 생기고, 누르면 목록, 입력 양식, 표 같은 [화면](#화면)이 나와요.
 - **탭 화면**: 파일처럼 본문에 열려요. 같은 화면을 여러 탭으로 열 수 있어요.
 - **명령**: 버튼, 행, 메뉴, 명령 팔레트에서 실행해요.
 - 그 안에서 값 저장하기, 알림과 대화 상자 띄우기, 폴더의 파일을 편집기로 열기를 할 수 있어요.
@@ -122,7 +122,9 @@ baton.commands.on("more", async () => {
 });
 ```
 
-돌려주는 값은 `{ title?, toolbar?, body }`예요. `title`은 탭의 이름이고 사이드바에서는 쓰지 않아요. `toolbar`는 위쪽의 아이콘 버튼이에요.
+돌려주는 값은 `{ title?, toolbar?, banner?, version?, body }`예요. `title`은 탭의 이름이고 사이드바에서는 쓰지 않아요. `toolbar`는 위쪽의
+아이콘 버튼이에요. `body.type`으로 목록, 입력 양식, 표, 코드, 마크다운 등을 고르고, [`banner`](#위쪽-알림-banner)와
+[`version`](#적은-값은-언제-바뀌나요)은 아래에서 설명해요.
 모르는 항목은 무시해요. 하지만 아는 항목의 형식이 틀리면(예: 없는 `tone`) 화면 대신 오류가 나와요.
 
 ### 안내: `type: "message"`
@@ -208,10 +210,213 @@ baton.views.provide("tree", () => ({
 }));
 ```
 
+### 입력 양식: `type: "form"`
+
+입력 칸과 버튼을 보여줘요. 적은 값은 명령이 **두 번째 인자**의 `values`로 받아요. 이름은 입력의 `id`예요.
+
+```js
+baton.views.provide("main", () => ({
+  body: {
+    type: "form",
+    fields: [
+      {
+        type: "row",
+        fields: [
+          { type: "select", id: "method", value: "GET", small: true, options: [{ value: "GET" }, { value: "POST" }] },
+          { type: "text", id: "url", label: "주소", placeholder: "https://" },
+        ],
+      },
+      { type: "text", id: "memo", label: "메모", multiline: true },
+      { type: "check", id: "keep", label: "기록 남기기", value: true },
+      { type: "note", text: "아직은 보내지 않고 기록만 해요.", tone: "muted" },
+    ],
+    buttons: [{ label: "보내기", command: "send", primary: true }],
+    submit: { command: "send" },
+  },
+}));
+
+baton.commands.on("send", async (args, { values }) => {
+  if (!values.url) return baton.ui.toast("주소를 적어 주세요.", { tone: "warn" });
+  if (values.keep) console.log(values.method, values.url, values.memo);
+});
+```
+
+`fields`에는 입력을, `buttons`에는 버튼을 적어요(`primary`가 주 버튼이에요). `submit`은 한 줄 입력에서 Enter, 어디서나 `⌘/Ctrl+Enter`를
+누르면 실행해요.
+
+| `type` | 항목 | `values`에 오는 값 |
+| --- | --- | --- |
+| `text` | `id`, `label?`, `value?`, `placeholder?`, `multiline?`, `password?`, `small?`, `disabled?` | 글 |
+| `select` | `id`, `options: [{ value, label? }]`, `label?`, `value?`, `change?`, `small?`, `disabled?` | 고른 항목의 `value`(글) |
+| `check` | `id`, `label`, `value?`, `change?`, `disabled?` | `true` 또는 `false` |
+| `note` | `text`, `tone?` | 없어요(설명 글) |
+| `row` | `fields`(옆으로 나란히, `row`는 안 돼요) | 안에 든 입력마다 |
+
+- `change`는 사용자가 다른 것을 고르거나 켜고 끌 때 실행할 명령 `{ command, args? }`예요. 고른 값에 따라 화면을 바꿀 때 써요.
+- `small`은 `row` 안에서 짧은 말이 들어갈 만큼만 차지해요.
+- `id`는 화면의 입력과 `code`를 통틀어 겹치지 않게 적으세요.
+
+#### 적은 값은 언제 바뀌나요
+
+글자를 적을 때마다 확장을 부르지 않아요. 확장은 명령을 실행할 때 `values`로 받아요. 화면을 다시 보내도(`refresh`) 사용자가 적은 값은
+그대로이고, 다음 때만 바뀌어요.
+
+- 어떤 입력의 `value`를 **전에 보낸 것과 다르게** 보내면 그 입력만 새 값이 돼요. 같은 `value`를 다시 보내면 적은 값이 남아요.
+- 화면의 `version`(숫자나 글 아무거나)을 바꾸면 모든 입력과 `code`가 보낸 값으로 돌아가요. 보낸 뒤에 양식을 비울 때 써요.
+
+```js
+let sent = 0;
+baton.views.provide("main", () => ({
+  version: sent, // 바뀌면 입력이 비워져요.
+  body: {
+    type: "form",
+    fields: [{ type: "text", id: "memo", label: "메모" }],
+    submit: { command: "add" },
+  },
+}));
+baton.commands.on("add", async (args, { values }) => {
+  if (!values.memo) return;
+  console.log(values.memo);
+  sent += 1;
+  await baton.views.refresh("main");
+});
+```
+
+- 보내는 동안 양식 대신 `loading`을 보여줘도 돼요. 같은 입력을 다시 보내면 적은 값이 돌아와요. 빠져 있는 동안에는 `values`에 없어요.
+- 값은 메모리에만 있고 Baton이 저장하거나 기록하지 않아요. 다른 폴더를 열거나 Baton을 닫으면 사라져요.
+- `password` 입력은 점으로 보일 뿐, 확장은 `values`에서 그대로 읽어요. [저장소](#저장하기)에 넣거나 기록에 남기지 마세요.
+
+### 표: `type: "table"`
+
+열과 행을 보여줘요. 정렬, 열 너비 바꾸기, 셀과 행 복사는 Baton이 해요. 정렬은 **보낸 행만** 해요.
+
+```js
+let shown = 50;
+const numbers = Array.from({ length: 200 }, (_, i) => i + 1);
+
+baton.views.provide("main", () => ({
+  body: {
+    type: "table",
+    columns: [{ title: "수", align: "right", width: 80 }, { title: "제곱", align: "right" }, { title: "짝수" }],
+    rows: numbers.slice(0, shown).map((n) => ({ id: String(n), cells: [n, n * n, n % 2 === 0] })),
+    more: shown < numbers.length ? { label: "더 보기", command: "more" } : undefined,
+    empty: "보여줄 수가 없어요.",
+  },
+}));
+baton.commands.on("more", async () => {
+  shown += 50;
+  await baton.views.refresh("main");
+});
+```
+
+| 항목 | 뜻 |
+| --- | --- |
+| `columns` | `{ title, width?, align? }`. `width`는 처음 너비(픽셀), `align`은 `left`(기본값)나 `right`예요. |
+| `rows` | `{ id?, cells, tone?, menu?, open?, command? }`. `open`과 `command`는 더블 클릭이나 Enter에 동작해요. |
+| `cells` | 열 순서대로 글, 숫자, `true`/`false`, `null`을 적어요. 객체나 배열은 JSON 글로 보여요. |
+| `id` | 화면을 새로 보내도 선택이 이어지게 해요. |
+| `more` | 마지막 행 아래의 버튼이에요. 많은 행은 나눠 보내고, 누르면 더 붙여 보내세요. |
+| `empty` | 행이 없을 때의 글이에요. |
+
+### 코드: `type: "code"`
+
+문법 색이 있는 글을 보여줘요. `language`는 이름(`rust`)이나 파일 확장자(`rs`)로 적어요. 긴 줄을 접으려면 `wrap: true`예요.
+
+```js
+baton.views.provide("main", () => ({
+  body: { type: "code", language: "json", text: JSON.stringify({ name: "바톤" }, null, 2) },
+}));
+```
+
+`id`를 적으면 사용자가 고칠 수 있고, 명령이 `values[id]`로 글을 받아요. 그때는 `placeholder`와 `submit`(`⌘/Ctrl+Enter`)도 쓸 수 있어요.
+고친 글은 [입력과 같은 규칙](#적은-값은-언제-바뀌나요)으로 남아요.
+
+```js
+baton.views.provide("main", () => ({
+  body: { type: "code", id: "sql", language: "sql", text: "select 1;", submit: { command: "run" } },
+}));
+baton.commands.on("run", (args, { values }) => console.log(values.sql));
+```
+
+### 마크다운: `type: "markdown"`
+
+설명이나 도움말처럼 꾸민 글에 좋아요. 링크는 시스템 브라우저로 열리고, **이미지는 보이지 않아요.**
+
+```js
+baton.views.provide("main", () => ({
+  body: {
+    type: "markdown",
+    text: "# 도움말\n\n- **새로고침**을 누르면 다시 읽어요.\n- [Baton 저장소](https://github.com/Baton-IDE/Baton)",
+  },
+}));
+```
+
+### 화면 나누기: `type: "split"`
+
+화면을 둘로 나눠요. `first`와 `second`에는 `body`에 넣는 것을 그대로 넣을 수 있고, 다시 `split`을 넣어 세 겹까지 나눌 수 있어요.
+
+```js
+baton.views.provide("main", () => ({
+  body: {
+    type: "split",
+    direction: "right",
+    size: 0.3,
+    first: { type: "list", rows: [{ id: "a", title: "첫 번째 글" }] },
+    second: { type: "markdown", text: "# 첫 번째 글" },
+  },
+}));
+```
+
+| 항목 | 뜻 |
+| --- | --- |
+| `direction` | `down`(기본값)은 위아래, `right`는 좌우예요. |
+| `size` | 처음에 `first`가 차지하는 비율이에요. 0.1~0.9고 기본값은 0.5예요. 사용자가 나누는 선을 옮길 수 있어요. |
+
+`values`에는 나눈 모든 부분의 값이 함께 와요.
+
+### 기다리는 중: `type: "loading"`
+
+오래 걸리는 일을 하는 동안 보여줘요. `text`는 없어도 돼요. 일이 끝나면 `refresh`해서 결과를 보내세요.
+
+```js
+let loading = false;
+let result = "아직 읽지 않았어요.";
+
+baton.views.provide("main", () => ({
+  toolbar: [{ icon: "refresh-cw", label: "읽기", command: "load" }],
+  body: loading ? { type: "loading", text: "읽는 중이에요." } : { type: "message", text: result },
+}));
+baton.commands.on("load", async () => {
+  loading = true;
+  await baton.views.refresh("main");
+  await new Promise((resolve) => setTimeout(() => resolve(null), 1000)); // 오래 걸리는 일 대신이에요.
+  result = "다 읽었어요.";
+  loading = false;
+  await baton.views.refresh("main");
+});
+```
+
+### 위쪽 알림: `banner`
+
+`body`를 그대로 둔 채 위에 알림을 보여줘요. 실패한 이유를 알릴 때 좋아요. `{ text, tone?, button? }`예요.
+
+```js
+let failed = true;
+baton.views.provide("main", () => ({
+  banner: failed ? { text: "읽지 못했어요.", tone: "danger", button: { label: "다시 시도", command: "retry" } } : undefined,
+  body: { type: "list", rows: [{ id: "old", title: "전에 읽은 항목" }] },
+}));
+baton.commands.on("retry", async () => {
+  failed = false;
+  await baton.views.refresh("main");
+});
+```
+
 ### 버튼
 
-도구 모음, `actions`, `menu`, 안내의 `button`은 모두 `{ label, command, args?, icon?, danger?, disabled? }`예요.
-도구 모음과 `actions`에는 아이콘만 보이니 `icon`을 꼭 적으세요. `danger`는 메뉴와 안내 버튼에서만 빨갛게 보여요.
+도구 모음, `actions`, `menu`, 안내와 `banner`의 `button`, 양식의 `buttons`, 표의 `more`는 모두
+`{ label, command, args?, icon?, danger?, disabled?, primary? }`예요.
+도구 모음과 `actions`에는 아이콘만 보이니 `icon`을 꼭 적으세요. 거기에는 `danger`가 적용되지 않아요. `primary`는 양식의 주 버튼이에요.
 명령이 끝날 때까지 같은 버튼은 다시 눌리지 않아요.
 
 ### 탭 화면
@@ -232,6 +437,62 @@ baton.views.provide("detail", ({ key, params }) => ({
 열린 탭은 Baton을 다시 켤 때 `params`와 함께 되살아나요. `params`가 64 KB를 넘는 탭은 되살아나지 않으니, 내용은 저장소에 두고 `id`만 넘기세요.
 `baton.views.refresh("detail")`은 그 화면의 탭을 모두, `refresh("detail", key)`는 탭 하나만 새로 그려요.
 
+### 예제: 찾아보는 탭
+
+위의 것을 모은 예제예요. 위에는 찾을 말을 적는 `code`, 아래에는 결과 `table`이 있는 탭이에요. 아직 네트워크는 쓸 수 없어서 코드에 적어 둔
+목록에서 찾아요. `extension.json`:
+
+```json
+{
+  "id": "fruit-search",
+  "name": "과일 찾기",
+  "version": "0.1.0",
+  "contributes": {
+    "code": { "api": 1, "main": "main.js" },
+    "views": [{ "id": "search", "title": "과일 찾기", "place": "tab" }],
+    "commands": [{ "id": "open", "title": "과일 찾기 열기" }]
+  }
+}
+```
+
+`main.js`:
+
+```js
+const fruits = [
+  { name: "사과", color: "빨강", price: 1200 },
+  { name: "바나나", color: "노랑", price: 800 },
+  { name: "딸기", color: "빨강", price: 3000 },
+];
+let query = "빨강";
+
+/** 이름이나 색에 `word`가 든 과일이에요. 비어 있으면 모두예요. @param {string} word */
+const find = (word) => fruits.filter((fruit) => `${fruit.name} ${fruit.color}`.includes(word.trim()));
+
+baton.commands.on("open", () => baton.views.open({ view: "search", title: "과일 찾기" }));
+
+baton.views.provide("search", () => ({
+  toolbar: [{ icon: "play", label: "찾기", command: "run" }],
+  body: {
+    type: "split",
+    size: 0.3,
+    first: { type: "code", id: "query", text: query, placeholder: "이름이나 색", submit: { command: "run" } },
+    second: {
+      type: "table",
+      columns: [{ title: "이름" }, { title: "색" }, { title: "값", align: "right" }],
+      rows: find(query).map((fruit) => ({ id: fruit.name, cells: [fruit.name, fruit.color, fruit.price] })),
+      empty: "찾은 과일이 없어요.",
+    },
+  },
+}));
+
+baton.commands.on("run", async (args, { values }) => {
+  query = values.query ?? query; // 탭을 닫았다 다시 열어도 마지막에 찾은 말이 보여요.
+  await baton.views.refresh("search");
+});
+```
+
+명령 팔레트에서 **과일 찾기 열기**를 실행하고, 위에 `노랑`을 적은 뒤 `⌘/Ctrl+Enter`를 눌러 보세요.
+
 ## 명령
 
 ```js
@@ -239,6 +500,14 @@ baton.commands.on("greet", (args) => baton.ui.toast(`안녕하세요, ${args?.na
 ```
 
 함수는 버튼이나 행에 적은 `args`를 받아요. `args`가 없거나 명령 팔레트에서 실행하면 `null`을 받아요.
+
+두 번째 인자의 `values`에는 명령을 실행한 화면의 [입력](#입력-양식-type-form)과 `id` 있는 [`code`](#코드-type-code)에 **지금 들어 있는 값**이
+`id`를 이름으로 와요. 명령 팔레트나 `baton.commands.run`으로 실행하면 `{}`예요. 그러니 값이 없을 때도 생각해 두세요.
+
+```js
+baton.commands.on("save", (args, { values }) => console.log(args, values.name ?? "(화면 없이 실행)"));
+```
+
 명령이 오류로 끝나면 Baton이 알림으로 보여줘요. 대화 상자를 기다리는 시간까지 10분 안에 끝나야 해요.
 코드에서 다른 명령을 부를 때는 `await baton.commands.run("greet", { name: "바톤" })`을 써요. 이 확장의 명령만 부를 수 있어요.
 
@@ -487,10 +756,15 @@ const stop = baton.workspace.onChange((name) => {
 | 화면 함수의 응답 | 30초 | 화면에 오류가 나와요 |
 | 명령(대화 상자를 기다리는 시간 포함) | 10분 | 알림으로 오류가 나와요 |
 | 한 번에 주고받는 데이터(JSON) | 8 MB | 그 요청이나 화면이 실패해요 |
-| 화면의 행(`children` 포함) | 20,000개 | 나머지가 빠져요 |
+| 화면의 행(목록의 `children`, 표의 행까지 모두 합쳐) | 20,000개 | 나머지가 빠져요 |
 | 행의 깊이 | 16단계 | 더 깊은 행이 빠져요 |
-| 화면의 글 하나 | 1,000자, 한 줄 | 잘려요 |
+| 화면의 글 하나(제목, 이름, 안내, 표의 칸 등) | 1,000자 | 잘려요 |
 | `toolbar` / `actions` / `menu` | 6 / 3 / 30개 | 나머지가 빠져요 |
+| 양식의 입력(`row` 포함) / `buttons` / 선택 항목 | 100 / 6 / 1,000개 | 나머지가 빠져요 |
+| 입력의 글 | 100,000자, 보내는 한 줄 입력의 `value`는 1,000자 | 잘려요 |
+| `code`의 글(고쳐 적는 것 포함) / `markdown`의 글 | 1,000,000 / 200,000자 | 잘려요 |
+| 표의 열 / 열 너비 | 100개 / 40~1,000픽셀 | 넘는 열과 칸은 빠지고, 너비는 맞춰요 |
+| `split` 안의 `split` | 세 겹 | 더 깊은 곳은 보이지 않아요 |
 | 화면 새로고침 | 0.1초에 한 번 | 모아서 한 번만 해요 |
 | 알림 | 10초에 3번 | 띄우지 않고 기록에만 남아요 |
 | `views.open`, `editor.open`, `confirm`, `input` | 합쳐서 30초에 15번 | 요청이 실패해요 |
@@ -505,7 +779,7 @@ const stop = baton.workspace.onChange((name) => {
 | `git.log` | 기본 50개, 최대 200개 | `skip`으로 이어서 받아요 |
 | 폴더에서 불러오는 파일 | 하나에 1 MB, 모두 500개와 30 MB | 큰 파일은 빠지고, 합계를 넘으면 불러오지 못해요 |
 
-오래 걸리는 계산은 나눠서 하고, 사이마다 `await new Promise((resolve) => setTimeout(resolve))`로 쉬세요. 2초는 쉴 때마다 새로 세요.
+오래 걸리는 계산은 나눠서 하고, 사이마다 `await new Promise((resolve) => setTimeout(() => resolve(null)))`로 쉬세요. 2초는 쉴 때마다 새로 세요.
 
 ## TypeScript와 npm 패키지
 
@@ -556,7 +830,7 @@ Baton은 시작 파일 하나만 실행하고, `import`와 `require`로 다른 �
   터미널에 입력하기, 다른 확장의 데이터 보기, HTML로 직접 그리기.
 - **사용자의 [허락](#권한)을 받아야 해요**: 파일 읽기와 쓰기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기.
 - **나중에 사용자의 허락을 받아 할 수 있게 할 계획이에요**: 네트워크 연결, 비밀번호 보관.
-- **나중에 더할 계획이에요**: 입력 양식, 표, 코드, 마크다운 화면.
+- **나중에 더할 계획이에요**: 목록의 검색 칸과 배지, 펼칠 때 불러오는 하위 행.
 
 계획은 [DESIGN.md](../../../extensions/DESIGN.md)에 있고 바뀔 수 있어요.
 

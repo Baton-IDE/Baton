@@ -1462,7 +1462,7 @@ impl Element for CodeLangLabel {
 }
 
 /// Selectable markdown whose links open in the system browser; other schemes are ignored.
-fn markdown(state: &Entity<TextViewState>, body: f32, cx: &App) -> TextView {
+pub fn markdown(state: &Entity<TextViewState>, body: f32, cx: &App) -> TextView {
     let view = TextView::new(state);
     let t = tokens(cx);
     let body_rems = text(body);

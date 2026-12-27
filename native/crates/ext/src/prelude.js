@@ -519,7 +519,7 @@
       return new Promise_(function (resolve, reject) {
         let out;
         try {
-          out = fn(args);
+          out = fn(args, { values: {} });
         } catch (err) {
           reject(err);
           return;
@@ -714,12 +714,14 @@
 
   // ---------- internal host callbacks (never attached to globalThis) ----------
 
-  function onCall(callId, kind, name, key, payloadJson) {
+  function onCall(callId, kind, name, key, payloadJson, valuesJson) {
     let fn;
     let arg;
     let parsed;
+    let from;
     try {
       parsed = jsonParse(payloadJson);
+      from = { values: jsonParse(valuesJson) };
     } catch (err) {
       const pair = extractError(err);
       __host.finishCall(callId, false, pair[0], pair[1]);
@@ -744,7 +746,7 @@
 
     let result;
     try {
-      result = fn(arg);
+      result = kind === "view" ? fn(arg) : fn(arg, from);
     } catch (err) {
       if (isOomError(err)) {
         __host.oom();

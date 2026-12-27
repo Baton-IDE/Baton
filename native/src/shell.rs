@@ -558,12 +558,12 @@ impl Shell {
         if let Some(SideView::Extension(id)) = &side {
             match &mut self.ext_side {
                 Some((cur, view)) if cur == id => {
-                    view.update(cx, |view, cx| view.set_target(id.ext.to_string(), id.view.to_string(), String::new(), cx));
+                    view.update(cx, |view, cx| view.set_target(id.ext.to_string(), id.view.to_string(), String::new(), window, cx));
                 }
                 _ => {
                     let frame = self.frame.clone();
                     let (ext, view_id) = (id.ext.to_string(), id.view.to_string());
-                    let view = cx.new(|cx| ExtView::new(frame, ext, view_id, String::new(), false, cx));
+                    let view = cx.new(|cx| ExtView::new(frame, ext, view_id, String::new(), false, window, cx));
                     self.ext_side = Some((id.clone(), view));
                 }
             }

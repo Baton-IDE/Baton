@@ -8,7 +8,10 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use baton_ext::manifest::{Contributions, Place};
-use baton_ext::page::{Body, Button, Invoke, OpenView, Page, Row, Section, Target, Tone};
+use baton_ext::page::{
+    Align, Banner, Body, Button, CheckField, Choice, Code, Column, Direction, Field, Form, Invoke, OpenView, Page, Row,
+    Section, SelectField, Split, Table, TableRow, Target, TextField, Tone,
+};
 use baton_ext::protocol::{Call, Folder, ToApp, ToHost};
 use baton_ext::template;
 use serde_json::{Value, json};
@@ -100,7 +103,7 @@ impl Host {
     }
 
     fn command(&mut self, invoke: &Invoke) {
-        self.call(Call::Command { command: invoke.command.clone(), args: invoke.args.clone() });
+        self.call(Call::Command { command: invoke.command.clone(), args: invoke.args.clone(), values: Default::default() });
     }
 }
 
@@ -179,7 +182,7 @@ fn the_types_declare_just_what_scripts_are_given() {
         baton.commands.on("paths", () => paths);
         "#,
     );
-    let given = host.call(Call::Command { command: "paths".into(), args: Value::Null });
+    let given = host.call(Call::Command { command: "paths".into(), args: Value::Null, values: Default::default() });
     let given: BTreeSet<String> = serde_json::from_value(given).unwrap();
     assert_eq!(declared, given);
     assert!(given.contains("baton.storage.workspace.get()") && given.contains("setTimeout()"));
@@ -196,20 +199,61 @@ macro_rules! fields {
     }};
 }
 
+/// The values a member or a `type` in the declarations can have: `"a" | "b"`.
+fn choices<T: serde::de::DeserializeOwned>(kind: &str) -> Vec<T> {
+    kind.split(" | ").map(|value| serde_json::from_str(value).unwrap()).collect()
+}
+
+/// What a `type` in the declarations stands for, up to its `;`.
+fn alias(name: &str) -> &'static str {
+    let prefix = format!("type {name} = ");
+    template::TYPES.lines().find_map(|line| line.strip_prefix(&prefix)).unwrap().trim_end_matches(';')
+}
+
+fn declared_member(interface: &str, member: &str) -> &'static str {
+    interfaces()[interface].iter().find(|found| found.0 == member).unwrap().2
+}
+
 #[test]
 fn the_types_have_the_fields_that_pages_are_read_with() {
     let list = fields!(Body, Body::List { rows, sections });
     let message = fields!(Body, Body::Message { text, tone, button });
+    let loading = fields!(Body, Body::Loading { text });
+    let markdown = fields!(Body, Body::Markdown { text });
+    let form = fields!(Form, Form { fields, buttons, submit });
+    let code = fields!(Code, Code { text, language, id, placeholder, submit, wrap });
+    let table = fields!(Table, Table { columns, rows, more, empty });
+    let split = fields!(Split, Split { direction, first, second, size });
+    let text = fields!(TextField, TextField { id, label, value, placeholder, multiline, password, small, disabled });
+    let select = fields!(SelectField, SelectField { id, label, value, options, change, small, disabled });
+    let check = fields!(CheckField, CheckField { id, label, value, change, disabled });
+    let note = fields!(Field, Field::Note { text, tone });
+    let in_a_row = fields!(Field, Field::Row { fields });
     let row = fields!(Row, Row {
         id, title, subtitle, detail, icon, file, tone, tooltip, actions, menu, open, command, children, collapsed
     });
-    let button = fields!(Button, Button { label, icon, invoke, danger, disabled });
+    let button = fields!(Button, Button { label, icon, invoke, danger, disabled, primary });
     let invoke = fields!(Invoke, Invoke { command, args });
     let tag = || vec!["type"];
     for (name, fields) in [
-        ("Page", fields!(Page, Page { title, toolbar, body })),
+        ("Page", fields!(Page, Page { title, toolbar, banner, version, body })),
+        ("Banner", fields!(Banner, Banner { text, tone, button })),
         ("ListBody", [tag(), list].concat()),
         ("MessageBody", [tag(), message].concat()),
+        ("FormBody", [tag(), form].concat()),
+        ("CodeBody", [tag(), code].concat()),
+        ("TableBody", [tag(), table].concat()),
+        ("MarkdownBody", [tag(), markdown].concat()),
+        ("LoadingBody", [tag(), loading].concat()),
+        ("SplitBody", [tag(), split].concat()),
+        ("TextField", [tag(), text].concat()),
+        ("SelectField", [tag(), select].concat()),
+        ("CheckField", [tag(), check].concat()),
+        ("NoteField", [tag(), note].concat()),
+        ("RowField", [tag(), in_a_row].concat()),
+        ("Choice", fields!(Choice, Choice { value, label })),
+        ("Column", fields!(Column, Column { title, width, align })),
+        ("TableRow", fields!(TableRow, TableRow { id, cells, tone, menu, open, command })),
         ("Section", fields!(Section, Section { id, title, collapsed, rows })),
         ("Row", row),
         // `invoke` is flattened: its fields are written into the button.
@@ -222,9 +266,51 @@ fn the_types_have_the_fields_that_pages_are_read_with() {
         assert_eq!(declared, BTreeSet::from_iter(fields), "{name}");
     }
 
-    let tones = template::TYPES.lines().find_map(|line| line.strip_prefix("type Tone = ")).unwrap();
-    let tones: Vec<Tone> = tones.trim_end_matches(';').split(" | ").map(|tone| serde_json::from_str(tone).unwrap()).collect();
+    let tones: Vec<Tone> = choices(alias("Tone"));
     assert_eq!(tones, [Tone::Normal, Tone::Muted, Tone::Accent, Tone::Ok, Tone::Warn, Tone::Danger]);
+    assert_eq!(choices::<Align>(declared_member("Column", "align")), [Align::Left, Align::Right]);
+    assert_eq!(choices::<Direction>(declared_member("SplitBody", "direction")), [Direction::Down, Direction::Right]);
+    assert_eq!(declared_member("RowField", "fields"), "Exclude<Field, RowField>[]");
+}
+
+/// Each declared body and field has the `type` that is read as it. A new kind doesn't compile until it has a name here.
+#[test]
+fn the_types_name_the_kinds_of_bodies_and_fields() {
+    let body_name = |body: &Body| match body {
+        Body::List { .. } => "ListBody",
+        Body::Message { .. } => "MessageBody",
+        Body::Loading { .. } => "LoadingBody",
+        Body::Form(_) => "FormBody",
+        Body::Code(_) => "CodeBody",
+        Body::Table(_) => "TableBody",
+        Body::Markdown { .. } => "MarkdownBody",
+        Body::Split(_) => "SplitBody",
+        Body::Unknown => "unknown",
+    };
+    let field_name = |field: &Field| match field {
+        Field::Text(_) => "TextField",
+        Field::Select(_) => "SelectField",
+        Field::Check(_) => "CheckField",
+        Field::Note { .. } => "NoteField",
+        Field::Row { .. } => "RowField",
+        Field::Unknown => "unknown",
+    };
+    // Has what any of them must have; the rest is ignored.
+    let value = |name: &str| {
+        let part = json!({ "type": "loading" });
+        let kind: String = serde_json::from_str(declared_member(name, "type")).unwrap();
+        json!({ "type": kind, "text": "", "first": part, "second": part, "fields": [] })
+    };
+    let bodies: Vec<_> = alias("Body").split(" | ").collect();
+    for &name in &bodies {
+        assert_eq!(body_name(&serde_json::from_value(value(name)).unwrap()), name);
+    }
+    assert_eq!(bodies.len(), 8);
+    let fields: Vec<_> = alias("Field").split(" | ").collect();
+    for &name in &fields {
+        assert_eq!(field_name(&serde_json::from_value(value(name)).unwrap()), name);
+    }
+    assert_eq!(fields.len(), 5);
 }
 
 #[test]

@@ -192,10 +192,12 @@ interface Button extends Invoke {
    * 메뉴와 안내 화면에서는 이름만 보여요.
    */
   icon?: IconName;
-  /** 삭제처럼 되돌리기 어려운 일을 빨갛게 보여줘요. 메뉴와 안내 화면의 버튼에만 적용돼요. */
+  /** 삭제처럼 되돌리기 어려운 일을 빨갛게 보여줘요. 도구 모음과 `actions`의 아이콘 버튼에는 적용되지 않아요. */
   danger?: boolean;
-  /** `true`면 누를 수 없어요. */
+  /** `true`면 누를 수 없어요. 기본값은 `false`예요. */
   disabled?: boolean;
+  /** `true`면 입력 양식의 주 버튼이에요. 기본값은 `false`예요. */
+  primary?: boolean;
 }
 
 /** 열린 폴더 안의 파일이에요. */
@@ -267,7 +269,7 @@ interface Section {
   rows?: Row[];
 }
 
-/** 목록이에요. 행은 `children`까지 모두 합쳐 20,000개까지고, 나머지는 빠져요. */
+/** 목록이에요. 행은 `children`과 화면의 다른 목록, 표까지 모두 합쳐 20,000개까지고, 나머지는 빠져요. */
 interface ListBody {
   type: "list";
   /** 구역에 들지 않는 행이에요. `sections`보다 위에 나와요. */
@@ -286,8 +288,201 @@ interface MessageBody {
   button?: Button;
 }
 
+/** 입력 양식이에요. 입력한 값은 명령이 {@link CommandContext.values}로 받아요. */
+interface FormBody {
+  type: "form";
+  /** 위에서부터 차례로 나오는 입력이에요. `row` 안의 것까지 합쳐 100개까지고, 나머지는 빠져요. */
+  fields: Field[];
+  /** 입력 아래의 버튼이에요. 6개까지고, 나머지는 빠져요. */
+  buttons?: Button[];
+  /** 한 줄 입력에서 Enter를 누르거나, 어느 입력에서든 ⌘/Ctrl+Enter를 누르면 실행해요. 없으면 아무 일도 없어요. */
+  submit?: Invoke;
+}
+
+/** 글 입력이에요. */
+interface TextField {
+  type: "text";
+  /** 값의 이름이에요. 화면의 다른 입력, `code`와 겹치면 안 돼요. 겹치면 앞의 것만 값이 와요. */
+  id: string;
+  /** 입력의 이름이에요. 1,000자까지고, 없으면 나오지 않아요. */
+  label?: string;
+  /**
+   * 들어 있는 글이에요. 기본값은 `""`예요. 100,000자까지고, 한 줄 입력에는 1,000자까지 한 줄로 합쳐 넣어요.
+   * 전에 보낸 것과 다를 때만 사용자가 적은 글을 바꿔요. {@link Page.version}도 보세요.
+   */
+  value?: string;
+  /** 비어 있을 때 흐리게 보이는 글이에요. 1,000자까지예요. */
+  placeholder?: string;
+  /** `true`면 여러 줄 입력이에요. 기본값은 `false`예요. */
+  multiline?: boolean;
+  /** `true`면 글자가 점으로 보여요. 기본값은 `false`예요. 확장은 값을 그대로 읽어요. */
+  password?: boolean;
+  /** `true`면 `row` 안에서 짧은 말이 들어갈 만큼만 차지해요. 기본값은 `false`예요. */
+  small?: boolean;
+  /** `true`면 고칠 수 없어요. 기본값은 `false`예요. 값은 그대로 `values`에 와요. */
+  disabled?: boolean;
+}
+
+/** 선택 입력의 항목 하나예요. */
+interface Choice {
+  /** 골랐을 때 `values`에 오는 값이에요. */
+  value: string;
+  /** 보이는 이름이에요. 1,000자까지고, 없으면 `value`가 보여요. */
+  label?: string;
+}
+
+/** 여럿 중 하나를 고르는 입력이에요. */
+interface SelectField {
+  type: "select";
+  /** 값의 이름이에요. 화면의 다른 입력, `code`와 겹치면 안 돼요. */
+  id: string;
+  /** 입력의 이름이에요. 1,000자까지고, 없으면 나오지 않아요. */
+  label?: string;
+  /** 고른 항목의 `value`예요. 없거나 `options`에 없는 값이면 첫 항목이에요. */
+  value?: string;
+  /** 고를 항목이에요. 1,000개까지고, 나머지는 빠져요. */
+  options: Choice[];
+  /** 사용자가 다른 항목을 고르면 실행해요. */
+  change?: Invoke;
+  /** `true`면 `row` 안에서 짧은 말이 들어갈 만큼만 차지해요. 기본값은 `false`예요. */
+  small?: boolean;
+  /** `true`면 고를 수 없어요. 기본값은 `false`예요. */
+  disabled?: boolean;
+}
+
+/** 켜고 끄는 입력이에요. */
+interface CheckField {
+  type: "check";
+  /** 값의 이름이에요. 화면의 다른 입력, `code`와 겹치면 안 돼요. */
+  id: string;
+  /** 옆에 나오는 이름이에요. 1,000자까지예요. */
+  label: string;
+  /** 켜져 있는지예요. 기본값은 `false`예요. */
+  value?: boolean;
+  /** 사용자가 켜거나 끄면 실행해요. */
+  change?: Invoke;
+  /** `true`면 바꿀 수 없어요. 기본값은 `false`예요. */
+  disabled?: boolean;
+}
+
+/** 입력 사이에 넣는 설명 글이에요. 값은 없어요. */
+interface NoteField {
+  type: "note";
+  /** 1,000자까지예요. */
+  text: string;
+  /** 글의 색이에요. 기본값은 `"normal"`이에요. */
+  tone?: Tone;
+}
+
+/** 입력을 옆으로 나란히 놓아요. 자리가 모자라면 그만큼은 나란히 놓지 않아요. */
+interface RowField {
+  type: "row";
+  /** 나란히 놓을 입력이에요. `row` 안에 `row`는 넣을 수 없어요. */
+  fields: Exclude<Field, RowField>[];
+}
+
+/** 입력 양식의 한 칸이에요. */
+type Field = TextField | SelectField | CheckField | NoteField | RowField;
+
+/** 문법 색이 있는 글이에요. `id`가 있으면 사용자가 고칠 수 있어요. */
+interface CodeBody {
+  type: "code";
+  /**
+   * 보여줄 글이에요. 1,000,000자까지고, 나머지는 잘려요. `id`가 있으면 입력의 `value`처럼, 전에 보낸 것과 다를
+   * 때만 사용자가 고친 글을 바꿔요.
+   */
+  text: string;
+  /** 언어의 이름(`"rust"`)이나 파일 확장자(`"rs"`)예요. */
+  language?: string;
+  /** 적으면 고칠 수 있고, 명령이 이 이름으로 글을 받아요. 화면의 입력과 겹치면 안 돼요. 없거나 `""`면 읽기만 해요. */
+  id?: string;
+  /** 비어 있을 때 흐리게 보이는 글이에요. 1,000자까지예요. */
+  placeholder?: string;
+  /** ⌘/Ctrl+Enter를 누르면 실행해요. */
+  submit?: Invoke;
+  /** `true`면 긴 줄을 접어 보여요. 기본값은 `false`예요. */
+  wrap?: boolean;
+}
+
+/** 표의 열 하나예요. */
+interface Column {
+  /** 열 제목이에요. 1,000자까지예요. */
+  title: string;
+  /** 처음 너비(픽셀)예요. 40에서 1,000 사이로 맞춰요. 없으면 Baton이 정하고, 사용자가 바꿀 수 있어요. */
+  width?: number;
+  /** 글을 붙이는 쪽이에요. 기본값은 `"left"`예요. 숫자는 `"right"`가 읽기 좋아요. */
+  align?: "left" | "right";
+}
+
+/** 표의 칸 하나예요. 글은 1,000자까지예요. `null`은 흐린 `NULL`로 보여요. 객체나 배열을 넣으면 JSON 글로 보여요. */
+type Cell = string | number | boolean | null;
+
+/** 표의 행 하나예요. */
+interface TableRow {
+  /** 화면을 새로 보내도 선택이 이어지게 하는 값이에요. */
+  id?: string;
+  /** 열 순서대로예요. 모자라면 빈칸이고, 열보다 많으면 빠져요. */
+  cells: Cell[];
+  /** 행의 색이에요. 기본값은 `"normal"`이에요. */
+  tone?: Tone;
+  /** 오른쪽 클릭 메뉴예요. 30개까지고, 나머지는 빠져요. */
+  menu?: Button[];
+  /** 더블 클릭하거나 Enter를 누르면 열어요. `command`도 있으면 `open`만 써요. */
+  open?: Target;
+  /** 더블 클릭하거나 Enter를 누르면 실행해요. */
+  command?: Invoke;
+}
+
+/** 표예요. 정렬, 열 너비, 복사는 Baton이 해요. */
+interface TableBody {
+  type: "table";
+  /** 100개까지고, 나머지는 빠져요. */
+  columns: Column[];
+  /** 화면의 다른 표, 목록까지 모두 합쳐 20,000개까지고, 나머지는 빠져요. */
+  rows?: TableRow[];
+  /** 마지막 행 아래의 버튼이에요. 행을 더 불러올 때 써요. */
+  more?: Button;
+  /** 행이 없을 때 대신 보이는 글이에요. 1,000자까지예요. */
+  empty?: string;
+}
+
+/** 마크다운 글이에요. */
+interface MarkdownBody {
+  type: "markdown";
+  /** 200,000자까지고, 나머지는 잘려요. 이미지는 불러오지 않아요. */
+  text: string;
+}
+
+/** 기다리는 중이라는 표시예요. */
+interface LoadingBody {
+  type: "loading";
+  /** 함께 보일 글이에요. 1,000자까지예요. */
+  text?: string;
+}
+
+/** 화면을 둘로 나눠요. 세 겹까지 나눌 수 있고, 더 깊이 나눈 곳은 보이지 않아요. */
+interface SplitBody {
+  type: "split";
+  /** `"down"`(기본값)이면 `second`가 `first` 아래에, `"right"`면 오른쪽에 있어요. */
+  direction?: "down" | "right";
+  first: Body;
+  second: Body;
+  /** 처음에 `first`가 차지하는 비율이에요. 기본값은 0.5고, 0.1에서 0.9 사이로 맞춰요. 사용자가 바꿀 수 있어요. */
+  size?: number;
+}
+
 /** 화면의 내용이에요. */
-type Body = ListBody | MessageBody;
+type Body = ListBody | MessageBody | FormBody | CodeBody | TableBody | MarkdownBody | LoadingBody | SplitBody;
+
+/** 화면 위쪽의 알림이에요. 예: 왜 실패했는지. */
+interface Banner {
+  /** 1,000자까지예요. */
+  text: string;
+  /** 알림의 색이에요. 기본값은 `"normal"`이에요. */
+  tone?: Tone;
+  /** 알림의 버튼이에요. */
+  button?: Button;
+}
 
 /** 화면 함수가 돌려주는 값이에요. */
 interface Page {
@@ -295,6 +490,13 @@ interface Page {
   title?: string;
   /** 화면 위쪽의 아이콘 버튼이에요. 6개까지고, 나머지는 빠져요. */
   toolbar?: Button[];
+  /** `body` 위의 알림이에요. */
+  banner?: Banner;
+  /**
+   * 화면을 새로 보내도 사용자가 입력한 값은 그대로예요. 이 값(JSON으로 바꿀 수 있는 값)을 전과 다르게 보내면
+   * 모든 입력과 `code`가 보낸 값으로 돌아가요. 보낸 뒤에 입력을 비울 때 써요.
+   */
+  version?: unknown;
   body: Body;
 }
 
@@ -366,13 +568,23 @@ interface BatonViews {
   open(target: OpenView): Promise<void>;
 }
 
+/** 명령 함수가 두 번째로 받는 값이에요. */
+interface CommandContext {
+  /**
+   * 명령을 실행한 화면의 입력과 `id` 있는 `code`에 지금 들어 있는 값이에요. 이름은 `id`예요. `text`, `select`,
+   * `code`는 글이고 `check`는 `true`나 `false`예요. 명령 팔레트나 {@link BatonCommands.run}으로 실행하면 `{}`예요.
+   */
+  values: Record<string, any>;
+}
+
 /** 이 확장의 명령이에요. 명령 팔레트에 나오게 하려면 extension.json의 `contributes.commands`에도 적으세요. */
 interface BatonCommands {
   /**
    * 명령을 등록해요. 버튼이나 행에 적은 `args`를 받고, 없거나 명령 팔레트에서 실행했으면 `null`을 받아요.
+   * 두 번째로는 화면에 입력한 값 등({@link CommandContext})을 받아요.
    * 대화 상자를 기다리는 시간까지 10분 안에 끝나야 해요. 돌려받은 함수를 부르면 등록을 지워요.
    */
-  on(command: string, run: (args: any) => unknown): () => void;
+  on(command: string, run: (args: any, context: CommandContext) => unknown): () => void;
   /** 이 확장이 등록한 명령을 실행하고, 그 함수가 돌려준 값을 받아요. */
   run(command: string, args?: unknown): Promise<any>;
 }

@@ -100,11 +100,11 @@ impl Shell {
             self.doc_panes.remove(&slot);
             self.extension_pages.remove(&slot);
             match self.ext_views.get(&slot) {
-                Some(pane) => pane.update(cx, |pane, cx| pane.set_target(ext.clone(), view.clone(), key.clone(), cx)),
+                Some(pane) => pane.update(cx, |pane, cx| pane.set_target(ext.clone(), view.clone(), key.clone(), window, cx)),
                 None => {
                     let frame = self.frame.clone();
                     let (ext, view, key) = (ext.clone(), view.clone(), key.clone());
-                    self.ext_views.insert(slot, cx.new(|cx| ExtView::new(frame, ext, view, key, true, cx)));
+                    self.ext_views.insert(slot, cx.new(|cx| ExtView::new(frame, ext, view, key, true, window, cx)));
                 }
             }
             return;

@@ -4,7 +4,7 @@
 //! [`ToApp::Request`]: the helper is not trusted.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// A longer line ends the connection.
 pub const MAX_LINE: usize = 8 * 1024 * 1024;
@@ -37,7 +37,13 @@ pub struct Folder {
 pub enum Call {
     /// What the view shows now; the reply is a [`crate::page::Page`]. `key` and `params`: see [`crate::page::OpenView`].
     View { view: String, key: String, params: Value },
-    Command { command: String, args: Value },
+    /// `values`: what is in the fields of the page it was started from, by their ids.
+    Command {
+        command: String,
+        args: Value,
+        #[serde(default)]
+        values: Map<String, Value>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

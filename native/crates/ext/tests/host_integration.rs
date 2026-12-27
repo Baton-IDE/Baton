@@ -153,7 +153,7 @@ fn start_view_command_timer_and_toast_round_trip() {
     host.send(&ToHost::Call {
         id: 10,
         ext: "demo".into(),
-        call: Call::Command { command: "ping".into(), args: json!({ "who": "baton" }) },
+        call: Call::Command { command: "ping".into(), args: json!({ "who": "baton" }), values: Default::default() },
     });
     let (req, _) = host.recv_matching(Duration::from_secs(5), |m| matches!(m, ToApp::Request { .. }));
     let ToApp::Request { id: req_id, ext, method, params } = req else { unreachable!() };
@@ -275,7 +275,7 @@ fn memory_bomb_exception_isolation_flood_and_garbage_lines() {
     host.send(&ToHost::Call {
         id: 1,
         ext: "ext-a".into(),
-        call: Call::Command { command: "boom".into(), args: json!(null) },
+        call: Call::Command { command: "boom".into(), args: json!(null), values: Default::default() },
     });
     let (reply, skipped) = host.recv_matching(Duration::from_secs(5), |m| matches!(m, ToApp::Reply { id: 1, .. }));
     assert_eq!(reply, ToApp::Reply { id: 1, result: Err("kaboom".into()) });
@@ -287,7 +287,7 @@ fn memory_bomb_exception_isolation_flood_and_garbage_lines() {
     host.send(&ToHost::Call {
         id: 2,
         ext: "ext-a".into(),
-        call: Call::Command { command: "ok".into(), args: json!(null) },
+        call: Call::Command { command: "ok".into(), args: json!(null), values: Default::default() },
     });
     let (reply, _) = host.recv_matching(Duration::from_secs(5), |m| matches!(m, ToApp::Reply { id: 2, .. }));
     assert_eq!(reply, ToApp::Reply { id: 2, result: Ok(json!("from-a")) });
@@ -296,7 +296,7 @@ fn memory_bomb_exception_isolation_flood_and_garbage_lines() {
     host.send(&ToHost::Call {
         id: 3,
         ext: "ext-a".into(),
-        call: Call::Command { command: "oom".into(), args: json!(null) },
+        call: Call::Command { command: "oom".into(), args: json!(null), values: Default::default() },
     });
     let (stopped, _) = host.recv_matching(Duration::from_secs(5), |m| {
         matches!(m, ToApp::Stopped { ext, .. } if ext == "ext-a")
@@ -307,7 +307,7 @@ fn memory_bomb_exception_isolation_flood_and_garbage_lines() {
     host.send(&ToHost::Call {
         id: 4,
         ext: "ext-b".into(),
-        call: Call::Command { command: "check".into(), args: json!(null) },
+        call: Call::Command { command: "check".into(), args: json!(null), values: Default::default() },
     });
     let (reply, _) = host.recv_matching(Duration::from_secs(5), |m| matches!(m, ToApp::Reply { id: 4, .. }));
     assert_eq!(
@@ -374,7 +374,7 @@ fn timers_that_are_always_due_leave_room_for_calls() {
         folder: None,
     });
     host.recv_matching(Duration::from_secs(5), |m| matches!(m, ToApp::Started { .. }));
-    host.send(&ToHost::Call { id: 7, ext: "busy".into(), call: Call::Command { command: "hi".into(), args: json!(null) } });
+    host.send(&ToHost::Call { id: 7, ext: "busy".into(), call: Call::Command { command: "hi".into(), args: json!(null), values: Default::default() } });
     let (reply, _) = host.recv_matching(Duration::from_secs(3), |m| matches!(m, ToApp::Reply { .. }));
     assert_eq!(reply, ToApp::Reply { id: 7, result: Ok(json!("there")) });
 }

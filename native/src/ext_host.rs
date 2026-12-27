@@ -15,13 +15,13 @@ use baton_bridge::{ExtBackend, ExtEvent, ExtReceiver, Work};
 use baton_core::extensions::InstalledExtension;
 use baton_ext::{
     manifest::{CommandSpec, Contributions, Place, ViewSpec},
-    page::{MAX_TEXT, OpenView, Page, Tone},
+    page::{Invoke, MAX_TEXT, OpenView, Page, Tone},
     permissions::Permissions,
     protocol::{Call, Level},
 };
 use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::{code_text, extensions_store::ExtensionsStore, store_api::Reply, themes};
 
@@ -83,6 +83,8 @@ pub const RELOAD_LOG_MARKER: &str = "— 다시 불러왔어요 —";
 /// Maximum serialized byte size of tab params persisted in `shell.json`.
 pub const MAX_SAVED_PARAMS_BYTES: usize = 64 * 1024;
 const MAX_KEY_LEN: usize = 256;
+/// More fields that a page no longer has are forgotten.
+const MAX_LEFT_OUT: usize = 200;
 
 /// What the UI needs from the extension helper backend; faked in tests.
 pub trait ExtHostApi {
@@ -248,6 +250,7 @@ impl ExtSig {
 struct PendingCommand {
     command: String,
     args: Value,
+    values: Map<String, Value>,
     done: OneShot<Result<Value, String>>,
 }
 
@@ -278,6 +281,14 @@ struct PageEntry {
     last_requested: Option<Instant>,
     throttle_task: Option<Task<()>>,
     generation: u64,
+    /// What is in the fields now, by id. Kept here so that it outlives the drawing of the page. Never saved or logged.
+    values: Map<String, Value>,
+    /// Those of fields that the page doesn't have now.
+    left_out: Map<String, Value>,
+    /// What the extension sent last for each of both.
+    sent: HashMap<String, Value>,
+    /// [`Page::version`] of the last page with fields.
+    version: Value,
 }
 
 impl Default for PageEntry {
@@ -294,7 +305,51 @@ impl Default for PageEntry {
             last_requested: None,
             throttle_task: None,
             generation: 0,
+            values: Map::new(),
+            left_out: Map::new(),
+            sent: HashMap::new(),
+            version: Value::Null,
         }
+    }
+}
+
+impl PageEntry {
+    /// Shows `page`. What the user typed stays, except where the extension sent another value for the field than
+    /// before, where it doesn't fit any more, or everywhere when the page's `version` is another one. A field that is
+    /// left out for a while, e.g. behind a loading page, comes back as it was.
+    fn set_page(&mut self, page: Page) {
+        let inputs = page.inputs();
+        if !inputs.is_empty() {
+            if self.version != page.version {
+                self.version = page.version.clone();
+                self.sent.clear();
+            }
+            for (id, value) in std::mem::take(&mut self.values) {
+                self.left_out.insert(id, value);
+            }
+            for input in inputs {
+                let kept = self.left_out.remove(input.id);
+                let same = self.sent.get(input.id) == Some(&input.value);
+                let value = kept.filter(|value| same && input.accepts(value)).unwrap_or_else(|| input.value.clone());
+                self.values.insert(input.id.to_owned(), value);
+                self.sent.insert(input.id.to_owned(), input.value);
+            }
+            if self.left_out.len() > MAX_LEFT_OUT {
+                self.left_out.clear();
+            }
+            let (values, left_out) = (&self.values, &self.left_out);
+            self.sent.retain(|id, _| values.contains_key(id) || left_out.contains_key(id));
+        } else {
+            // Not given to commands meanwhile.
+            self.left_out.extend(std::mem::take(&mut self.values));
+        }
+        self.page = Some(Rc::new(page));
+    }
+
+    fn forget_values(&mut self) {
+        self.values.clear();
+        self.left_out.clear();
+        self.sent.clear();
     }
 }
 
@@ -769,6 +824,7 @@ impl ExtHost {
         for entry in self.pages.values_mut() {
             entry.generation += 1;
             entry.page = None;
+            entry.forget_values();
             entry.error = None;
             entry.in_flight = false;
             entry.waiting = false;
@@ -1008,7 +1064,7 @@ impl ExtHost {
                 let mut log = None;
                 match parsed {
                     Ok(page) => {
-                        entry.page = Some(Rc::new(page));
+                        entry.set_page(page);
                         entry.error = None;
                     }
                     Err((error, unlogged)) => {
@@ -1030,34 +1086,41 @@ impl ExtHost {
         .detach();
     }
 
-    pub fn is_button_busy(&self, button_key: &str) -> bool {
-        self.running_buttons.contains(button_key)
+    /// The value of a field or a code with an id.
+    pub fn value(&self, page: &PageKey, id: &str) -> Option<&Value> {
+        self.pages.get(page)?.values.get(id)
     }
 
-    /// Runs a command triggered by a UI button, preventing concurrent runs of the same `button_key`
-    /// and showing a prefixed error toast on failure.
-    pub fn run_button(
-        &mut self,
-        button_key: String,
-        ext: &str,
-        command: &str,
-        args: Value,
-        cx: &mut Context<Self>,
-    ) {
-        if self.running_buttons.contains(&button_key) {
+    /// Takes what the user typed or chose; for one that is no longer in the page nothing. Doesn't redraw: the view
+    /// that changed it shows it already.
+    pub fn set_value(&mut self, page: &PageKey, id: &str, value: Value) {
+        if let Some(now) = self.pages.get_mut(page).and_then(|entry| entry.values.get_mut(id)) {
+            *now = value;
+        }
+    }
+
+    /// Runs what was clicked in `page` with the values of its fields, unless it still runs. `place` tells apart
+    /// what can be clicked in the page.
+    pub fn run_in_page(&mut self, page: &PageKey, place: &str, invoke: &Invoke, cx: &mut Context<Self>) {
+        let button = page_button(page, place);
+        if !self.running_buttons.insert(button.clone()) {
             return;
         }
-        self.running_buttons.insert(button_key.clone());
         cx.notify();
-        let task = self.run_command(ext, command, args, true, cx);
+        let values = self.pages.get(page).map(|entry| entry.values.clone()).unwrap_or_default();
+        let task = self.run_with_values(&page.ext, &invoke.command, invoke.args.clone(), values, true, cx);
         cx.spawn(async move |this, cx| {
             let _ = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.running_buttons.remove(&button_key);
+                this.running_buttons.remove(&button);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    pub fn runs_in_page(&self, page: &PageKey, place: &str) -> bool {
+        self.running_buttons.contains(&page_button(page, place))
     }
 
     /// Runs a command on an extension, starting it lazily if needed.
@@ -1067,6 +1130,18 @@ impl ExtHost {
         ext: &str,
         command: &str,
         args: Value,
+        toast_on_error: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Value, String>> {
+        self.run_with_values(ext, command, args, Map::new(), toast_on_error, cx)
+    }
+
+    fn run_with_values(
+        &mut self,
+        ext: &str,
+        command: &str,
+        args: Value,
+        values: Map<String, Value>,
         toast_on_error: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<Value, String>> {
@@ -1085,14 +1160,14 @@ impl ExtHost {
         let done = OneShot::new();
         match entry.state {
             ExtState::Running => {
-                self.dispatch_command(ext, command.to_owned(), args, done.clone(), cx);
+                self.dispatch_command(ext, command.to_owned(), args, values, done.clone(), cx);
             }
             ExtState::Idle | ExtState::Failed(_) => {
-                entry.pending_commands.push(PendingCommand { command: command.to_owned(), args, done: done.clone() });
+                entry.pending_commands.push(PendingCommand { command: command.to_owned(), args, values, done: done.clone() });
                 self.start_ext(ext, cx);
             }
             ExtState::Starting => {
-                entry.pending_commands.push(PendingCommand { command: command.to_owned(), args, done: done.clone() });
+                entry.pending_commands.push(PendingCommand { command: command.to_owned(), args, values, done: done.clone() });
             }
         }
 
@@ -1115,6 +1190,7 @@ impl ExtHost {
         ext: &str,
         command: String,
         args: Value,
+        values: Map<String, Value>,
         done: OneShot<Result<Value, String>>,
         cx: &mut Context<Self>,
     ) {
@@ -1122,7 +1198,7 @@ impl ExtHost {
             done.send(Err("확장 실행기가 연결되지 않았어요.".into()));
             return;
         };
-        let fut = api.call(ext, Call::Command { command, args });
+        let fut = api.call(ext, Call::Command { command, args, values });
         cx.spawn(async move |_, _| {
             done.send(fut.await);
         })
@@ -1212,7 +1288,7 @@ impl ExtHost {
                     std::mem::take(&mut entry.pending_commands)
                 };
                 for cmd in pending {
-                    self.dispatch_command(&ext, cmd.command, cmd.args, cmd.done, cx);
+                    self.dispatch_command(&ext, cmd.command, cmd.args, cmd.values, cmd.done, cx);
                 }
                 let visible: Vec<PageKey> = self.visible.iter().filter(|k| k.ext == ext).cloned().collect();
                 for key in visible {
@@ -1604,6 +1680,10 @@ fn now_hms() -> String {
     let ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
     let dt = crate::history::local_datetime(ms);
     format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second)
+}
+
+fn page_button(page: &PageKey, place: &str) -> String {
+    format!("page:{}/{}/{}:{place}", page.ext, page.view, page.key)
 }
 
 /// Validates an extension id (`[a-z0-9-]+`, 1..=64) matching `baton_core::extensions`.
