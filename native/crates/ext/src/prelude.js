@@ -739,6 +739,13 @@
     },
   });
 
+  // Sockets are in `web.js`, beside the bytes and signals they need; it sets `webBridge.connect`.
+  const socketObj = freeze({
+    connect: function (opts) {
+      return webBridge.connect(opts);
+    },
+  });
+
   const batonObj = freeze({
     api: 1,
     workspace: workspaceObj,
@@ -751,6 +758,7 @@
     git: gitObj,
     history: historyObj,
     secrets: secretsObj,
+    socket: socketObj,
   });
 
   // Expose frozen `baton` and globals; internal dispatch stays hidden in the return value.
@@ -932,6 +940,16 @@
     },
     sendAbort: function (fetchId) {
       __host.sendRequest("http.abort", jsonStringify({ id: fetchId }));
+    },
+    // With callbacks: no promise in between, whose `then` a script could change.
+    request: function (method, params, onOk, onErr) {
+      const id = __host.sendRequest(method, jsonStringify(params));
+      if (id) reflectApply(mapSet, pendingRequests, [id, [onOk, onErr]]);
+      else onErr(new Error_("요청을 보낼 수 없어요."));
+    },
+    // For what the answer doesn't matter.
+    send: function (method, params) {
+      __host.sendRequest(method, jsonStringify(params));
     },
     setTimeout: setTimeoutFn,
     clearTimeout: cancelTimer,

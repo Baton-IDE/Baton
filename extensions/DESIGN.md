@@ -1,6 +1,6 @@
 # 코드 확장 설계 (제안)
 
-상태: **만드는 중(4단계 끝, 5단계 중 웹 요청과 비밀번호 끝, 다음은 소켓).** 외부에 공개하기 전까지 형식이 바뀔 수 있어요.
+상태: **만드는 중(4단계 끝, 5단계 중 웹 요청, 비밀번호, 소켓 끝, 다음은 로컬 웹 서버).** 외부에 공개하기 전까지 형식이 바뀔 수 있어요.
 지금 동작하는 확장(테마, 아이콘, 언어 서버)은 [README.md](README.md)에 있어요.
 
 ## 목표
@@ -205,6 +205,26 @@ baton.commands.on("refresh", () => baton.views.refresh("todos"));
 - 비밀번호는 `<data>/extension-storage/<확장>/secrets.json`에 암호로 바꿔 저장하고, 그 열쇠 하나를 운영체제의 키 저장소에 둬요. 키 저장소를 못 쓰면 저장하지 않아요.
   확장을 지우거나 다른 곳에서 받은 같은 이름의 확장으로 바꾸면 쓸 수 없어요.
 
+### 소켓 (api 1)
+**권한.** `socket`은 연결할 서버의 목록이에요. `db.example.com:5432`, `*.example.com:5432`, `localhost:*`처럼 **이름과 포트**를 적고, `"ask"`는 `http`와 같아요.
+허락한 주소는 `origins`에 `tcp://이름:포트`로 저장해요(`origin::address_of`). `http`의 허락과 `socket`의 허락은 서로 통하지 않아요.
+
+```js
+const socket = await baton.socket.connect({ host: "localhost", port: 5432, tls: false, timeout: 10_000, signal });
+await socket.write(bytes);            // Uint8Array, ArrayBuffer, 글(UTF-8)
+const chunk = await socket.read();    // Uint8Array, 상대가 끝내면 null
+for await (const chunk of socket) {}  // 끝날 때까지
+await socket.startTls({ servername: "db.example.com" });  // 평문으로 시작해 암호화로 바꾸는 규약(PostgreSQL, MySQL, SMTP)
+await socket.end();                   // 더 보내지 않음
+socket.close();                       // 닫기. 기다리던 read와 write는 오류로 끝남
+```
+
+- 확장이 `read`로 **가져갈 때만** 받아요. 그래서 확장이 느려도 데이터가 쌓이지 않아요. 한 소켓에서 `read`는 한 번에 하나이고, `write`는 부른 순서대로 보내요.
+- `tls`는 `true`이거나 `{ servername?, verify?, ca? }`예요. 인증서는 운영체제의 기준으로 확인해요. `ca`(PEM)를 주면 그 인증 기관만 믿고, `verify: false`면 확인하지 않아요(가이드에서 말려요).
+- 주소 확인은 `http`와 같아요: 실제 주소를 확인하고 그 주소로만 연결하고, 인터넷 이름이 내부망을 가리키면 거절하고, Baton 자신의 포트는 막아요. 프록시는 쓰지 않아요.
+- 확장마다 소켓 16개까지, `read` 한 번에 64 KB까지예요. `write`는 도우미가 1 MB씩 나눠 보내요(요청 하나는 5 MB까지). 확장이 멈추면 모두 닫혀요. 서버처럼 연결을 받는 일은 못 해요.
+- 비밀번호로 로그인하는 규약은 값을 계산해야 해서 `secrets.read`가 필요해요.
+
 **도우미와 주고받는 요청** (`ToApp::Request`)
 
 | 요청 | 내용 | 답 |
@@ -215,6 +235,12 @@ baton.commands.on("refresh", () => baton.views.refresh("todos"));
 | `secrets.set` | `{ name, value, origin }` | `null` |
 | `secrets.has`, `secrets.delete`, `secrets.get` | `{ name }` | `true`/`false`, `null`, 값이나 `null` |
 | `secrets.keys` | `{}` | 이름 목록 |
+| `socket.connect` | `{ id, host, port, tls: null \| { servername, verify, ca }, timeout }`. `id`는 도우미가 정하는 소켓 번호(실행 중 다시 쓰지 않음), `servername`과 `ca`는 없으면 `null` | `null` |
+| `socket.read` | `{ id }` | `{ base64 }`, 끝나면 `null` |
+| `socket.write` | `{ id, base64 }` | 모두 보내면 `null` |
+| `socket.startTls` | `{ id, servername, verify, ca }` | `null` |
+| `socket.end` | `{ id }` | `null` |
+| `socket.close` | `{ id }`. 연결 중인 것도 취소 | `null`. 모르는 번호여도 됨 |
 
 알아 둘 점: 시스템 프록시를 쓰면 이름을 프록시가 다시 찾아서 "확인한 주소로만 연결"을 보장하지 못해요. 모든 이름에 `198.18.x.x` 같은 가짜 주소를 주는
 VPN에서는 인터넷 주소도 내부망으로 보여서, 목록에 적은 주소가 거절돼요.
@@ -254,7 +280,7 @@ Baton이 만들 확장이 아니라, 일반 도구만으로 만들 수 있는지
 2. **만드는 환경(끝)**: 폴더에서 확장 불러오기와 자동 다시 불러오기, 기록, TypeScript 타입, 시작용 예제, 개발 가이드.
 3. **권한**: 설치 화면, `files.read`, `files.write`, `editor.active`, `git.read`, `history.read`.
 4. **화면**: `form`, `code`, `table`, `split`, `markdown`.
-5. **연결**: `http`, `secrets`(끝), 이어서 `socket`, `server`, `ipc`, `background`.
+5. **연결**: `http`, `secrets`, `socket`(끝), 이어서 `server`, `ipc`, `background`.
    npm 패키지를 덜 고치고 쓰도록 웹 표준 `fetch`와 Node `net`/`tls`를 흉내 내는 호환 모듈도 검토해요(어떤 패키지까지 되는지 시험).
 6. **공개**: 예로 든 네 가지를 작은 예제로 만들어 부족한 점을 고친 뒤, 형식을 고정하고 외부 확장을 받아요.
 

@@ -2,6 +2,7 @@
 //! for a password. They take their turn with the extension's own dialogs in [`ExtHost`].
 
 use baton_bridge::{Answer, Secret};
+use baton_ext::origin;
 use gpui::{prelude::*, *};
 use gpui_component::{
     Disableable as _, Icon, WindowExt as _,
@@ -47,6 +48,14 @@ fn address(id: &'static str, origin: SharedString, cx: &App) -> impl IntoElement
         .child(origin)
 }
 
+/// What the extension wants, and the address as it is shown.
+fn origin_words(name: &str, origin: &str) -> (SharedString, SharedString) {
+    match origin.strip_prefix(origin::TCP) {
+        Some(server) => (format!("‘{name}’ 확장이 이 서버에 직접 연결하려고 해요").into(), server.to_owned().into()),
+        None => (format!("‘{name}’ 확장이 이 주소로 요청을 보내려고 해요").into(), origin.to_owned().into()),
+    }
+}
+
 /// Whether the extension may send requests to `origin`. Whatever closes it without one of the two buttons that allow
 /// it denies, Enter too.
 pub fn open_origin(
@@ -58,8 +67,7 @@ pub fn open_origin(
     window: &mut Window,
     cx: &mut App,
 ) -> DialogId {
-    let title = SharedString::from(format!("‘{name}’ 확장이 이 주소로 요청을 보내려고 해요"));
-    let origin = SharedString::from(origin);
+    let (title, origin) = origin_words(name, &origin);
     window.open_alert_dialog(cx, move |dialog, _, cx| {
         let t = tokens(cx);
         let answer = |name, label, answer: fn() -> Answer| {
@@ -224,6 +232,13 @@ mod tests {
     use std::prelude::v1::test;
 
     use super::*;
+
+    #[test]
+    fn a_server_is_told_from_a_web_address() {
+        let words = |origin| origin_words("DB", origin);
+        assert_eq!(words("tcp://a.b:5432"), ("‘DB’ 확장이 이 서버에 직접 연결하려고 해요".into(), "a.b:5432".into()));
+        assert_eq!(words("https://a.b"), ("‘DB’ 확장이 이 주소로 요청을 보내려고 해요".into(), "https://a.b".into()));
+    }
 
     #[test]
     fn what_becomes_of_a_password_goes_by_the_address_and_the_permission() {

@@ -1,0 +1,596 @@
+//! TCP and TLS connections of extensions. The helper process names a socket by a number of its own; the connection
+//! itself stays here.
+
+use std::collections::{BTreeSet, HashMap};
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use baton_ext::origin::{TCP, address_of};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::{WebPkiServerVerifier, verify_server_name};
+use rustls::crypto::{self, CryptoProvider, ring};
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::server::ParsedCertificate;
+use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
+use tokio::net::TcpStream;
+use tokio::sync::{Semaphore, oneshot};
+use tokio::task::JoinSet;
+use tokio_rustls::TlsConnector;
+use url::{Host, Url};
+
+use crate::ext_ask::Asker;
+use crate::ext_net::{Budget, Net, Origins, parse_timeout};
+
+/// Sockets of one extension at the same time, those connecting too.
+const MAX_SOCKETS: usize = 16;
+/// Requests of one extension that wait, for all of its sockets.
+const MAX_WAITING: usize = 1024;
+const MAX_READ: usize = 64 * 1024;
+const MAX_WRITE: usize = 5 * 1024 * 1024;
+/// What waits to be written to one socket.
+const MAX_QUEUED: usize = 8 * 1024 * 1024;
+const MAX_CA: usize = 100 * 1024;
+const MAX_HOST: usize = 255;
+/// Numbers remembered as used; anything below them counts as used too.
+const USED_IDS: usize = 1024;
+const START_TLS_TIMEOUT: Duration = Duration::from_secs(30);
+
+const FORMAT_ERROR: &str = "요청의 형식이 올바르지 않아요.";
+const CLOSED_ERROR: &str = "소켓이 닫혔어요.";
+const NOT_OPEN_ERROR: &str = "열려 있지 않은 소켓이에요.";
+const NOT_READY_ERROR: &str = "소켓을 아직 연결하고 있어요.";
+const BROKEN_ERROR: &str = "연결이 끊겨서 더 쓸 수 없어요.";
+
+trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
+type Stream = Box<dyn Io>;
+
+type Work = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
+
+/// The sockets of one run of an extension. Dropping it closes them all and ends their tasks.
+pub(crate) struct Sockets {
+    net: Arc<Net>,
+    origins: Arc<Origins>,
+    asker: Asker,
+    /// By the helper's number.
+    sockets: HashMap<u64, Socket>,
+    used: BTreeSet<u64>,
+    /// Every number below was used, or is too old to be known.
+    used_below: u64,
+    waiting: Arc<Semaphore>,
+}
+
+/// Each half goes from one request to the next, so writes keep their order. It is gone once one of them has failed.
+struct Socket {
+    host: Host<String>,
+    state: Arc<Mutex<State>>,
+    reader: oneshot::Receiver<ReadHalf<Stream>>,
+    writer: oneshot::Receiver<WriteHalf<Stream>>,
+    /// Requests that wait. Dropping it ends them.
+    tasks: JoinSet<()>,
+}
+
+struct State {
+    phase: Phase,
+    reading: bool,
+    /// Writes that wait or run (`end` too), and their bytes.
+    writes: usize,
+    queued: usize,
+    ended: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    /// Connecting, or starting TLS.
+    Opening,
+    Plain,
+    Tls,
+    /// It couldn't be opened.
+    Failed,
+}
+
+/// Where the halves of an opened stream go.
+type Halves = (oneshot::Sender<ReadHalf<Stream>>, oneshot::Sender<WriteHalf<Stream>>);
+
+type Answer = Box<dyn FnOnce(Result<Value, String>) + Send>;
+
+/// Answers exactly once: when its task is dropped, by an error.
+struct Reply(Option<Answer>);
+
+impl Reply {
+    fn send(mut self, result: Result<Value, String>) {
+        if let Some(answer) = self.0.take() {
+            answer(result);
+        }
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        if let Some(answer) = self.0.take() {
+            answer(Err(CLOSED_ERROR.into()));
+        }
+    }
+}
+
+impl Sockets {
+    pub fn new(net: Arc<Net>, origins: Origins, asker: Asker) -> Self {
+        Self {
+            net,
+            origins: Arc::new(origins),
+            asker,
+            sockets: HashMap::new(),
+            used: BTreeSet::new(),
+            used_below: 0,
+            waiting: Arc::new(Semaphore::new(MAX_WAITING)),
+        }
+    }
+
+    /// Any request but `socket.close`. `answer` is called once, at once or later.
+    pub fn request(&mut self, method: &str, params: &Value, answer: impl FnOnce(Result<Value, String>) + Send + 'static) {
+        let reply = Reply(Some(Box::new(answer)));
+        let Ok(permit) = self.waiting.clone().try_acquire_owned() else {
+            return reply.send(Err("소켓 요청이 너무 많이 밀려 있어요. 앞의 요청이 끝난 뒤에 다시 해 주세요.".into()));
+        };
+        match self.start(method, params) {
+            Ok((socket, work)) => {
+                while socket.tasks.try_join_next().is_some() {}
+                socket.tasks.spawn(async move {
+                    let result = work.await;
+                    drop(permit);
+                    reply.send(result);
+                });
+            }
+            Err(error) => reply.send(Err(error)),
+        }
+    }
+
+    /// Requests of it that wait end with an error.
+    pub fn close(&mut self, id: Option<u64>) {
+        if let Some(id) = id {
+            self.sockets.remove(&id);
+        }
+    }
+
+    fn start(&mut self, method: &str, params: &Value) -> Result<(&mut Socket, Work), String> {
+        let id = params["id"].as_u64().ok_or(FORMAT_ERROR)?;
+        if method == "socket.connect" {
+            let (socket, work) = self.connect(id, params)?;
+            return Ok((self.sockets.entry(id).insert_entry(socket).into_mut(), work));
+        }
+        let socket = self.sockets.get_mut(&id).ok_or(NOT_OPEN_ERROR)?;
+        let work = match method {
+            "socket.read" => socket.read()?,
+            "socket.write" => socket.write(params)?,
+            "socket.end" => socket.end()?,
+            "socket.startTls" => socket.start_tls(Tls::read(params)?)?,
+            _ => return Err(format!("허용되지 않은 요청이에요: {method}")),
+        };
+        Ok((socket, work))
+    }
+
+    fn connect(&mut self, id: u64, params: &Value) -> Result<(Socket, Work), String> {
+        let host = params["host"].as_str().filter(|host| host.len() <= MAX_HOST).ok_or("연결할 서버의 이름이 올바르지 않아요.")?;
+        let port = params["port"].as_u64().and_then(|port| u16::try_from(port).ok()).filter(|port| *port > 0);
+        let port = port.ok_or("포트는 1부터 65535까지예요.")?;
+        let address = address_of(host, port).ok_or("연결할 서버의 이름이 올바르지 않아요.")?;
+        // The host as it was understood there.
+        let url = Url::parse(&address.replacen(TCP, "http://", 1)).ok();
+        let host = url.as_ref().and_then(Url::host).map(|host| host.to_owned()).ok_or("연결할 서버의 이름이 올바르지 않아요.")?;
+        let tls = Some(&params["tls"]).filter(|tls| !tls.is_null()).map(Tls::read).transpose()?;
+        let tls = tls.map(|tls| Ok::<_, String>((tls.name(&host)?, tls))).transpose()?;
+        let mut budget = Budget::new(parse_timeout(params.get("timeout"))?);
+
+        self.sockets.retain(|_, socket| socket.state().phase != Phase::Failed);
+        if self.sockets.len() >= MAX_SOCKETS {
+            return Err("소켓은 16개까지 열 수 있어요. 쓰지 않는 소켓을 닫아 주세요.".into());
+        }
+        self.use_id(id)?;
+
+        let (net, origins, asker, at) = (self.net.clone(), self.origins.clone(), self.asker.clone(), host.clone());
+        let phase = if tls.is_some() { Phase::Tls } else { Phase::Plain };
+        let (socket, halves) = Socket::new(host);
+        let work = open(socket.state.clone(), halves, phase, async move {
+            let at = match &at {
+                Host::Domain(name) => Host::Domain(name.as_str()),
+                Host::Ipv4(ip) => Host::Ipv4(*ip),
+                Host::Ipv6(ip) => Host::Ipv6(*ip),
+            };
+            let checked = net.check(&origins, &asker, &mut budget, &address, at, port).await?;
+            let connected = async {
+                let stream: Stream = Box::new(connect_to(&checked.addrs).await?);
+                match tls {
+                    Some((name, tls)) => handshake(stream, name, tls).await,
+                    None => Ok(stream),
+                }
+            };
+            budget.run(connected).await
+        });
+        Ok((socket, work))
+    }
+
+    fn use_id(&mut self, id: u64) -> Result<(), String> {
+        if id < self.used_below || !self.used.insert(id) {
+            return Err("이미 쓴 소켓 번호예요.".into());
+        }
+        if self.used.len() > USED_IDS
+            && let Some(oldest) = self.used.pop_first()
+        {
+            self.used_below = oldest + 1;
+        }
+        Ok(())
+    }
+}
+
+/// Waits for `opening` and passes its halves on.
+fn open(
+    state: Arc<Mutex<State>>,
+    halves: Halves,
+    phase: Phase,
+    opening: impl Future<Output = Result<Stream, String>> + Send + 'static,
+) -> Work {
+    Box::pin(async move {
+        let opened = opening.await;
+        let mut state = lock(&state);
+        match opened {
+            Ok(stream) => {
+                let (reader, writer) = tokio::io::split(stream);
+                let _ = halves.0.send(reader);
+                let _ = halves.1.send(writer);
+                state.phase = phase;
+                Ok(Value::Null)
+            }
+            Err(error) => {
+                state.phase = Phase::Failed;
+                Err(error)
+            }
+        }
+    })
+}
+
+impl Socket {
+    fn new(host: Host<String>) -> (Self, Halves) {
+        let ((to_reader, reader), (to_writer, writer)) = (oneshot::channel(), oneshot::channel());
+        let state = State { phase: Phase::Opening, reading: false, writes: 0, queued: 0, ended: false };
+        (Self { host, state: Arc::new(Mutex::new(state)), reader, writer, tasks: JoinSet::new() }, (to_reader, to_writer))
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        lock(&self.state)
+    }
+
+    fn opened(&self) -> Result<MutexGuard<'_, State>, String> {
+        let state = self.state();
+        match state.phase {
+            Phase::Plain | Phase::Tls => Ok(state),
+            Phase::Opening => Err(NOT_READY_ERROR.into()),
+            Phase::Failed => Err(NOT_OPEN_ERROR.into()),
+        }
+    }
+
+    /// Nothing is taken from the connection but for a request, so before TLS starts nothing unencrypted is held back.
+    fn read(&mut self) -> Result<Work, String> {
+        let mut state = self.opened()?;
+        if state.reading {
+            return Err("앞의 read가 아직 끝나지 않았어요. 한 소켓에서는 한 번에 하나만 읽을 수 있어요.".into());
+        }
+        state.reading = true;
+        drop(state);
+        let (next, reader) = oneshot::channel();
+        let (reader, state) = (std::mem::replace(&mut self.reader, reader), self.state.clone());
+        Ok(Box::pin(async move {
+            let result = async {
+                let mut reader = reader.await.map_err(|_| BROKEN_ERROR)?;
+                let mut buffer = vec![0; MAX_READ];
+                let len = reader.read(&mut buffer).await.map_err(|error| read_error(&error))?;
+                let _ = next.send(reader);
+                Ok(if len == 0 { Value::Null } else { json!({ "base64": STANDARD.encode(&buffer[..len]) }) })
+            };
+            let result = result.await;
+            lock(&state).reading = false;
+            result
+        }))
+    }
+
+    fn write(&mut self, params: &Value) -> Result<Work, String> {
+        let text = params["base64"].as_str().ok_or(FORMAT_ERROR)?;
+        if text.len() > MAX_WRITE.div_ceil(3) * 4 {
+            return Err("write 한 번에 5 MB까지 보낼 수 있어요.".into());
+        }
+        let bytes = STANDARD.decode(text).map_err(|_| FORMAT_ERROR)?;
+        if bytes.len() > MAX_WRITE {
+            return Err("write 한 번에 5 MB까지 보낼 수 있어요.".into());
+        }
+        let len = bytes.len();
+        self.send(len, |mut writer| async move {
+            writer.write_all(&bytes).await?;
+            writer.flush().await?;
+            Ok(writer)
+        })
+    }
+
+    /// Reads go on.
+    fn end(&mut self) -> Result<Work, String> {
+        let work = self.send(0, |mut writer| async move {
+            match writer.shutdown().await {
+                Err(error) if error.kind() != io::ErrorKind::NotConnected => Err(error),
+                _ => Ok(writer),
+            }
+        })?;
+        self.state().ended = true;
+        Ok(work)
+    }
+
+    /// Runs `send` when everything before it was sent.
+    fn send<F>(&mut self, len: usize, send: impl FnOnce(WriteHalf<Stream>) -> F + Send + 'static) -> Result<Work, String>
+    where
+        F: Future<Output = io::Result<WriteHalf<Stream>>> + Send,
+    {
+        let mut state = self.opened()?;
+        if state.ended {
+            return Err("end를 부른 뒤에는 더 보낼 수 없어요.".into());
+        }
+        if state.queued + len > MAX_QUEUED {
+            return Err("보내지 못하고 기다리는 데이터가 8 MB를 넘어요. 앞의 write가 끝난 뒤에 보내 주세요.".into());
+        }
+        state.queued += len;
+        state.writes += 1;
+        drop(state);
+        let (next, writer) = oneshot::channel();
+        let (writer, state) = (std::mem::replace(&mut self.writer, writer), self.state.clone());
+        Ok(Box::pin(async move {
+            let result = async {
+                let writer = writer.await.map_err(|_| BROKEN_ERROR)?;
+                let writer = send(writer).await.map_err(|_| "연결이 끊겨서 보내지 못했어요.")?;
+                let _ = next.send(writer);
+                Ok(Value::Null)
+            };
+            let result = result.await;
+            let mut state = lock(&state);
+            state.queued -= len;
+            state.writes -= 1;
+            result
+        }))
+    }
+
+    fn start_tls(&mut self, tls: Tls) -> Result<Work, String> {
+        let name = tls.name(&self.host)?;
+        let mut state = self.opened()?;
+        if state.phase == Phase::Tls {
+            return Err("이미 암호화된 연결이에요.".into());
+        }
+        if state.reading || state.writes > 0 {
+            return Err("read나 write가 끝난 뒤에 startTls를 불러 주세요.".into());
+        }
+        if state.ended {
+            return Err("end를 부른 뒤에는 암호화를 시작할 수 없어요.".into());
+        }
+        state.phase = Phase::Opening;
+        drop(state);
+        let ((to_reader, reader), (to_writer, writer)) = (oneshot::channel(), oneshot::channel());
+        let (reader, writer) = (std::mem::replace(&mut self.reader, reader), std::mem::replace(&mut self.writer, writer));
+        Ok(open(self.state.clone(), (to_reader, to_writer), Phase::Tls, async move {
+            let (Ok(reader), Ok(writer)) = (reader.await, writer.await) else { return Err(BROKEN_ERROR.into()) };
+            Budget::new(START_TLS_TIMEOUT).run(handshake(reader.unsplit(writer), name, tls)).await
+        }))
+    }
+}
+
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn read_error(error: &io::Error) -> String {
+    match error.kind() {
+        // Without the end that TLS has of its own, anyone on the way may have cut it off.
+        io::ErrorKind::UnexpectedEof => "상대가 암호화 연결을 제대로 끝내지 않고 끊었어요. 받은 데이터가 잘렸을 수 있어요.",
+        io::ErrorKind::InvalidData => "암호화된 데이터가 올바르지 않아서 읽지 못했어요.",
+        _ => "연결이 끊겨서 읽지 못했어요.",
+    }
+    .into()
+}
+
+/// The first of the checked addresses that answers.
+async fn connect_to(addrs: &[SocketAddr]) -> Result<TcpStream, String> {
+    let mut refused = false;
+    for addr in addrs {
+        match TcpStream::connect(addr).await {
+            Ok(stream) => {
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
+            }
+            Err(error) => refused |= error.kind() == io::ErrorKind::ConnectionRefused,
+        }
+    }
+    Err(if refused { "서버가 그 포트에서 연결을 받지 않아요." } else { "서버에 연결하지 못했어요." }.into())
+}
+
+struct Tls {
+    /// The host if there is none.
+    name: Option<ServerName<'static>>,
+    verify: bool,
+    /// Trusted instead of what the system trusts.
+    ca: Option<Vec<CertificateDer<'static>>>,
+}
+
+impl Tls {
+    fn read(options: &Value) -> Result<Self, String> {
+        let options = options.as_object().ok_or(FORMAT_ERROR)?;
+        let given = |name: &str| options.get(name).filter(|value| !value.is_null());
+        let name = given("servername").map(|name| {
+            let name = name.as_str().and_then(|name| ServerName::try_from(name.to_owned()).ok());
+            name.ok_or("servername이 올바르지 않아요.")
+        });
+        let verify = given("verify").map(|verify| verify.as_bool().ok_or("verify는 true나 false여야 해요."));
+        let ca = given("ca").map(|ca| read_ca(ca.as_str().ok_or(FORMAT_ERROR)?));
+        Ok(Self { name: name.transpose()?, verify: verify.transpose()?.unwrap_or(true), ca: ca.transpose()? })
+    }
+
+    fn name(&self, host: &Host<String>) -> Result<ServerName<'static>, String> {
+        match (&self.name, host) {
+            (Some(name), _) => Ok(name.clone()),
+            (None, Host::Ipv4(ip)) => Ok(IpAddr::V4(*ip).into()),
+            (None, Host::Ipv6(ip)) => Ok(IpAddr::V6(*ip).into()),
+            (None, Host::Domain(name)) => ServerName::try_from(name.clone()).map_err(|_| "이 서버 이름으로는 암호화할 수 없어요. servername을 적어 주세요.".into()),
+        }
+    }
+
+    /// May block, as it can read the certificates of the system.
+    fn config(self) -> Result<ClientConfig, rustls::Error> {
+        // Never the default of the process, which others may set.
+        let provider = Arc::new(ring::default_provider());
+        let inner: Option<Arc<dyn ServerCertVerifier>> = match (self.verify, self.ca) {
+            (false, _) => None,
+            (true, Some(certs)) => {
+                let mut roots = RootCertStore::empty();
+                certs.iter().try_for_each(|cert| roots.add(cert.clone()))?;
+                let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build();
+                let inner = verifier.map_err(|error| rustls::Error::General(error.to_string()))?;
+                Some(Arc::new(GivenVerifier { inner, certs }))
+            }
+            (true, None) => Some(Arc::new(rustls_platform_verifier::Verifier::new(provider.clone())?)),
+        };
+        let config = ClientConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Verifier { inner, provider }))
+            .with_no_client_auth();
+        Ok(config)
+    }
+}
+
+fn read_ca(pem: &str) -> Result<Vec<CertificateDer<'static>>, String> {
+    if pem.len() > MAX_CA {
+        return Err("ca는 100 KB까지예요.".into());
+    }
+    let mut certs = Vec::new();
+    for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+        let cert = cert.ok().filter(|cert| RootCertStore::empty().add(cert.clone()).is_ok());
+        certs.push(cert.ok_or("ca의 인증서를 읽지 못했어요.")?);
+    }
+    if certs.is_empty() {
+        return Err("ca에 PEM 형식의 인증서가 없어요.".into());
+    }
+    Ok(certs)
+}
+
+/// Trusts what the given certificates have issued, and a server that has one of them itself.
+#[derive(Debug)]
+struct GivenVerifier {
+    inner: Arc<WebPkiServerVerifier>,
+    certs: Vec<CertificateDer<'static>>,
+}
+
+impl ServerCertVerifier for GivenVerifier {
+    fn verify_server_cert(
+        &self,
+        cert: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        name: &ServerName<'_>,
+        ocsp: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let result = self.inner.verify_server_cert(cert, intermediates, name, ocsp, now);
+        // A self-signed certificate is usually marked as an authority (`openssl req -x509`), and webpki takes no authority
+        // for a server's own. It has looked at the dates before that, but not at the name.
+        let Err(rustls::Error::InvalidCertificate(CertificateError::Other(other))) = &result else { return result };
+        if !matches!(other.0.downcast_ref(), Some(webpki::Error::CaUsedAsEndEntity)) || !self.certs.iter().any(|given| given == cert) {
+            return result;
+        }
+        verify_server_name(&ParsedCertificate::try_from(cert)?, name)?;
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, signed: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, signed)
+    }
+
+    fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, signed: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, signed)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+/// Checks the certificate by `inner`, or takes any; that the server has its key is checked in both cases.
+#[derive(Debug)]
+struct Verifier {
+    inner: Option<Arc<dyn ServerCertVerifier>>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl ServerCertVerifier for Verifier {
+    fn verify_server_cert(
+        &self,
+        cert: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        name: &ServerName<'_>,
+        ocsp: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let Some(inner) = &self.inner else { return Ok(ServerCertVerified::assertion()) };
+        let verify = || inner.verify_server_cert(cert, intermediates, name, ocsp, now);
+        // The system may look things up in the network meanwhile. That mustn't hold up everything else.
+        match tokio::runtime::Handle::try_current().map(|handle| handle.runtime_flavor()) {
+            Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(verify),
+            _ => verify(),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signed: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        crypto::verify_tls12_signature(message, cert, signed, &self.provider.signature_verification_algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        signed: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        crypto::verify_tls13_signature(message, cert, signed, &self.provider.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+async fn handshake(stream: Stream, name: ServerName<'static>, tls: Tls) -> Result<Stream, String> {
+    let config = tokio::task::spawn_blocking(move || tls.config()).await;
+    let config = config.ok().and_then(Result::ok).ok_or("암호화를 준비하지 못했어요.")?;
+    let connected = TlsConnector::from(Arc::new(config)).connect(name, stream).await;
+    Ok(Box::new(connected.map_err(|error| handshake_error(&error))?))
+}
+
+fn handshake_error(error: &io::Error) -> String {
+    use CertificateError::{Expired, ExpiredContext, NotValidForName, NotValidForNameContext, UnknownIssuer};
+    match error.get_ref().and_then(|error| error.downcast_ref()) {
+        Some(rustls::Error::InvalidCertificate(NotValidForName | NotValidForNameContext { .. })) => "서버의 인증서가 이 이름의 것이 아니에요.",
+        Some(rustls::Error::InvalidCertificate(Expired | ExpiredContext { .. })) => "서버의 인증서가 만료됐어요.",
+        Some(rustls::Error::InvalidCertificate(UnknownIssuer)) => "서버의 인증서를 발급한 기관을 믿을 수 없어요.",
+        Some(rustls::Error::InvalidCertificate(_)) => "서버의 인증서를 확인하지 못했어요.",
+        Some(rustls::Error::AlertReceived(_)) => "서버가 암호화 연결을 거절했어요.",
+        Some(_) => "서버의 답이 TLS가 아니거나 맞는 방식이 없어서 암호화하지 못했어요.",
+        None => "암호화를 시작하는 중에 연결이 끊겼어요.",
+    }
+    .into()
+}
+
+#[cfg(test)]
+#[path = "ext_socket_tests.rs"]
+mod tests;

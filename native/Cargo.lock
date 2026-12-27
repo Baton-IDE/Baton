@@ -664,10 +664,14 @@ dependencies = [
  "notify",
  "reqwest 0.13.5",
  "ring",
+ "rustls",
+ "rustls-platform-verifier",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "tokio-rustls",
  "url",
 ]
 

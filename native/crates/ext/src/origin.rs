@@ -1,5 +1,8 @@
 //! Origins (`https://api.github.com`, with the port unless it is the usual one) and the patterns of the `http` permission.
 //!
+//! Those of the `socket` permission are `db.example.com:5432` in the same way. Wherever both kinds can be, an address of
+//! a socket is written `tcp://db.example.com:5432`, always with its port ([`address_of`]).
+//!
 //! A pattern is an origin, `https://*.example.com` for every name below `example.com` (not itself), or with `:*` for
 //! every port.
 
@@ -30,7 +33,33 @@ pub fn is_pattern(text: &str) -> bool {
     origin_of(&url).as_deref() == Some(&plain) && !(any_port && url.port().is_some()) && (below.is_none() || named)
 }
 
-/// `origin` as [`origin_of`] gives it.
+/// Before the address of a socket where it stands among origins.
+pub const TCP: &str = "tcp://";
+
+/// The address of a socket, written in the one way that is compared and shown.
+pub fn address_of(host: &str, port: u16) -> Option<String> {
+    let host = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.to_owned() };
+    // Nothing but a host, which the parser would take apart.
+    if port == 0 || host.contains(['/', '\\', '?', '#', '@', '%']) || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let url = Url::parse(&format!("http://{host}")).ok().filter(|url| url.port().is_none())?;
+    let host = url.host_str().filter(|host| !host.is_empty() && !host.contains('*'))?;
+    Some(format!("{TCP}{host}:{port}"))
+}
+
+/// Like [`is_pattern`], for sockets: `host:port`, `*.example.com:5432`, `localhost:*`.
+pub fn is_address_pattern(text: &str) -> bool {
+    let Some((host, port)) = text.rsplit_once(':') else { return false };
+    let below = host.strip_prefix("*.");
+    let host = below.unwrap_or(host);
+    let number = if port == "*" { Some(1) } else { port.parse().ok().filter(|number: &u16| number.to_string() == port) };
+    let Some(address) = number.and_then(|number| address_of(host, number)) else { return false };
+    let named = host.contains('.') && !matches!(Url::parse(&format!("http://{host}")).map(|url| matches!(url.host(), Some(Host::Domain(_)))), Ok(false));
+    address.strip_prefix(TCP).and_then(|rest| rest.rsplit_once(':')).is_some_and(|(written, _)| written == host) && (below.is_none() || named)
+}
+
+/// `origin` as [`origin_of`] gives it, or [`address_of`] with [`TCP`] before the pattern too.
 pub fn matches(pattern: &str, origin: &str) -> bool {
     let (pattern, any_port) = split_port(pattern);
     let origin = if any_port { without_port(origin) } else { origin };
@@ -80,6 +109,34 @@ mod tests {
             "https://a.b:443", "https://a.b:1:*", "https://u@a.b", "ftp://a.b", "a.b", "https://a.b?x", "https://*.127.0.0.1", "http://127.1", "https://a.b ",
         ] {
             assert!(!is_pattern(wrong), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn addresses_of_sockets_are_written_in_one_way() {
+        assert_eq!(address_of("DB.example.com", 5432).as_deref(), Some("tcp://db.example.com:5432"));
+        assert_eq!(address_of("::1", 80).as_deref(), Some("tcp://[::1]:80"));
+        assert_eq!(address_of("127.1", 443).as_deref(), Some("tcp://127.0.0.1:443"));
+        for wrong in ["", "a.b/x", "u@a.b", "a.b:1", "a b", "*.a.b", "a%2eb", "a.b?x", "a.b#x"] {
+            assert_eq!(address_of(wrong, 1), None, "{wrong}");
+        }
+        assert_eq!(address_of("a.b", 0), None);
+        for right in ["db.example.com:5432", "localhost:*", "*.example.com:5432", "*.a.b:*", "[::1]:5432", "127.0.0.1:80"] {
+            assert!(is_address_pattern(right), "{right}");
+        }
+        for wrong in ["", "ask", "a.b", "*:1", "*:*", "*.com:1", "*.127.0.0.1:1", "A.b:1", "a.b:0", "a.b:01", "a.b:70000", "a.b:", "tcp://a.b:1", "a.b:1/", "::1:1", "127.1:1"] {
+            assert!(!is_address_pattern(wrong), "{wrong}");
+        }
+        for (pattern, address, matching) in [
+            ("tcp://a.b:1", "tcp://a.b:1", true),
+            ("tcp://*.a.b:1", "tcp://x.a.b:1", true),
+            ("tcp://localhost:*", "tcp://localhost:80", true),
+            ("tcp://[::1]:*", "tcp://[::1]:80", true),
+            ("tcp://a.b:1", "tcp://a.b:2", false),
+            ("tcp://*.a.b:1", "tcp://a.b:1", false),
+            ("tcp://a.b:80", "http://a.b", false),
+        ] {
+            assert_eq!(matches(pattern, address), matching, "{pattern} {address}");
         }
     }
 

@@ -33,12 +33,13 @@ const KINDS: &[Kind] = &[
     Kind { id: "history.read", icon: IconName::Clock, words: "파일 수정 기록을 읽어요", risky: false },
     Kind { id: "editor.active", icon: IconName::Eye, words: "지금 보는 파일의 이름을 알아요", risky: false },
     Kind { id: "http", icon: IconName::Globe, words: "인터넷으로 요청을 보내요", risky: true },
+    Kind { id: "socket", icon: IconName::Plug, words: "서버에 직접 연결해요(데이터베이스 등)", risky: true },
     Kind { id: "secrets", icon: IconName::Key, words: "비밀번호를 보관하고 요청에 넣어요", risky: false },
     Kind { id: "secrets.read", icon: IconName::KeyRound, words: "보관한 비밀번호의 내용을 읽어요", risky: true },
 ];
 
 const ALL_FILES: &str = "모든 파일";
-/// For `ask` among the addresses of `http`.
+/// For `ask` among the addresses of `http` and `socket`.
 const ASKS: &str = "입력한 주소: 새 주소마다 물어봐요";
 /// Said where something of the folder can be read and requests can be sent.
 const LEAKS: &str = "파일 내용을 밖으로 보낼 수 있어요.";
@@ -70,7 +71,7 @@ pub fn rows(permissions: &Permissions) -> Vec<Row> {
     let unknown = map.into_iter().map(|(id, value)| (id, None, value));
     let row = |(id, kind, value): (String, Option<&Kind>, Value)| {
         let mut paths: Vec<_> = value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-        let asks = id == "http" && paths.iter().any(|path| path == origin::ASK);
+        let asks = matches!(&id[..], "http" | "socket") && paths.iter().any(|path| path == origin::ASK);
         paths.retain(|path| !(asks && path == origin::ASK));
         let part = Permissions::read_granted(&Map::from_iter([(id.clone(), value)]));
         let (icon, risky) = kind.map_or((IconName::TriangleAlert, true), |kind| (kind.icon, kind.risky));
@@ -87,7 +88,7 @@ fn reads(permissions: &Permissions) -> bool {
 
 /// Whether what is in the files can be sent somewhere.
 fn leaks(permissions: &Permissions) -> bool {
-    reads(permissions) && !permissions.http.is_empty()
+    reads(permissions) && !(permissions.http.is_empty() && permissions.socket.is_empty())
 }
 
 /// That what is in the files can be sent somewhere, if it can.
@@ -265,6 +266,7 @@ mod tests {
             history_read: true,
             editor_active: true,
             http: list(&["https://api.github.com", "ask"]),
+            socket: list(&["localhost:*", "ask"]),
             secrets: true,
             secrets_read: true,
         }
@@ -282,7 +284,7 @@ mod tests {
     fn every_permission_has_words_and_the_rows_make_up_the_request() {
         let rows = rows(&every());
         assert_eq!(rows.iter().map(|row| &row.id[..]).collect::<Vec<_>>(), KINDS.iter().map(|kind| kind.id).collect::<Vec<_>>());
-        assert_eq!(rows.iter().filter(|row| row.risky).map(|row| &row.id[..]).collect::<Vec<_>>(), ["files.write", "http", "secrets.read"]);
+        assert_eq!(rows.iter().filter(|row| row.risky).map(|row| &row.id[..]).collect::<Vec<_>>(), ["files.write", "http", "socket", "secrets.read"]);
         assert_eq!(rows.iter().fold(Permissions::default(), |all, row| all.with(&row.part)), every());
         assert!(super::rows(&Permissions::default()).is_empty());
     }
@@ -332,7 +334,9 @@ mod tests {
         let history = Permissions { history_read: true, ..Permissions::default() };
         let read = Permissions { files_read: list(&["a"]), ..Permissions::default() };
         let write = Permissions { files_write: list(&["a"]), ..Permissions::default() };
+        let socket = Permissions { socket: list(&["a.b:1"]), ..Permissions::default() };
         for reads in [&git, &history, &read] {
+            assert!(leaks(&reads.with(&socket)));
             assert!(!leaks(reads) && leaks(&reads.with(&http)) && everywhere(reads).is_some());
         }
         assert!(!leaks(&write.with(&http)) && everywhere(&write).is_some());

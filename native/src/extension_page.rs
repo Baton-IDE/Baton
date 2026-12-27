@@ -297,7 +297,7 @@ impl ExtensionPage {
                         .min_w_0()
                         .gap(px(2.))
                         .text_size(text(12.))
-                        .child(div().font_family(MONO_FONT).child(origin))
+                        .child(div().font_family(MONO_FONT).child(origin.strip_prefix(baton_ext::origin::TCP).unwrap_or(&origin).to_owned()))
                         .when(private, |origin| origin.child(div().text_color(t.warn).child("이 컴퓨터나 내부망에 있어도 허락해요."))),
                 )
                 .child(div().flex_none().child(forget))

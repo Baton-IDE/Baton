@@ -2,7 +2,7 @@
 //
 // 이 파일은 편집기의 자동 완성과 검사에만 쓰이고, 실행되지 않아요. 고치지 마세요.
 // - 표준 JavaScript(ES2023)와 여기 적힌 것만 있어요. DOM, Node.js, FormData, Blob, import, require는 없어요.
-// - 파일, Git, 수정 기록, 지금 연 파일, 웹 요청, 비밀번호는 extension.json에 권한을 적고 사용자가 허락해야 쓸 수 있어요.
+// - 파일, Git, 수정 기록, 지금 연 파일, 웹 요청, 소켓, 비밀번호는 extension.json에 권한을 적고 사용자가 허락해야 쓸 수 있어요.
 // - 한 번에 2초 넘게 계산하거나 메모리를 64 MB 넘게 쓰면 Baton이 확장을 멈춰요.
 // - 기록과 요청(저장, 알림, 새로고침 등)이 합쳐서 1초에 1,000번을 넘어도 멈춰요.
 // - 한 번에 주고받는 데이터(화면 하나, 저장하는 값 하나 등)는 JSON으로 8 MB까지예요.
@@ -842,6 +842,57 @@ interface BatonSecrets {
   get(name: string): Promise<string | null>;
 }
 
+/** TLS(암호화 연결) 설정이에요. */
+interface TlsOptions {
+  /** 인증서에서 확인할 서버 이름이에요. 기본값은 연결한 `host`예요. */
+  servername?: string;
+  /** `false`면 인증서를 확인하지 않아서 누구나 서버인 척할 수 있어요. 기본값은 `true`예요. */
+  verify?: boolean;
+  /** 이 인증 기관(PEM)이 발급한 인증서나, 여기 넣은 것과 똑같은 인증서만 믿어요. 직접 만든 인증서를 쓰는 서버에 써요. */
+  ca?: string;
+}
+
+/** `baton.socket.connect`의 설정이에요. */
+interface SocketOptions {
+  /** 서버의 이름이나 IP 주소예요. */
+  host: string;
+  /** 1~65535의 정수예요. */
+  port: number;
+  /** `true`나 설정을 주면 처음부터 암호화해요. 기본값은 `false`예요. */
+  tls?: boolean | TlsOptions;
+  /** 연결을 기다릴 최대 시간(밀리초)이에요. 기본값은 30,000이고 최대 120,000이에요. */
+  timeout?: number;
+  /** 연결하는 동안 취소할 때 써요. 연결한 뒤에는 아무 일도 하지 않아요. */
+  signal?: AbortSignal | null;
+}
+
+/** 서버와 연결한 소켓이에요. `baton.socket.connect`로만 만들어요. 다 쓰면 꼭 `close`하세요. */
+interface Socket {
+  /** 지금까지 도착한 것을 64 KB까지 받아요. 상대가 보내기를 끝냈으면 `null`이에요. 한 번에 하나만 부를 수 있어요. */
+  read(): Promise<Uint8Array | null>;
+  /** 부른 순서대로 보내요. 글은 UTF-8로 바꿔요. 다 보내면 끝나요. */
+  write(data: string | BufferSource): Promise<void>;
+  /** 평문 연결을 암호화 연결로 바꿔요. 읽거나 보내는 중에는 부를 수 없어요. */
+  startTls(options?: TlsOptions): Promise<void>;
+  /** 앞의 `write`를 마치고 더 보내지 않는다고 알려요. 받기는 계속할 수 있어요. */
+  end(): Promise<void>;
+  /** 닫아요. 기다리던 `read`와 `write`는 오류로 끝나요. 여러 번 불러도 돼요. */
+  close(): void;
+  /** `close`를 불렀으면 `true`예요. */
+  readonly closed: boolean;
+  /** `for await`로 끝까지 읽어요. 중간에 나가면(`break`, `return`, 오류) 소켓을 닫아요. */
+  [Symbol.asyncIterator](): AsyncIterableIterator<Uint8Array>;
+}
+
+/** `socket` 권한이 필요해요. */
+interface BatonSocket {
+  /**
+   * 서버에 TCP로 연결해요. extension.json의 `socket` 권한에 적은 주소이거나 사용자가 허락한 주소여야 해요.
+   * 소켓은 한 번에 16개까지예요.
+   */
+  connect(options: SocketOptions): Promise<Socket>;
+}
+
 /** Baton이 주는 모든 것이에요. 바꿀 수 없어요. 실패한 요청은 이유가 적힌 `Error`를 던져요. */
 interface BatonApi {
   /** extension.json의 `contributes.code.api`와 같은 숫자예요. */
@@ -856,6 +907,7 @@ interface BatonApi {
   readonly git: BatonGit;
   readonly history: BatonHistory;
   readonly secrets: BatonSecrets;
+  readonly socket: BatonSocket;
 }
 
 /** 확장 페이지의 "기록"에 남겨요. 마지막 200개가 보이고, 하나에 1,000자까지 한 줄로 나와요. */

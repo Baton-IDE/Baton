@@ -11,7 +11,7 @@
 - **탭 화면**: 파일처럼 본문에 열려요. 같은 화면을 여러 탭으로 열 수 있어요.
 - **명령**: 버튼, 행, 메뉴, 명령 팔레트에서 실행해요.
 - 그 안에서 값 저장하기, 알림과 대화 상자 띄우기, 폴더의 파일을 편집기로 열기를 할 수 있어요.
-- 사용자가 [허락](#권한)하면 폴더의 파일을 읽고 바꾸기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기, [웹 요청 보내기](#웹-요청과-비밀번호)도 할 수 있어요.
+- 사용자가 [허락](#권한)하면 폴더의 파일을 읽고 바꾸기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기, [웹 요청 보내기](#웹-요청과-비밀번호), [서버에 직접 연결하기](#서버에-직접-연결하기소켓)도 할 수 있어요.
 
 확장은 **무엇을 보여줄지만 데이터로** 돌려주고, 그리는 일은 Baton이 해요. 그래서 HTML이나 CSS는 없고, 어떤 테마에서도 Baton과 어울려요.
 
@@ -439,7 +439,7 @@ baton.views.provide("detail", ({ key, params }) => ({
 
 ### 예제: 찾아보는 탭
 
-위의 것을 모은 예제예요. 위에는 찾을 말을 적는 `code`, 아래에는 결과 `table`이 있는 탭이에요. 아직 네트워크는 쓸 수 없어서 코드에 적어 둔
+위의 것을 모은 예제예요. 위에는 찾을 말을 적는 `code`, 아래에는 결과 `table`이 있는 탭이에요. 여기서는 네트워크 없이 코드에 적어 둔
 목록에서 찾아요. `extension.json`:
 
 ```json
@@ -548,6 +548,7 @@ baton.commands.on("save", (args, { values }) => console.log(args, values.name ??
 | `http` | 주소 목록 | 그 주소로 웹 요청 보내기([적는 방법](#웹-요청과-비밀번호)) |
 | `secrets` | `true` | 비밀번호와 토큰을 보관하고, 값을 보지 않고 요청에 넣기 |
 | `secrets.read` | `true` | 보관한 비밀번호의 값 읽기 |
+| `socket` | 주소 목록 | 그 서버에 TCP/TLS로 직접 연결하기([적는 방법](#서버에-직접-연결하기소켓)) |
 
 - 경로 패턴은 열린 폴더부터 `/`로 나눠 적어요. `**`는 모든 파일이에요. 목록 하나에 50개까지, 하나에 200자까지예요.
 - `"files.read": ["**"]`처럼 전부 요청하지 말고 **필요한 파일만** 적으세요. 사용자는 적힌 그대로를 보고 허락할지 정해요.
@@ -786,7 +787,7 @@ baton.views.provide("issues", async () => {
 - `{{secret:이름}}`은 요청 헤더에서만 바뀌어요. 주소와 본문에서는 바뀌지 않아요.
 - `ask`는 저장하면 `true`, 취소하면 `false`예요. `has(name)`, `delete(name)`, `keys()`도 있어요.
 - 로그인하고 받은 토큰처럼 확장이 이미 아는 값은 `baton.secrets.set(name, value, { origin })`으로 보관하세요.
-- 값을 읽는 `baton.secrets.get(name)`은 `secrets.read` 권한이 따로 필요해요. 값으로 서명을 계산하는 것처럼 **꼭 필요할 때만** 요청하세요. 대부분은 `{{secret:이름}}`으로 충분해요.
+- 값을 읽는 `baton.secrets.get(name)`은 `secrets.read` 권한이 따로 필요해요. 값으로 서명을 계산하거나 [소켓](#서버에-직접-연결하기소켓)으로 로그인하는 것처럼 **꼭 필요할 때만** 요청하세요. 대부분은 `{{secret:이름}}`으로 충분해요.
 - 비밀번호는 암호로 바꿔 저장하고, 그 열쇠는 운영체제의 키 저장소에 둬요. 키 저장소를 쓸 수 없으면 저장이 실패해요.
 - 비밀번호를 `console.log`로 남기거나 `baton.storage`에 저장하지 마세요.
 
@@ -794,8 +795,199 @@ baton.views.provide("issues", async () => {
 
 - 있어요: `fetch`, `Headers`, `Request`, `Response`, `AbortController`, `AbortSignal`, `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`(UTF-8만), `atob`, `btoa`.
 - 스트리밍이 없어요. 답은 모두 받은 뒤에 오고 `response.body`는 항상 `null`이에요. `text()`, `json()`, `bytes()`, `arrayBuffer()`로 읽으세요.
+- TCP 연결이 필요하면 [소켓](#서버에-직접-연결하기소켓)을 쓰세요.
 - `FormData`, `Blob`, `WebSocket`, `XMLHttpRequest`가 없어요. 쿠키도 보관하지 않아서, 필요하면 `response.headers.getSetCookie()`로 직접 읽어야 해요.
 - `http`, `https` 같은 Node 모듈이 없어요. 이것을 쓰는 npm 패키지 대신 `fetch`를 쓰는 패키지를 고르세요.
+
+## 서버에 직접 연결하기(소켓)
+
+DB처럼 HTTP가 아닌 방식으로 말하는 서버에는 `baton.socket`으로 TCP 연결을 열어요. 주고받는 약속(규약)은 확장이 직접 구현해요.
+`socket` 권한에 연결할 서버를 **`이름:포트`**로 적어요.
+
+| 적는 값 | 뜻 |
+| --- | --- |
+| `db.example.com:5432` | 그 서버의 그 포트 |
+| `*.example.com:5432` | 그 아래 이름 모두(`example.com`은 빼고) |
+| `localhost:*` | 이 컴퓨터의 모든 포트 |
+| `"ask"` | 사용자가 주소를 직접 적을 때. 목록에 없는 주소에 처음 연결할 때마다 Baton이 물어봐요 |
+
+`http`에 허락받은 주소로 소켓을 열 수는 없고, 그 반대도 안 돼요. [웹 요청](#웹-요청과-비밀번호)처럼 인터넷 주소로 허락받은 이름이 이 컴퓨터나
+내부망을 가리키면 거절하고, Baton 자신의 포트에는 연결하지 못해요. 연결을 받는 서버는 만들 수 없어요.
+
+### 한 줄 보내고 답 받기
+
+`extension.json`:
+
+```json
+{
+  "id": "send-line",
+  "name": "한 줄 보내기",
+  "version": "0.1.0",
+  "contributes": {
+    "code": { "api": 1, "main": "main.js", "permissions": { "socket": ["localhost:7000"] } },
+    "views": [{ "id": "main", "title": "한 줄 보내기", "icon": "plug" }]
+  }
+}
+```
+
+`main.js`:
+
+```js
+let answer = "아직 보내지 않았어요.";
+
+/** 한 줄을 보내고 서버가 답한 첫 줄을 받아요. @param {string} line */
+async function ask(line) {
+  const socket = await baton.socket.connect({ host: "localhost", port: 7000, timeout: 5000 });
+  // 답이 없으면 닫아요. 기다리던 read가 오류로 끝나요.
+  const timer = setTimeout(() => socket.close(), 20_000);
+  try {
+    await socket.write(`${line}\n`);
+    const decoder = new TextDecoder();
+    let received = "";
+    for await (const chunk of socket) {
+      // 한 줄이 여러 번에 나뉘어 올 수 있어요. stream: true는 잘린 글자를 다음 조각과 이어 줘요.
+      received += decoder.decode(chunk, { stream: true });
+      const end = received.indexOf("\n");
+      if (end >= 0) return received.slice(0, end);
+    }
+    throw new Error("답을 다 받기 전에 서버가 연결을 끊었어요.");
+  } finally {
+    clearTimeout(timer);
+    socket.close();
+  }
+}
+
+baton.views.provide("main", () => ({
+  body: {
+    type: "split",
+    first: {
+      type: "form",
+      fields: [{ type: "text", id: "line", label: "보낼 글" }],
+      buttons: [{ label: "보내기", command: "send", primary: true }],
+      submit: { command: "send" },
+    },
+    second: { type: "message", text: answer },
+  },
+}));
+
+baton.commands.on("send", async (args, { values }) => {
+  answer = await ask(String(values.line ?? ""));
+  await baton.views.refresh("main");
+});
+```
+
+터미널에서 `nc -l 7000`(macOS)을 켜 두고 **보내기**를 누른 뒤, 그 터미널에 답을 한 줄 적어 보세요.
+
+### 보내고 받기
+
+| 부르는 것 | 하는 일 |
+| --- | --- |
+| `await socket.write(data)` | 글(UTF-8), `ArrayBuffer`, `Uint8Array` 등을 보내요. 부른 순서대로 보내고, 부를 때 복사하니 바로 고쳐도 돼요. |
+| `await socket.read()` | 도착한 것을 `Uint8Array`로 받아요. 상대가 보내기를 끝냈으면 `null`이에요. 한 번에 하나만 부를 수 있어요. |
+| `for await (const chunk of socket)` | 끝날 때까지 읽어요. `break`, `return`, 오류로 중간에 나가면 소켓을 닫아요. |
+| `await socket.end()` | 더 보내지 않는다고 알려요. 받기는 계속할 수 있어요. |
+| `socket.close()` | 닫아요. 기다리던 `read`와 `write`는 `소켓이 닫혔어요.` 오류로 끝나요. 여러 번 불러도 돼요. |
+| `socket.closed` | `close`를 불렀으면 `true`예요. |
+
+- `read`를 부를 때만 받아요. 확장이 느려도 데이터가 확장에 쌓이지 않아요.
+- `write`가 한 번 실패하면 그 뒤의 `write`도 모두 실패해요. 중간이 빠진 채 이어 보내지 않으려는 것이니 새로 연결하세요.
+- 연결을 취소하려면 `connect({ host, port, signal })`에 `AbortController`의 신호를 넘기세요. `signal`은 연결하는 동안에만 동작해요.
+  연결한 뒤에 그만두려면 `close`를 부르세요.
+
+### 정해진 바이트만큼 읽기
+
+`read`는 **지금 도착한 만큼** 줘요. 보낸 쪽이 한 번에 보낸 것이 나뉘어 오거나, 여러 번 보낸 것이 붙어 올 수 있어요. 대부분의 규약은
+"4바이트 길이, 그다음 그 길이의 내용"처럼 정해진 만큼 읽어야 하니 이런 함수를 만들어 쓰세요.
+
+```js
+/** 정확히 `length`바이트씩 읽는 함수를 만들어요. 더 받은 것은 다음에 써요. @param {Socket} socket */
+function exactReader(socket) {
+  /** @type {Uint8Array} */
+  let rest = new Uint8Array(0);
+  /** @param {number} length */
+  return async (length) => {
+    const out = new Uint8Array(length);
+    let filled = 0;
+    while (filled < length) {
+      if (rest.length === 0) {
+        const chunk = await socket.read();
+        if (chunk === null) throw new Error("다 받기 전에 연결이 끊겼어요.");
+        rest = chunk;
+      }
+      const part = rest.subarray(0, length - filled);
+      out.set(part, filled);
+      filled += part.length;
+      rest = rest.subarray(part.length);
+    }
+    return out;
+  };
+}
+
+/** 앞의 4바이트에 내용의 길이를 적어 보내는 서버라면 이렇게 읽어요. */
+async function readMessage() {
+  const socket = await baton.socket.connect({ host: "localhost", port: 7000 });
+  try {
+    const read = exactReader(socket);
+    const length = new DataView((await read(4)).buffer).getUint32(0);
+    // 서버가 보낸 길이를 그대로 믿지 마세요. 메모리 한도를 넘으면 확장이 멈춰요.
+    if (length > 1_000_000) throw new Error("답이 너무 커요.");
+    return new TextDecoder().decode(await read(length));
+  } finally {
+    socket.close();
+  }
+}
+```
+
+### 암호화(TLS)
+
+처음부터 암호화하는 서버에는 `tls: true`로 연결해요. 인증서는 운영체제의 기준으로 확인해요.
+
+| `tls` 설정 | 뜻 |
+| --- | --- |
+| `servername` | 인증서에서 확인할 이름이에요. 기본값은 `host`예요. |
+| `ca` | PEM 글이에요. 이 인증 기관이 발급한 인증서나, 여기 넣은 것과 똑같은 인증서만 믿어요. 직접 만든 인증서를 쓰는 서버에 써요. |
+| `verify` | `false`면 인증서를 확인하지 않아요. 기본값은 `true`예요. |
+
+**`verify: false`는 쓰지 마세요.** 암호화는 하지만 상대가 누구인지 확인하지 않아서, 중간에서 가로채는 사람이 서버인 척하고 비밀번호와 데이터를
+모두 볼 수 있어요. 직접 만든 인증서를 쓰는 서버라면 사용자에게 그 인증서(PEM)를 받아 `ca`에 넣으세요.
+이때도 만료일과 이름은 확인해요. 연결하는 주소가 인증서의 이름(`subjectAltName`)에 없으면, 있는 이름을 `servername`에 적으세요.
+
+PostgreSQL, MySQL, SMTP처럼 평문으로 시작해 암호화로 바꾸는 규약은 `startTls`를 써요. 받는 것과 설정은 `tls`와 같아요.
+읽거나 보내는 중에는 부를 수 없고, 끝날 때까지 `read`와 `write`도 부를 수 없어요.
+
+```js
+/** PostgreSQL에 연결해 암호화로 바꿔요. */
+async function connectPostgres() {
+  const socket = await baton.socket.connect({ host: "db.example.com", port: 5432 });
+  try {
+    // SSLRequest: 길이 8과 코드 80877103이에요. 서버는 지원하면 "S" 한 글자(1바이트)로 답해요.
+    await socket.write(new Uint8Array([0, 0, 0, 8, 4, 210, 22, 47]));
+    const reply = await socket.read();
+    if (reply?.length !== 1 || reply[0] !== "S".charCodeAt(0)) throw new Error("서버가 암호화를 지원하지 않아요.");
+    await socket.startTls();
+    return socket; // 여기부터 암호화돼요. 다 쓰면 close하세요.
+  } catch (error) {
+    socket.close();
+    throw error;
+  }
+}
+```
+
+### 다 쓰면 닫기
+
+- 소켓은 확장마다 16개까지예요. 상대가 연결을 끝냈거나 오류가 났어도 `close`를 불러야 자리가 나요. 예제처럼 `finally`에서 닫으세요.
+- 확장이 멈추면(끄기, 업데이트, 다시 불러오기, Baton 닫기) 모두 닫혀요.
+
+### 비밀번호로 로그인하기
+
+`{{secret:이름}}`은 HTTP 요청의 헤더에서만 바뀌어요. 소켓으로 로그인하려면 확장이 값을 직접 읽어 보내거나 계산해야 하므로 `secrets`와 함께
+[`secrets.read`](#비밀번호-보관하기) 권한이 필요해요. 사용자에게 받을 때는 `baton.secrets.ask`를 쓰고, 값은 로그인할 때만 읽으세요.
+암호화하지 않은 연결로는 비밀번호를 보내지 마세요.
+
+### npm 패키지
+
+Node의 `net`, `tls`를 쓰는 패키지는 그대로 동작하지 않아요. 연결을 바꿔 끼울 수 있거나 규약만 다루는 순수 JavaScript 패키지를 고르고,
+연결하는 부분은 `baton.socket`으로 만드세요.
 
 ## 알림과 대화 상자
 
@@ -894,6 +1086,10 @@ const stop = baton.workspace.onChange((name) => {
 | `fetch`의 보내는 본문 / 받는 본문 | 5 MB / 5 MB | 요청이 실패해요 |
 | 동시에 보내는 `fetch` | 6개 | 순서대로 기다려요 |
 | `fetch`의 `timeout` | 기본 30초, 최대 120초 | 요청이 실패해요 |
+| `socket.connect`의 `timeout` | 기본 30초, 최대 120초 | 연결이 실패해요 |
+| 열었거나 연결 중인 소켓 | 16개 | `connect`가 실패해요 |
+| 소켓의 `read` 한 번 | 64 KB | 나머지는 다음 `read`에 와요 |
+| 소켓의 `write` | 1 MB씩 나눠 보냄 | 크기는 메모리 한도 안에서 자유예요 |
 | `files.list` | 기본 5,000개, 최대 20,000개 | 나머지가 빠져요 |
 | `files.search` | 기본 200곳, 최대 2,000곳 | 나머지가 빠져요 |
 | `files.search`의 줄 하나 | 500자 | 잘려요 |
@@ -938,7 +1134,8 @@ Baton은 시작 파일 하나만 실행하고, `import`와 `require`로 다른 �
 알아 두면 좋은 것
 - `--minify`는 쓰지 마세요. 기록의 줄 번호를 알아볼 수 없고, 다른 사람이 코드를 확인하기도 어려워요.
 - 한글이 `\uD55C`처럼 바뀌는 것이 싫으면 `--charset=utf8`을 더하세요.
-- `fs`, `net`, `child_process`처럼 Node에 든 기능을 쓰는 패키지는 쓸 수 없어요. 묶을 때 "Could not resolve"가 나와요.
+- `fs`, `net`, `child_process`처럼 Node에 든 기능을 쓰는 패키지는 그대로 쓸 수 없어요. 묶을 때 "Could not resolve"가 나와요.
+  `net`이나 `tls`만 쓰는 패키지(DB 드라이버 등)는 연결하는 부분을 [`baton.socket`](#서버에-직접-연결하기소켓)으로 바꾸면 쓸 수도 있어요. `Buffer`는 없어요.
 - 브라우저에 있는 것 가운데 `fetch`, `URL`, `TextEncoder` 등은 [있고](#있는-것과-없는-것), `FormData`, `Blob`, `crypto`, `structuredClone`은 없어요.
 - `Intl`이 없어서 `toLocaleString("ko-KR")`이 한국어 형식으로 나오지 않아요. 날짜와 숫자는 직접 꾸미세요.
 - 파일 맨 바깥에서는 `await`를 쓸 수 없어요. 함수 안에서 쓰세요.
@@ -949,7 +1146,7 @@ Baton은 시작 파일 하나만 실행하고, `import`와 `require`로 다른 �
 
 - **앞으로도 못 해요**: 컴퓨터의 프로그램 실행, 계정과 토큰 보기, 대화 내용 읽기, 에이전트에게 메시지 보내기, 권한 요청에 대신 답하기,
   터미널에 입력하기, 다른 확장의 데이터 보기, HTML로 직접 그리기.
-- **사용자의 [허락](#권한)을 받아야 해요**: 파일 읽기와 쓰기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기, 웹 요청 보내기, 비밀번호 보관.
+- **사용자의 [허락](#권한)을 받아야 해요**: 파일 읽기와 쓰기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기, 웹 요청 보내기, 서버에 직접 연결하기, 비밀번호 보관.
 - **나중에 더할 계획이에요**: 목록의 검색 칸과 배지, 펼칠 때 불러오는 하위 행.
 
 계획은 [DESIGN.md](../../../extensions/DESIGN.md)에 있고 바뀔 수 있어요.

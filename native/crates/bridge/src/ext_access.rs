@@ -79,6 +79,7 @@ impl Access {
             "git.read" => self.allowed.git_read,
             "history.read" => self.allowed.history_read,
             "editor.active" => self.allowed.editor_active,
+            "socket" => !self.allowed.socket.is_empty(),
             "http" => !self.allowed.http.is_empty(),
             "secrets" => self.allowed.secrets || self.allowed.secrets_read,
             "secrets.read" => self.allowed.secrets_read,

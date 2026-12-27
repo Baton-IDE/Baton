@@ -21,8 +21,10 @@ use tokio::time::Instant;
 use crate::SHUTDOWN_MESSAGE;
 use crate::ext_access::{self, Access};
 use crate::ext_ask::{Answer, Ask, Asker, Question};
-use crate::ext_http::{Http, Origins};
+use crate::ext_http::Http;
+use crate::ext_net::{Net, Origins};
 use crate::ext_secrets::{self, Owner, Secrets};
+use crate::ext_socket::Sockets;
 use crate::ext_storage::StorageManager;
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -308,6 +310,7 @@ enum Cmd {
 pub(crate) enum HostMsg {
     Line { proc_epoch: u64, msg: ToApp },
     Closed { proc_epoch: u64 },
+    /// Of [`StorageManager`], [`Secrets`] and [`Sockets`].
     StorageDone { proc_epoch: u64, ext: String, run_id: u64, host_id: u64, result: Result<Value, String> },
     /// Like `StorageDone`, for [`ext_access`]; `folder` is where it was done.
     AccessDone { proc_epoch: u64, ext: String, run_id: u64, host_id: u64, folder: Option<String>, result: Result<Value, String> },
@@ -480,6 +483,8 @@ struct ExtEntry {
     origins: Arc<Origins>,
     /// Web requests that run.
     fetches: Vec<Fetch>,
+    /// Closed with the entry.
+    sockets: Sockets,
     /// When it was last told of changed files, and when it is to be told next.
     files_told: Option<Instant>,
     files_due: Option<Instant>,
@@ -522,6 +527,7 @@ struct Manager {
     host_tx: mpsc::UnboundedSender<HostMsg>,
     storage: Arc<StorageManager>,
     secrets: Arc<Secrets>,
+    net: Arc<Net>,
     http: Arc<Http>,
     /// By the id of the event.
     questions: HashMap<u64, Question>,
@@ -591,6 +597,8 @@ impl Manager {
         let run_id = self.next_run_id;
         self.next_run_id += 1;
         let owner = Arc::new(Owner { ext: ext.clone(), source });
+        let asker = Asker { ext: ext.clone(), run_id, host_tx: self.host_tx.clone() };
+        let sockets = Sockets::new(self.net.clone(), Origins::of_sockets(&allowed.socket, origins.clone()), asker);
         let origins = Arc::new(Origins::new(allowed.http.clone(), origins));
         self.extensions.insert(
             ext,
@@ -603,6 +611,7 @@ impl Manager {
                 owner,
                 origins,
                 fetches: Vec::new(),
+                sockets,
                 files_told: None,
                 files_due: None,
                 editor_waiting: None,
@@ -835,6 +844,11 @@ impl Manager {
                     return;
                 }
 
+                if method.starts_with("socket.") {
+                    self.start_socket(host_id, ext, &method, &params);
+                    return;
+                }
+
                 if method == EDITOR_ACTIVE && let Err(error) = entry.access.require(EDITOR_ACTIVE) {
                     self.answer(host_id, Err(error));
                     return;
@@ -908,6 +922,22 @@ impl Manager {
     fn abort_fetch(&mut self, ext: &str, id: Option<u64>) {
         let fetches = self.extensions.get(ext).into_iter().flat_map(|entry| &entry.fetches);
         fetches.filter(|fetch| Some(fetch.id) == id).for_each(|fetch| fetch.task.abort());
+    }
+
+    /// Passes a request on to the sockets of the extension. Where one connects to is checked by [`Net`].
+    fn start_socket(&mut self, host_id: u64, ext: String, method: &str, params: &Value) {
+        let Some(entry) = self.extensions.get_mut(&ext) else { return };
+        if let Err(error) = entry.access.require("socket") {
+            return self.answer(host_id, Err(error));
+        }
+        if method == "socket.close" {
+            entry.sockets.close(params["id"].as_u64());
+            return self.answer(host_id, Ok(Value::Null));
+        }
+        let (proc_epoch, run_id, host_tx) = (entry.proc_epoch, entry.run_id, self.host_tx.clone());
+        entry.sockets.request(method, params, move |result| {
+            let _ = host_tx.send(HostMsg::StorageDone { proc_epoch, ext, run_id, host_id, result });
+        });
     }
 
     fn handle_access_done(
@@ -1048,8 +1078,10 @@ async fn run_manager(
 ) {
     let (host_tx, mut host_rx) = mpsc::unbounded_channel();
     let secrets = Arc::new(Secrets::new(core.data_dir().to_path_buf()));
+    let net = Arc::new(Net::new(core.clone()));
     let mut mgr = Manager {
-        http: Arc::new(Http::new(core.clone(), secrets.clone())),
+        http: Arc::new(Http::new(net.clone(), secrets.clone())),
+        net,
         secrets,
         questions: HashMap::new(),
         core,
@@ -1219,8 +1251,10 @@ mod tests {
         let (host_tx, host_rx) = mpsc::unbounded_channel();
         let core = test_core(tmp);
         let secrets = Arc::new(Secrets::new(core.data_dir().to_path_buf()));
+        let net = Arc::new(Net::new(core.clone()));
         let mgr = Manager {
-            http: Arc::new(Http::new(core.clone(), secrets.clone())),
+            http: Arc::new(Http::new(net.clone(), secrets.clone())),
+            net,
             secrets,
             questions: HashMap::new(),
             core,
@@ -1605,7 +1639,7 @@ mod tests {
             mgr.handle_host_line(2, ToApp::Started { ext: ext.into() });
             events_rx.try_recv().unwrap();
         }
-        for (ext, method) in [("none", "http.fetch"), ("none", "secrets.has"), ("some", "secrets.get")] {
+        for (ext, method) in [("none", "http.fetch"), ("none", "secrets.has"), ("some", "secrets.get"), ("some", "socket.connect"), ("some", "socket.close")] {
             mgr.handle_host_line(2, request(1, ext, method, json!({ "id": 1, "name": "a" })));
             assert!(matches!(read_sent(&mut sent), ToHost::Reply { result: Err(error), .. } if error.contains("권한")), "{method}");
         }
@@ -1629,5 +1663,40 @@ mod tests {
             assert_eq!(format!("{:?}", asked.await.unwrap()), expected);
         }
         assert!(mgr.questions.is_empty());
+    }
+
+    /// However the run ends, the server sees the end of its connection.
+    #[tokio::test]
+    async fn sockets_end_with_the_run() {
+        use tokio::io::AsyncReadExt;
+        let tmp = TempDir::new("sockets");
+        let (mut mgr, _events_rx, mut host_rx) = manager(&tmp);
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port();
+        for end in ["stop", "restart", "stopped", "died", "shutdown"] {
+            let (process, mut sent) = make_fake_process(2);
+            mgr.process = Some(process);
+            let allowed = json!({ "socket": ["127.0.0.1:*"] });
+            mgr.handle_start("demo".into(), loaded(allowed.clone()), None, oneshot::channel().0);
+            read_sent(&mut sent);
+            mgr.handle_host_line(2, request(1, "demo", "socket.connect", json!({ "id": 1, "host": "127.0.0.1", "port": port })));
+            let Some(HostMsg::StorageDone { proc_epoch, ext, run_id, host_id, result }) = host_rx.recv().await else { panic!("{end}") };
+            mgr.handle_storage_done(proc_epoch, ext, run_id, host_id, result);
+            assert!(matches!(read_sent(&mut sent), ToHost::Reply { id: 1, result: Ok(Value::Null) }), "{end}");
+            mgr.handle_host_line(2, request(2, "demo", "socket.read", json!({ "id": 1 })));
+            let mut peer = server.accept().await.unwrap().0;
+            match end {
+                "stop" => mgr.handle_stop("demo"),
+                "restart" => mgr.handle_start("demo".into(), loaded(allowed), None, oneshot::channel().0),
+                "stopped" => mgr.handle_host_line(2, ToApp::Stopped { ext: "demo".into(), error: "x".into() }),
+                "died" => mgr.handle_process_closed(2),
+                _ => mgr.shutdown().await,
+            }
+            let ended = tokio::time::timeout(Duration::from_secs(5), peer.read(&mut [0; 8])).await;
+            assert_eq!(ended.expect(end).unwrap(), 0, "{end}");
+            // The read's error, which is of a run that is over.
+            let Some(HostMsg::StorageDone { run_id: of, result: Err(_), .. }) = host_rx.recv().await else { panic!("{end}") };
+            assert_eq!(of, run_id);
+        }
     }
 }

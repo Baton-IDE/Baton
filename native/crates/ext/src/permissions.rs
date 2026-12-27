@@ -22,6 +22,8 @@ pub struct Permissions {
     pub editor_active: bool,
     /// Origins that requests may go to, see [`origin`]; [`origin::ASK`] for others the user is asked about.
     pub http: Vec<String>,
+    /// Servers that sockets may be opened to, written `host:port`; [`origin::ASK`] too.
+    pub socket: Vec<String>,
     /// Passwords, which Baton puts into requests without showing them.
     pub secrets: bool,
     /// Reading them as well.
@@ -39,7 +41,8 @@ impl Permissions {
                 "git.read" => all.git_read = flag(name, value)?,
                 "history.read" => all.history_read = flag(name, value)?,
                 "editor.active" => all.editor_active = flag(name, value)?,
-                "http" => all.http = origins(value)?,
+                "http" => all.http = addresses(name, value, origin::is_pattern)?,
+                "socket" => all.socket = addresses(name, value, origin::is_address_pattern)?,
                 "secrets" => all.secrets = flag(name, value)?,
                 "secrets.read" => all.secrets_read = flag(name, value)?,
                 _ => return Err(format!("이 버전의 Baton에 없는 권한이에요: {name}")),
@@ -56,7 +59,7 @@ impl Permissions {
 
     /// As in the manifest, without what isn't asked for.
     pub fn to_map(&self) -> Map<String, Value> {
-        let lists = [("files.read", &self.files_read), ("files.write", &self.files_write), ("http", &self.http)];
+        let lists = [("files.read", &self.files_read), ("files.write", &self.files_write), ("http", &self.http), ("socket", &self.socket)];
         let flags = [
             ("git.read", self.git_read),
             ("history.read", self.history_read),
@@ -99,6 +102,7 @@ impl Permissions {
             history_read: flags(self.history_read, other.history_read),
             editor_active: flags(self.editor_active, other.editor_active),
             http: lists(&self.http, &other.http),
+            socket: lists(&self.socket, &other.socket),
             secrets: flags(self.secrets, other.secrets),
             secrets_read: flags(self.secrets_read, other.secrets_read),
         }
@@ -122,8 +126,8 @@ fn patterns(name: &str, value: &Value) -> Result<Vec<String>, String> {
     })
 }
 
-fn origins(value: &Value) -> Result<Vec<String>, String> {
-    list(value, &|why| format!("http 권한의 주소가 올바르지 않아요: {why}"), |one| one == origin::ASK || origin::is_pattern(one))
+fn addresses(name: &str, value: &Value, right: fn(&str) -> bool) -> Result<Vec<String>, String> {
+    list(value, &|why| format!("{name} 권한의 주소가 올바르지 않아요: {why}"), |one| one == origin::ASK || right(one))
 }
 
 fn list(value: &Value, wrong: &dyn Fn(&str) -> String, right: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
@@ -155,7 +159,7 @@ mod tests {
     fn requests_are_read_and_checked() {
         let all = json!({
             "files.read": ["**/*.rs", "docs/**"], "files.write": ["TODO.md"], "git.read": true, "history.read": true, "editor.active": true,
-            "http": ["https://api.github.com", "ask"], "secrets": true, "secrets.read": true
+            "http": ["https://api.github.com", "ask"], "socket": ["localhost:*", "ask"], "secrets": true, "secrets.read": true
         });
         let read_all = read(all.clone()).unwrap();
         assert_eq!(read_all.files_read, ["**/*.rs", "docs/**"]);
@@ -165,6 +169,8 @@ mod tests {
         assert_eq!(read(json!({ "files.read": ["a", "a"] })).unwrap().files_read, ["a"]);
         for wrong in [
             json!({ "socket": true }),
+            json!({ "socket": ["https://a.b"] }),
+            json!({ "server": true }),
             json!({ "http": ["https://a.b/path"] }),
             json!({ "http": "ask" }),
             json!({ "git.read": "yes" }),

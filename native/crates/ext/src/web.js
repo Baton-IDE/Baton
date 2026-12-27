@@ -21,6 +21,7 @@
   const DataView_ = DataView;
 
   const defineProperty = Object_.defineProperty;
+  const freeze = Object_.freeze;
   const getOwnPropertyDescriptor = Object_.getOwnPropertyDescriptor;
   const getPrototypeOf = Object_.getPrototypeOf;
   const objectKeys = Object_.keys;
@@ -37,6 +38,7 @@
   const toWellFormed = String_.prototype.toWellFormed;
 
   const symIterator = Symbol_.iterator;
+  const symAsyncIterator = Symbol_.asyncIterator;
   const symToStringTag = Symbol_.toStringTag;
 
   const wmGet = WeakMap_.prototype.get;
@@ -46,6 +48,7 @@
   const arrPush = Array_.prototype.push;
   const arrSort = Array_.prototype.sort;
   const arrJoin = Array_.prototype.join;
+  const arrShift = Array_.prototype.shift;
 
   const strToLowerCase = String_.prototype.toLowerCase;
   const strToUpperCase = String_.prototype.toUpperCase;
@@ -1695,6 +1698,313 @@
       });
     });
   }
+
+  // ---------- sockets (`baton.socket`) ----------
+
+  const MAX_SOCKETS = 16;
+  // One `socket.write` carries at most this: a message holds 8 MB and Baton takes 5 MB.
+  const WRITE_PIECE = 1024 * 1024;
+  const SOCKET_CLOSED = "소켓이 닫혔어요.";
+
+  let nextSocketId = 1;
+  // Open or connecting.
+  let openSockets = 0;
+
+  function optionalString(value, name) {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== "string") throw new TypeError_(name + " must be a string");
+    return usv(value);
+  }
+
+  function tlsOptions(value) {
+    if (typeof value !== "object") throw new TypeError_("TLS options must be an object");
+    const verify = value.verify;
+    // Nothing but `false` itself may turn the check off.
+    if (verify !== undefined && typeof verify !== "boolean") throw new TypeError_("verify must be a boolean");
+    return {
+      servername: optionalString(value.servername, "servername"),
+      verify: verify !== false,
+      ca: optionalString(value.ca, "ca"),
+    };
+  }
+
+  // A throw inside an executor rejects its promise; nothing is sent then.
+  function connect(options) {
+    return new Promise_(function (resolve, reject) {
+      if (typeof options !== "object" || options === null) throw new TypeError_("connect requires { host, port }");
+      const host = options.host;
+      if (typeof host !== "string" || host.length === 0) throw new TypeError_("host must be a non-empty string");
+      const port = options.port;
+      if (typeof port !== "number" || port !== mathFloor(port) || port < 1 || port > 65535) {
+        throw new TypeError_("port must be an integer from 1 to 65535");
+      }
+      const tls = options.tls;
+      const secure =
+        tls === undefined || tls === null || tls === false ? null : tlsOptions(tls === true ? {} : tls);
+      let timeout = options.timeout;
+      if (timeout === undefined || timeout === null) {
+        timeout = null;
+      } else if (typeof timeout !== "number" || !isFinite_(timeout) || timeout < 0) {
+        throw new TypeError_("timeout must be a non-negative finite number");
+      } else {
+        timeout = mathFloor(timeout);
+      }
+      const signal = options.signal;
+      let signalSt = null;
+      if (signal !== undefined && signal !== null) {
+        signalSt = getSlot(signalState, signal);
+        if (!signalSt) throw new TypeError_("signal must be an AbortSignal");
+        if (signalSt.aborted) {
+          reject(signalSt.reason);
+          return;
+        }
+      }
+      if (openSockets >= MAX_SOCKETS) throw new Error_("소켓은 한 번에 16개까지 열 수 있어요.");
+
+      const id = nextSocketId++;
+      openSockets++;
+      let settled = false;
+      let unwatch = null;
+
+      function settle() {
+        if (settled) return false;
+        settled = true;
+        if (unwatch) unwatch();
+        return true;
+      }
+      function fail(err) {
+        if (!settle()) return;
+        openSockets--;
+        reject(err);
+      }
+
+      const params = { id: id, host: usv(host), port: port, tls: secure, timeout: timeout };
+      __bridge.request(
+        "socket.connect",
+        params,
+        function () {
+          if (settle()) resolve(makeSocket(id));
+        },
+        fail
+      );
+      if (signalSt && !settled) {
+        unwatch = addInternalAbort(signal, function () {
+          __bridge.send("socket.close", { id: id });
+          fail(signalSt.reason);
+        });
+      }
+    });
+  }
+
+  function makeSocket(id) {
+    let closed = false;
+    let ended = false;
+    // `read` has given null.
+    let over = false;
+    // What rejects the `read` and the `startTls` under way.
+    let reading = null;
+    let upgrading = null;
+    // Why a write failed: what follows a lost piece must not be sent.
+    let failure = null;
+    // Calls of `write` and `end` in order; the first is under way while `sending`.
+    const writes = [];
+    let sending = false;
+
+    function requireOpen() {
+      if (closed) throw new Error_(SOCKET_CLOSED);
+      if (upgrading) throw new Error_("TLS를 시작하는 중이에요.");
+    }
+    function requireWritable() {
+      requireOpen();
+      if (failure !== null) throw new Error_(failure);
+    }
+
+    function read() {
+      return new Promise_(function (resolve, reject) {
+        requireOpen();
+        if (reading) throw new Error_("이 소켓은 이미 읽고 있어요.");
+        if (over) {
+          resolve(null);
+          return;
+        }
+        reading = reject;
+        // After `close` the answer is for nobody.
+        __bridge.request(
+          "socket.read",
+          { id: id },
+          function (data) {
+            if (reading !== reject) return;
+            reading = null;
+            try {
+              if (data === null) {
+                over = true;
+                resolve(null);
+              } else {
+                resolve(__host.base64Decode(data.base64));
+              }
+            } catch (err) {
+              reject(err);
+            }
+          },
+          function (err) {
+            if (reading !== reject) return;
+            reading = null;
+            reject(err);
+          }
+        );
+      });
+    }
+
+    // Rejects all calls of `write` and `end` that wait.
+    function dropWrites(message) {
+      while (writes.length > 0) reflectApply(arrShift, writes, []).reject(new Error_(message));
+    }
+
+    // Sends the next piece, unless one is under way.
+    function pump() {
+      while (!sending && writes.length > 0) {
+        const op = writes[0];
+        let method = "socket.end";
+        let params = { id: id };
+        let length = 0;
+        if (op.sent < op.size) {
+          length = op.size - op.sent < WRITE_PIECE ? op.size - op.sent : WRITE_PIECE;
+          method = "socket.write";
+          try {
+            params.base64 = __host.base64Encode(new Uint8Array_(op.buffer, op.sent, length));
+          } catch (err) {
+            failure = "보내지 못했어요.";
+            reflectApply(arrShift, writes, []).reject(err);
+            dropWrites(failure);
+            return;
+          }
+        } else if (!op.end) {
+          reflectApply(arrShift, writes, []);
+          op.resolve();
+          continue;
+        }
+        sending = true;
+        __bridge.request(
+          method,
+          params,
+          function () {
+            if (closed) return;
+            sending = false;
+            op.sent += length;
+            op.end = false;
+            pump();
+          },
+          function (err) {
+            if (closed) return;
+            sending = false;
+            failure = err.message;
+            reflectApply(arrShift, writes, []).reject(err);
+            dropWrites(failure);
+          }
+        );
+      }
+    }
+
+    function write(data) {
+      return new Promise_(function (resolve, reject) {
+        requireWritable();
+        if (ended) throw new Error_("보내기를 끝낸 소켓이에요.");
+        // A copy: the script may change its buffer before the data is sent.
+        let bytes;
+        if (typeof data === "string") {
+          bytes = __host.utf8Encode(data);
+        } else {
+          const view = viewToUint8(data);
+          if (!view) throw new TypeError_("data must be a string, ArrayBuffer, or TypedArray");
+          bytes = __host.copyBytes(view);
+        }
+        const buffer = reflectApply(taBufferGet, bytes, []);
+        const size = reflectApply(taByteLengthGet, bytes, []);
+        reflectApply(arrPush, writes, [
+          { buffer: buffer, size: size, sent: 0, end: false, resolve: resolve, reject: reject },
+        ]);
+        pump();
+      });
+    }
+
+    function end() {
+      return new Promise_(function (resolve, reject) {
+        requireWritable();
+        // Another call only waits for the first.
+        reflectApply(arrPush, writes, [
+          { buffer: null, size: 0, sent: 0, end: !ended, resolve: resolve, reject: reject },
+        ]);
+        ended = true;
+        pump();
+      });
+    }
+
+    function startTls(options) {
+      return new Promise_(function (resolve, reject) {
+        const tls = tlsOptions(options === undefined || options === null ? {} : options);
+        requireWritable();
+        if (reading || writes.length > 0) throw new Error_("읽거나 보내는 중에는 TLS를 시작할 수 없어요.");
+        upgrading = reject;
+        __bridge.request(
+          "socket.startTls",
+          { id: id, servername: tls.servername, verify: tls.verify, ca: tls.ca },
+          function () {
+            if (upgrading !== reject) return;
+            upgrading = null;
+            resolve();
+          },
+          function (err) {
+            if (upgrading !== reject) return;
+            upgrading = null;
+            reject(err);
+          }
+        );
+      });
+    }
+
+    function close() {
+      if (closed) return;
+      closed = true;
+      openSockets--;
+      __bridge.send("socket.close", { id: id });
+      if (reading) reading(new Error_(SOCKET_CLOSED));
+      if (upgrading) upgrading(new Error_(SOCKET_CLOSED));
+      reading = null;
+      upgrading = null;
+      dropWrites(SOCKET_CLOSED);
+    }
+
+    // Reads to the end; a loop left before that closes the socket.
+    async function* chunks() {
+      let done = false;
+      try {
+        for (;;) {
+          const chunk = await read();
+          if (chunk === null) {
+            done = true;
+            return;
+          }
+          yield chunk;
+        }
+      } finally {
+        if (!done) close();
+      }
+    }
+
+    return freeze({
+      read: read,
+      write: write,
+      startTls: startTls,
+      end: end,
+      close: close,
+      get closed() {
+        return closed;
+      },
+      [symAsyncIterator]: chunks,
+    });
+  }
+
+  __bridge.connect = connect;
 
   // ---------- Expose globals (writable, configurable, enumerable like setTimeout) ----------
 
