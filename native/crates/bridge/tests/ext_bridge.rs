@@ -9,19 +9,25 @@ use baton_bridge::{Backend, Dirs, ExtEvent};
 use baton_ext::protocol::Call;
 use serde_json::json;
 
+/// Where the helper writes its process id. It starts in the system's temp folder but without the variables that name it
+/// (on Windows `temp_dir()` is another folder there), so it goes by its current folder.
 fn pid_file_path() -> PathBuf {
+    pid_file_in(&std::env::temp_dir())
+}
+
+fn pid_file_in(dir: &Path) -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_default();
     let mut hash: u64 = 14695981039346656037;
     for b in exe.to_string_lossy().as_bytes() {
         hash ^= u64::from(*b);
         hash = hash.wrapping_mul(1099511628211);
     }
-    std::env::temp_dir().join(format!("baton-ext-bridge-host-{hash:016x}.pid"))
+    dir.join(format!("baton-ext-bridge-host-{hash:016x}.pid"))
 }
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--extension-host") {
-        let _ = std::fs::write(pid_file_path(), std::process::id().to_string());
+        let _ = std::fs::write(pid_file_in(&std::env::current_dir().unwrap_or_default()), std::process::id().to_string());
         baton_ext::host::install_language();
         baton_ext::host::run();
     }

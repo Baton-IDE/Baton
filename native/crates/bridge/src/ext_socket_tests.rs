@@ -83,6 +83,20 @@ impl Demo {
         self.call("socket.write", write(id, data)).await
     }
 
+    /// Writes until the system takes no more, and gives the write that waits.
+    /// Windows takes a whole write at once, however large, so the first may not wait.
+    async fn write_until_full(&mut self, id: u64) -> oneshot::Receiver<Result<Value, String>> {
+        let data = vec![0; 4_000_000];
+        for _ in 0..20 {
+            let mut answer = self.ask("socket.write", write(id, &data));
+            match tokio::time::timeout(Duration::from_millis(500), &mut answer).await {
+                Ok(result) => assert_eq!(result.unwrap(), Ok(Value::Null)),
+                Err(_) => return answer,
+            }
+        }
+        panic!("no write had to wait");
+    }
+
     async fn read(&mut self, id: u64) -> Result<Option<Vec<u8>>, String> {
         self.call("socket.read", json!({ "id": id })).await.map(bytes)
     }
@@ -247,7 +261,8 @@ async fn all_end_when_the_extension_stops() {
     let mut demo = Demo::new("stop", &["localhost:*"]).await;
     let mut peers = vec![demo.open(1).await, demo.open(2).await, demo.open(3).await, demo.open(4).await];
     let mut waiting = vec![demo.ask("socket.read", json!({ "id": 2 }))];
-    waiting.extend((0..2).map(|_| demo.ask("socket.write", write(3, &vec![0; 4_000_000]))));
+    waiting.push(demo.write_until_full(3).await);
+    waiting.push(demo.ask("socket.write", write(3, &vec![0; 4_000_000])));
     waiting.push(demo.ask("socket.startTls", json!({ "id": 4 })));
     waiting.push(demo.ask("socket.connect", demo.params(5, "localhost", json!({}))));
     peers.push(demo.server.accept().await.unwrap().0);
