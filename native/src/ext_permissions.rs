@@ -34,6 +34,7 @@ const KINDS: &[Kind] = &[
     Kind { id: "editor.active", icon: IconName::Eye, words: "지금 보는 파일의 이름을 알아요", risky: false },
     Kind { id: "http", icon: IconName::Globe, words: "인터넷으로 요청을 보내요", risky: true },
     Kind { id: "socket", icon: IconName::Plug, words: "서버에 직접 연결해요(데이터베이스 등)", risky: true },
+    Kind { id: "ipc", icon: IconName::Cable, words: "이 컴퓨터에 켜진 앱과 연결해요", risky: false },
     Kind { id: "server", icon: IconName::Server, words: "이 컴퓨터에서만 열리는 웹 서버를 켜요", risky: false },
     Kind { id: "secrets", icon: IconName::Key, words: "비밀번호를 보관하고 요청에 넣어요", risky: false },
     Kind { id: "secrets.read", icon: IconName::KeyRound, words: "보관한 비밀번호의 내용을 읽어요", risky: true },
@@ -74,12 +75,20 @@ pub fn rows(permissions: &Permissions) -> Vec<Row> {
         let mut paths: Vec<_> = value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
         let asks = matches!(&id[..], "http" | "socket") && paths.iter().any(|path| path == origin::ASK);
         paths.retain(|path| !(asks && path == origin::ASK));
+        if id == "ipc" {
+            paths.iter_mut().for_each(|app| *app = app_name(app).to_owned());
+        }
         let part = Permissions::read_granted(&Map::from_iter([(id.clone(), value)]));
         let (icon, risky) = kind.map_or((IconName::TriangleAlert, true), |kind| (kind.icon, kind.risky));
         let words = kind.map_or_else(|| id.clone().into(), |kind| kind.words.into());
         Row { id, icon, words, risky, paths, asks, part }
     };
     known.into_iter().chain(unknown).map(row).collect()
+}
+
+/// How an app of `ipc` calls itself.
+fn app_name(app: &str) -> &str {
+    if app == "discord" { "Discord" } else { app }
 }
 
 /// Whether something of the folder can be read.
@@ -89,7 +98,7 @@ fn reads(permissions: &Permissions) -> bool {
 
 /// Whether what is in the files can be sent somewhere.
 fn leaks(permissions: &Permissions) -> bool {
-    reads(permissions) && !(permissions.http.is_empty() && permissions.socket.is_empty())
+    reads(permissions) && !(permissions.http.is_empty() && permissions.socket.is_empty() && permissions.ipc.is_empty())
 }
 
 /// That what is in the files can be sent somewhere, if it can.
@@ -268,6 +277,7 @@ mod tests {
             editor_active: true,
             http: list(&["https://api.github.com", "ask"]),
             socket: list(&["localhost:*", "ask"]),
+            ipc: list(&["discord"]),
             server: true,
             secrets: true,
             secrets_read: true,
@@ -337,8 +347,10 @@ mod tests {
         let read = Permissions { files_read: list(&["a"]), ..Permissions::default() };
         let write = Permissions { files_write: list(&["a"]), ..Permissions::default() };
         let socket = Permissions { socket: list(&["a.b:1"]), ..Permissions::default() };
+        let ipc = Permissions { ipc: list(&["discord"]), ..Permissions::default() };
+        assert_eq!(rows(&ipc)[0].paths, ["Discord"]);
         for reads in [&git, &history, &read] {
-            assert!(leaks(&reads.with(&socket)));
+            assert!(leaks(&reads.with(&socket)) && leaks(&reads.with(&ipc)));
             assert!(!leaks(reads) && leaks(&reads.with(&http)) && everywhere(reads).is_some());
         }
         assert!(!leaks(&write.with(&http)) && everywhere(&write).is_some());

@@ -26,6 +26,7 @@ mod ext;
 mod ext_access;
 mod ext_ask;
 mod ext_http;
+mod ext_ipc;
 mod ext_net;
 mod ext_secrets;
 mod ext_server;

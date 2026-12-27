@@ -1,6 +1,6 @@
 # 코드 확장 설계 (제안)
 
-상태: **만드는 중(4단계 끝, 5단계 중 웹 요청, 비밀번호, 소켓, 로컬 웹 서버 끝, 다음은 `ipc`).** 외부에 공개하기 전까지 형식이 바뀔 수 있어요.
+상태: **만드는 중(4단계 끝, 5단계 중 웹 요청, 비밀번호, 소켓, 로컬 웹 서버, 앱 연결 끝, 다음은 `background`).** 외부에 공개하기 전까지 형식이 바뀔 수 있어요.
 지금 동작하는 확장(테마, 아이콘, 언어 서버)은 [README.md](README.md)에 있어요.
 
 ## 목표
@@ -135,7 +135,7 @@ baton.commands.on("refresh", () => baton.views.refresh("todos"));
 | `http` | 적은 주소에 요청(`["https://api.github.com"]`). `"ask"`면 사용자가 정한 주소로 보내고 **새 주소마다 Baton이 물어봄** | "다음 사이트와 통신해요: …" 또는 "입력한 주소로 요청을 보내요" | 높음 |
 | `socket` | TCP/TLS 연결. 주소마다 Baton이 물어봄. DB처럼 HTTP가 아닌 통신을 확장이 직접 구현 | "허락한 서버에 직접 연결해요" | 높음 |
 | `server` | 이 컴퓨터에서만 열리는 서버(`127.0.0.1`). 요청은 확장이 답하거나 폴더의 파일을 보여줌 | "이 컴퓨터에서만 열리는 웹 서버를 켜요" | 보통 |
-| `ipc` | Baton이 허용한 로컬 앱 연결만(처음에는 `discord`) | "Discord 앱과 연결해요" | 보통 |
+| `ipc` | Baton이 허용한 로컬 앱 연결만(처음에는 `discord`) | "이 컴퓨터에 켜진 앱과 연결해요: Discord" | 보통 |
 | `secrets` | 비밀번호를 운영체제의 키 저장소에 보관 | "비밀번호를 보관해요" | 보통 |
 | `editor.active` | 지금 연 파일의 이름과 언어, 폴더 이름(내용은 아님) | "지금 연 파일 이름을 알아요" | 보통 |
 | `background` | 화면이 없어도 계속 동작 | "Baton이 켜져 있는 동안 계속 동작해요" | 보통 |
@@ -252,6 +252,22 @@ await baton.ui.openUrl(server.url); // 기본 브라우저로 열기
 - 브라우저는 쿠키를 포트별로 나누지 않아서, `fetch`에 이 컴퓨터의 다른 개발 서버가 둔 쿠키가 보일 수 있어요. 구별할 방법이 없어 그대로 넘기고 가이드에 적어요.
 - `ui.openUrl(url)`은 권한이 필요 없어요. 자기가 연 서버는 바로 열고, 다른 `http(s)` 주소는 Baton이 주소를 보여주며 매번 물어봐요(주소에 내용을 실어 보낼 수 있어서). 열면 `true`, 취소하면 `false`.
 
+### 이 컴퓨터의 앱과 연결하기 (api 1)
+**권한.** `ipc`는 연결할 앱의 목록이고, Baton이 아는 이름만 돼요(`baton_ext::permissions::IPC_APPS`, 지금은 `"discord"`). 경로는 적을 수 없고 `"ask"`도 없어요.
+
+```js
+const app = await baton.ipc.connect("discord", { timeout: 5_000, signal });
+await app.write(bytes); const chunk = await app.read(); await app.end(); app.close(); // 소켓과 같음. startTls만 없음
+```
+
+- 어디에 연결할지는 Baton이 정해요. Discord는 Windows면 `\\.\pipe\discord-ipc-0`~`9`, 그 밖에는 `$XDG_RUNTIME_DIR`, `$TMPDIR`, `$TMP`, `$TEMP`, `/tmp`와 그 아래의
+  Flatpak, Snap 폴더(`app/com.discordapp.Discord`, `snap.discord`)의 `discord-ipc-0`~`9` 가운데 처음 연결되는 것이에요.
+- 소켓 파일의 주인과 받는 프로그램의 사용자가 나(또는 root)일 때만 연결해요. 여럿이 쓰는 컴퓨터의 `/tmp`에 다른 사람이 가짜를 둘 수 있기 때문이에요.
+  Windows에서는 파이프의 주인을 아직 확인하지 않아요(이름을 먼저 차지한 다른 사용자와 연결될 수 있음).
+- 앱이 꺼져 있으면 `Discord가 켜져 있지 않아요.` 오류예요. 앱이 다시 켜졌을 때 연결하는 것은 확장이 해요(가이드에 예제).
+- 주고받는 내용은 Baton이 보지 않아요. Discord는 로그인이 필요한 일을 자기 창에서 사용자에게 따로 물어봐요.
+- 소켓과 번호, 한도(16개, 합쳐서)를 함께 써요. 확장이 멈추면 닫혀요.
+
 **도우미와 주고받는 요청** (`ToApp::Request`)
 
 | 요청 | 내용 | 답 |
@@ -268,6 +284,7 @@ await baton.ui.openUrl(server.url); // 기본 브라우저로 열기
 | `socket.startTls` | `{ id, servername, verify, ca }` | `null` |
 | `socket.end` | `{ id }` | `null` |
 | `socket.close` | `{ id }`. 연결 중인 것도 취소 | `null`. 모르는 번호여도 됨 |
+| `ipc.connect` | `{ id, app, timeout }`. `id`는 소켓 번호와 같은 줄에서 정함. 그 뒤로는 `socket.read`, `socket.write`, `socket.end`, `socket.close`를 그대로 씀(`ipc` 권한만 있어도 됨). `socket.startTls`는 오류 | `null` |
 | `server.start` | `{ id, port, files: null \| { dir, fallback }, fetch }`. `id`는 도우미가 정하는 서버 번호(실행 중 다시 쓰지 않음), `port`와 `fallback`은 없으면 `null`, `fetch`는 함수가 있는지(`true`/`false`) | `{ port }` |
 | `server.respond` | `{ request, response: null \| { status, statusText, headers: [[이름, 값]], body: null \| { text } \| { base64 } } }`. `null`은 "내 것이 아님". 함수가 오류를 던지면 `{ request, error: true }` → 500 | `null`. 이미 끝난 요청이어도 됨 |
 | `server.close` | `{ id }` | `null`. 모르는 번호여도 됨 |
@@ -314,7 +331,7 @@ Baton이 만들 확장이 아니라, 일반 도구만으로 만들 수 있는지
 2. **만드는 환경(끝)**: 폴더에서 확장 불러오기와 자동 다시 불러오기, 기록, TypeScript 타입, 시작용 예제, 개발 가이드.
 3. **권한**: 설치 화면, `files.read`, `files.write`, `editor.active`, `git.read`, `history.read`.
 4. **화면**: `form`, `code`, `table`, `split`, `markdown`.
-5. **연결**: `http`, `secrets`, `socket`, `server`(끝), 이어서 `ipc`, `background`.
+5. **연결**: `http`, `secrets`, `socket`, `server`, `ipc`(끝), 이어서 `background`.
    npm 패키지를 덜 고치고 쓰도록 웹 표준 `fetch`와 Node `net`/`tls`를 흉내 내는 호환 모듈도 검토해요(어떤 패키지까지 되는지 시험).
 6. **공개**: 예로 든 네 가지를 작은 예제로 만들어 부족한 점을 고친 뒤, 형식을 고정하고 외부 확장을 받아요.
 

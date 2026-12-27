@@ -755,6 +755,13 @@
     },
   });
 
+  // Local apps are reached the same way; it sets `webBridge.connectIpc`.
+  const ipcObj = freeze({
+    connect: function (app, opts) {
+      return webBridge.connectIpc(app, opts);
+    },
+  });
+
   // Web servers are there too; it sets `webBridge.startServer` and `webBridge.serveRequest`.
   const serverObj = freeze({
     start: function (opts) {
@@ -775,6 +782,7 @@
     history: historyObj,
     secrets: secretsObj,
     socket: socketObj,
+    ipc: ipcObj,
     server: serverObj,
   });
 

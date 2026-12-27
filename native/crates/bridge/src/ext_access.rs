@@ -80,6 +80,7 @@ impl Access {
             "history.read" => self.allowed.history_read,
             "editor.active" => self.allowed.editor_active,
             "socket" => !self.allowed.socket.is_empty(),
+            "ipc" => !self.allowed.ipc.is_empty(),
             "server" => self.allowed.server,
             "http" => !self.allowed.http.is_empty(),
             "secrets" => self.allowed.secrets || self.allowed.secrets_read,

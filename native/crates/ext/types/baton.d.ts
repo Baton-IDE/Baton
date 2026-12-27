@@ -871,31 +871,59 @@ interface SocketOptions {
   signal?: AbortSignal | null;
 }
 
-/** 서버와 연결한 소켓이에요. `baton.socket.connect`로만 만들어요. 다 쓰면 꼭 `close`하세요. */
-interface Socket {
+/**
+ * 열어 둔 연결이에요. `baton.ipc.connect`가 주는 것이고, {@link Socket}도 이것에 `startTls`를 더한 거예요.
+ * 다 쓰면 꼭 `close`하세요.
+ */
+interface IpcConnection {
   /** 지금까지 도착한 것을 64 KB까지 받아요. 상대가 보내기를 끝냈으면 `null`이에요. 한 번에 하나만 부를 수 있어요. */
   read(): Promise<Uint8Array | null>;
   /** 부른 순서대로 보내요. 글은 UTF-8로 바꿔요. 다 보내면 끝나요. */
   write(data: string | BufferSource): Promise<void>;
-  /** 평문 연결을 암호화 연결로 바꿔요. 읽거나 보내는 중에는 부를 수 없어요. */
-  startTls(options?: TlsOptions): Promise<void>;
   /** 앞의 `write`를 마치고 더 보내지 않는다고 알려요. 받기는 계속할 수 있어요. */
   end(): Promise<void>;
   /** 닫아요. 기다리던 `read`와 `write`는 오류로 끝나요. 여러 번 불러도 돼요. */
   close(): void;
   /** `close`를 불렀으면 `true`예요. */
   readonly closed: boolean;
-  /** `for await`로 끝까지 읽어요. 중간에 나가면(`break`, `return`, 오류) 소켓을 닫아요. */
+  /** `for await`로 끝까지 읽어요. 중간에 나가면(`break`, `return`, 오류) 연결을 닫아요. */
   [Symbol.asyncIterator](): AsyncIterableIterator<Uint8Array>;
+}
+
+/** 서버와 연결한 소켓이에요. `baton.socket.connect`로만 만들어요. 다 쓰면 꼭 `close`하세요. */
+interface Socket extends IpcConnection {
+  /** 평문 연결을 암호화 연결로 바꿔요. 읽거나 보내는 중에는 부를 수 없어요. */
+  startTls(options?: TlsOptions): Promise<void>;
 }
 
 /** `socket` 권한이 필요해요. */
 interface BatonSocket {
   /**
    * 서버에 TCP로 연결해요. extension.json의 `socket` 권한에 적은 주소이거나 사용자가 허락한 주소여야 해요.
-   * 소켓은 한 번에 16개까지예요.
+   * 소켓은 {@link BatonIpc}의 연결과 합쳐 한 번에 16개까지예요.
    */
   connect(options: SocketOptions): Promise<Socket>;
+}
+
+/** Baton이 아는, 이 컴퓨터의 앱 이름이에요. */
+type IpcApp = "discord";
+
+/** `baton.ipc.connect`의 설정이에요. */
+interface IpcOptions {
+  /** 연결을 기다릴 최대 시간(밀리초)이에요. 기본값은 30,000이고 최대 120,000이에요. */
+  timeout?: number;
+  /** 연결하는 동안 취소할 때 써요. 연결한 뒤에는 아무 일도 하지 않아요. */
+  signal?: AbortSignal | null;
+}
+
+/** `ipc` 권한이 필요해요. */
+interface BatonIpc {
+  /**
+   * 이 컴퓨터에 켜진 앱과 연결해요. extension.json의 `ipc` 권한에 적은 앱이어야 해요.
+   * 어디로 연결할지는 Baton이 정해요. 앱이 꺼져 있으면 오류예요.
+   * 열어 둔 연결은 소켓과 합쳐 한 번에 16개까지예요.
+   */
+  connect(app: IpcApp, options?: IpcOptions): Promise<IpcConnection>;
 }
 
 /** 서버가 보여줄 폴더예요. */
@@ -955,6 +983,7 @@ interface BatonApi {
   readonly secrets: BatonSecrets;
   readonly socket: BatonSocket;
   readonly server: BatonServer;
+  readonly ipc: BatonIpc;
 }
 
 /** 확장 페이지의 "기록"에 남겨요. 마지막 200개가 보이고, 하나에 1,000자까지 한 줄로 나와요. */

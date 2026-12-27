@@ -11,7 +11,7 @@
 - **탭 화면**: 파일처럼 본문에 열려요. 같은 화면을 여러 탭으로 열 수 있어요.
 - **명령**: 버튼, 행, 메뉴, 명령 팔레트에서 실행해요.
 - 그 안에서 값 저장하기, 알림과 대화 상자 띄우기, 폴더의 파일을 편집기로 열기를 할 수 있어요.
-- 사용자가 [허락](#권한)하면 폴더의 파일을 읽고 바꾸기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기, [웹 요청 보내기](#웹-요청과-비밀번호), [서버에 직접 연결하기](#서버에-직접-연결하기소켓), [이 컴퓨터에 웹 서버 열기](#로컬-웹-서버)도 할 수 있어요.
+- 사용자가 [허락](#권한)하면 폴더의 파일을 읽고 바꾸기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기, [웹 요청 보내기](#웹-요청과-비밀번호), [서버에 직접 연결하기](#서버에-직접-연결하기소켓), [이 컴퓨터에 웹 서버 열기](#로컬-웹-서버), [이 컴퓨터의 앱과 연결하기](#이-컴퓨터의-앱과-연결하기)도 할 수 있어요.
 
 확장은 **무엇을 보여줄지만 데이터로** 돌려주고, 그리는 일은 Baton이 해요. 그래서 HTML이나 CSS는 없고, 어떤 테마에서도 Baton과 어울려요.
 
@@ -550,6 +550,7 @@ baton.commands.on("save", (args, { values }) => console.log(args, values.name ??
 | `secrets.read` | `true` | 보관한 비밀번호의 값 읽기 |
 | `socket` | 주소 목록 | 그 서버에 TCP/TLS로 직접 연결하기([적는 방법](#서버에-직접-연결하기소켓)) |
 | `server` | `true` | 이 컴퓨터에서만 접속하는 [웹 서버](#로컬-웹-서버) 열기 |
+| `ipc` | 앱 이름 목록(지금은 `"discord"`) | 이 컴퓨터에 켜 둔 [그 앱과 연결하기](#이-컴퓨터의-앱과-연결하기) |
 
 - 경로 패턴은 열린 폴더부터 `/`로 나눠 적어요. `**`는 모든 파일이에요. 목록 하나에 50개까지, 하나에 200자까지예요.
 - `"files.read": ["**"]`처럼 전부 요청하지 말고 **필요한 파일만** 적으세요. 사용자는 적힌 그대로를 보고 허락할지 정해요.
@@ -977,7 +978,7 @@ async function connectPostgres() {
 
 ### 다 쓰면 닫기
 
-- 소켓은 확장마다 16개까지예요. 상대가 연결을 끝냈거나 오류가 났어도 `close`를 불러야 자리가 나요. 예제처럼 `finally`에서 닫으세요.
+- 소켓은 [앱 연결](#이-컴퓨터의-앱과-연결하기)과 합쳐 확장마다 16개까지예요. 상대가 연결을 끝냈거나 오류가 났어도 `close`를 불러야 자리가 나요. 예제처럼 `finally`에서 닫으세요.
 - 확장이 멈추면(끄기, 업데이트, 다시 불러오기, Baton 닫기) 모두 닫혀요.
 
 ### 비밀번호로 로그인하기
@@ -1116,6 +1117,208 @@ baton.commands.on("startApi", async () => {
 - 요청의 본문과 답의 본문은 5 MB까지이고, `fetch`는 30초 안에 답해야 해요(넘으면 504). 한 번에 32개까지 답하고 나머지는 기다려요.
 - 웹소켓과 스트리밍은 아직 없어요.
 
+## 이 컴퓨터의 앱과 연결하기
+
+`baton.ipc.connect("discord")`는 이 컴퓨터에 켜 둔 앱과 연결해요. `extension.json`의 `ipc` 권한에 앱의 이름을 적어야 해요.
+
+- **Baton이 아는 앱만** 돼요. 지금은 `"discord"`뿐이에요. 주소나 파일 경로는 적을 수 없고, 어디로 연결할지는 Baton이 정해요.
+- Docker처럼 연결하면 프로그램을 실행할 수 있게 되는 것에는 앞으로도 연결하지 않아요.
+- 받는 것은 [소켓](#보내고-받기)과 같이 `read`, `write`, `for await`, `end`, `close`, `closed`로 써요. `startTls`는 없어요. 주고받는 약속(규약)은 확장이 직접 구현해요.
+- 앱이 꺼져 있으면 `connect`가 오류를 던져요.
+- Windows에서는 `end`를 불러도 상대가 끝을 알지 못해요. 끝낼 때는 `close`를 부르세요.
+- 소켓과 합쳐 확장마다 16개까지고, 확장이 멈추면 모두 닫혀요.
+
+### 예제: Discord 활동 표시
+
+먼저 [Discord 개발자 사이트](https://discord.com/developers/applications)에서 애플리케이션을 만들고, 그 **Application ID**를 `CLIENT_ID`에 적으세요.
+비밀이 아니라서 코드에 적어도 돼요. Discord의 RPC 문서에는 승인받지 않은 애플리케이션을 쓸 수 있는 사람에 대한 제한(테스터 목록)이 있으니,
+다른 사람에게 나눠 주기 전에 확인하세요. 로그인이나 승인이 필요한 일은 Discord가 자기 창에서 사용자에게 따로 물어봐요.
+
+Discord와는 **프레임** 단위로 주고받아요. 종류(`op`, 부호 없는 32비트, 리틀 엔디언), 본문의 바이트 수(같은 형식), UTF-8로 적은 JSON 순서예요.
+
+| `op` | 뜻 |
+| --- | --- |
+| 0 | 인사 `{ v: 1, client_id }`. 연결하면 먼저 보내요. 답으로 `READY` 사건이 와요 |
+| 1 | 명령과 답 |
+| 2 | 닫기 |
+| 3 / 4 | ping과 pong. ping이 오면 같은 본문으로 pong을 보내요 |
+
+`read` 한 번에 프레임의 일부만 오거나 여러 개가 붙어 올 수 있어요. 길이는 글자 수가 아니라 바이트 수이고, 받은 길이는 그대로 믿지 말고 한도를 두세요.
+
+```json
+{
+  "id": "discord-activity",
+  "name": "Discord 활동 표시",
+  "version": "0.1.0",
+  "contributes": {
+    "code": { "api": 1, "main": "main.js", "permissions": { "ipc": ["discord"], "editor.active": true } },
+    "views": [{ "id": "main", "title": "Discord", "icon": "message-square" }]
+  }
+}
+```
+
+```js
+const CLIENT_ID = "123456789012345678"; // 내 애플리케이션의 Application ID
+// SET_ACTIVITY는 활동을 보이는 프로그램의 번호를 받아요. 확장은 Baton의 번호를 알 수 없어서 임의의 숫자를 적어요.
+const PID = 1;
+const OP = { hello: 0, frame: 1, close: 2, ping: 3, pong: 4 };
+const MAX_BODY = 64 * 1024; // 이보다 긴 답은 받지 않아요.
+const started = Math.floor(Date.now() / 1000); // 초 단위
+
+// 둘 다 사용자가 켜기 전까지 꺼 둬요.
+let share = false;
+let showFile = false;
+/** @type {string | null} */
+let fileName = null;
+/** @type {IpcConnection | null} */
+let discord = null;
+let ready = false;
+let running = false;
+let scheduled = false;
+let lastSent = 0;
+let nonce = 0;
+
+/** @param {number} op @param {Uint8Array} body */
+function frame(op, body) {
+  const bytes = new Uint8Array(8 + body.length);
+  const header = new DataView(bytes.buffer);
+  header.setUint32(0, op, true);
+  header.setUint32(4, body.length, true);
+  bytes.set(body, 8);
+  return bytes;
+}
+
+/** 조각난 것은 모으고, 붙어 온 것은 나눠요. @param {IpcConnection} app */
+async function* frames(app) {
+  let rest = new Uint8Array(0);
+  for await (const chunk of app) {
+    const joined = new Uint8Array(rest.length + chunk.length);
+    joined.set(rest);
+    joined.set(chunk, rest.length);
+    rest = joined;
+    while (rest.length >= 8) {
+      const header = new DataView(rest.buffer, rest.byteOffset);
+      const length = header.getUint32(4, true);
+      if (length > MAX_BODY) throw new Error("Discord의 답이 너무 커요.");
+      if (rest.length < 8 + length) break;
+      yield { op: header.getUint32(0, true), body: rest.subarray(8, 8 + length) };
+      rest = rest.subarray(8 + length);
+    }
+  }
+}
+
+/** @param {IpcConnection} app @param {number} op @param {object} message */
+const send = (app, op, message) => app.write(frame(op, new TextEncoder().encode(JSON.stringify(message))));
+
+/** `activity` 없이 보내면 활동을 지워요. @param {IpcConnection} app @param {object} [activity] */
+const setActivity = (app, activity) =>
+  send(app, OP.frame, { cmd: "SET_ACTIVITY", args: { pid: PID, activity }, nonce: String(++nonce) });
+
+// 파일을 빠르게 넘겨도 5초에 한 번만, 보낼 때의 값으로 보내요.
+function update() {
+  if (scheduled) return;
+  scheduled = true;
+  setTimeout(() => {
+    scheduled = false;
+    if (!share || !ready || !discord) return;
+    lastSent = Date.now();
+    const state = showFile && fileName ? fileName.slice(0, 100) : undefined;
+    const activity = { details: "Baton에서 작업 중", state, timestamps: { start: started } };
+    setActivity(discord, activity).catch((error) => console.warn(error));
+  }, Math.max(0, lastSent + 5000 - Date.now()));
+}
+
+// 켜 둔 동안 연결을 지켜요.
+async function run() {
+  if (running) return;
+  running = true;
+  while (share) {
+    /** @type {IpcConnection | null} */
+    let app = null;
+    try {
+      app = await baton.ipc.connect("discord", { timeout: 5000 });
+      if (!share) break; // 연결하는 동안 껐어요.
+      discord = app;
+      await send(app, OP.hello, { v: 1, client_id: CLIENT_ID });
+      for await (const { op, body } of frames(app)) {
+        if (op === OP.ping) await app.write(frame(OP.pong, body));
+        if (op === OP.close) {
+          console.warn("Discord가 닫았어요:", new TextDecoder().decode(body));
+          break;
+        }
+        if (op !== OP.frame) continue;
+        const { evt, data } = JSON.parse(new TextDecoder().decode(body));
+        if (evt === "READY") {
+          ready = true;
+          update();
+        } else if (evt === "ERROR") {
+          console.warn("Discord:", data?.message);
+        }
+      }
+    } catch (error) {
+      if (share) console.log(String(error)); // Discord가 꺼져 있을 때도 여기로 와요.
+    } finally {
+      ready = false;
+      discord = null;
+      app?.close();
+    }
+    // Discord를 나중에 켜거나 껐다 켜도 다시 연결해요. 쉬지 않고 시도하면 안 돼요.
+    if (share) await new Promise((resolve) => setTimeout(() => resolve(null), 15_000));
+  }
+  running = false;
+}
+
+/** @param {ActiveFile | null} file */
+const nameOf = (file) => file?.path.split("/").pop() ?? null;
+
+baton.editor.onChange((file) => {
+  fileName = nameOf(file);
+  update();
+});
+
+const loaded = (async () => {
+  share = (await baton.storage.get("share")) === true;
+  showFile = (await baton.storage.get("showFile")) === true;
+  fileName = nameOf(await baton.editor.active().catch(() => null));
+  run();
+})();
+
+baton.views.provide("main", async () => {
+  await loaded;
+  const change = { command: "choose" };
+  return {
+    body: {
+      type: "form",
+      fields: [
+        { type: "note", text: "켜면 Discord의 다른 사람에게 활동이 보여요. 파일 이름을 켜면 이름도 보여요." },
+        { type: "check", id: "share", label: "Discord에 활동 표시", value: share, change },
+        { type: "check", id: "showFile", label: "지금 연 파일의 이름도 보여주기", value: showFile, change },
+      ],
+    },
+  };
+});
+
+baton.commands.on("choose", async (args, { values }) => {
+  share = values.share === true;
+  showFile = values.showFile === true;
+  await baton.storage.set("share", share);
+  await baton.storage.set("showFile", showFile);
+  if (share) {
+    run();
+    update();
+  } else if (discord) {
+    // 활동을 지우고 닫아요.
+    const app = discord;
+    if (ready) await setActivity(app).catch((error) => console.warn(error));
+    app.close();
+  }
+});
+```
+
+- 지금은 확장의 **화면을 보거나 명령을 실행해야** 확장이 [시작해요](#언제-시작하고-멈추나요). 그래서 Baton을 켠 뒤 이 화면을 한 번 열어야 해요.
+  화면 없이 저절로 시작하는 권한(`background`)은 나중에 생겨요.
+- 파일 이름에도 알리고 싶지 않은 것이 담길 수 있어요. 예제처럼 사용자가 직접 켜게 하세요.
+
 ## 알림과 대화 상자
 
 모두 앞에 확장 이름이 붙어요. 대화 상자는 열린 폴더가 있을 때만 쓸 수 있어요.
@@ -1216,10 +1419,10 @@ const stop = baton.workspace.onChange((name) => {
 | `fetch`의 보내는 본문 / 받는 본문 | 5 MB / 5 MB | 요청이 실패해요 |
 | 동시에 보내는 `fetch` | 6개 | 순서대로 기다려요 |
 | `fetch`의 `timeout` | 기본 30초, 최대 120초 | 요청이 실패해요 |
-| `socket.connect`의 `timeout` | 기본 30초, 최대 120초 | 연결이 실패해요 |
-| 열었거나 연결 중인 소켓 | 16개 | `connect`가 실패해요 |
-| 소켓의 `read` 한 번 | 64 KB | 나머지는 다음 `read`에 와요 |
-| 소켓의 `write` | 1 MB씩 나눠 보냄 | 크기는 메모리 한도 안에서 자유예요 |
+| `socket.connect`, `ipc.connect`의 `timeout` | 기본 30초, 최대 120초 | 연결이 실패해요 |
+| 열었거나 연결 중인 소켓과 앱 연결 | 합쳐서 16개 | `connect`가 실패해요 |
+| 소켓과 앱 연결의 `read` 한 번 | 64 KB | 나머지는 다음 `read`에 와요 |
+| 소켓과 앱 연결의 `write` | 1 MB씩 나눠 보냄 | 크기는 메모리 한도 안에서 자유예요 |
 | 열었거나 여는 중인 서버 | 4개 | `start`가 실패해요 |
 | 서버가 한 번에 답하는 `fetch` | 32개 | 순서대로 기다려요 |
 | 서버의 `fetch`가 받는 본문 / 답하는 본문 | 5 MB / 5 MB | 요청이 거절돼요 / 500이에요 |
@@ -1281,7 +1484,7 @@ Baton은 시작 파일 하나만 실행하고, `import`와 `require`로 다른 �
 
 - **앞으로도 못 해요**: 컴퓨터의 프로그램 실행, 계정과 토큰 보기, 대화 내용 읽기, 에이전트에게 메시지 보내기, 권한 요청에 대신 답하기,
   터미널에 입력하기, 다른 확장의 데이터 보기, HTML로 직접 그리기.
-- **사용자의 [허락](#권한)을 받아야 해요**: 파일 읽기와 쓰기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기, 웹 요청 보내기, 서버에 직접 연결하기, 이 컴퓨터에 웹 서버 열기, 비밀번호 보관.
+- **사용자의 [허락](#권한)을 받아야 해요**: 파일 읽기와 쓰기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기, 웹 요청 보내기, 서버에 직접 연결하기, 이 컴퓨터에 웹 서버 열기, 이 컴퓨터의 앱(Discord)과 연결하기, 비밀번호 보관.
 - **나중에 더할 계획이에요**: 목록의 검색 칸과 배지, 펼칠 때 불러오는 하위 행.
 
 계획은 [DESIGN.md](../../../extensions/DESIGN.md)에 있고 바뀔 수 있어요.

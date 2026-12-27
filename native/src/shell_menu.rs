@@ -49,6 +49,7 @@ icon_assets!(
         Blocks,
         Bot,
         Braces,
+        Cable,
         ChevronsDownUp,
         Clock,
         CloudDownload,

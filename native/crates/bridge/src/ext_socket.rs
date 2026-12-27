@@ -1,5 +1,5 @@
-//! TCP and TLS connections of extensions. The helper process names a socket by a number of its own; the connection
-//! itself stays here.
+//! TCP and TLS connections of extensions, and those to apps on this computer ([`crate::ext_ipc`]). The helper process
+//! names a socket by a number of its own; the connection itself stays here.
 
 use std::collections::{BTreeSet, HashMap};
 use std::io;
@@ -27,6 +27,7 @@ use tokio_rustls::TlsConnector;
 use url::{Host, Url};
 
 use crate::ext_ask::Asker;
+use crate::ext_ipc::Apps;
 use crate::ext_net::{Budget, Net, Origins, parse_timeout};
 
 /// Sockets of one extension at the same time, those connecting too.
@@ -49,9 +50,9 @@ const NOT_OPEN_ERROR: &str = "열려 있지 않은 소켓이에요.";
 const NOT_READY_ERROR: &str = "소켓을 아직 연결하고 있어요.";
 const BROKEN_ERROR: &str = "연결이 끊겨서 더 쓸 수 없어요.";
 
-trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+pub(crate) trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
-type Stream = Box<dyn Io>;
+pub(crate) type Stream = Box<dyn Io>;
 
 type Work = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
 
@@ -59,6 +60,7 @@ type Work = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
 pub(crate) struct Sockets {
     net: Arc<Net>,
     origins: Arc<Origins>,
+    apps: Apps,
     asker: Asker,
     /// By the helper's number.
     sockets: HashMap<u64, Socket>,
@@ -91,7 +93,8 @@ impl UsedIds {
 
 /// Each half goes from one request to the next, so writes keep their order. It is gone once one of them has failed.
 struct Socket {
-    host: Host<String>,
+    /// The name TLS checks. An app on this computer has none, and no TLS.
+    host: Option<Host<String>>,
     state: Arc<Mutex<State>>,
     reader: oneshot::Receiver<ReadHalf<Stream>>,
     writer: oneshot::Receiver<WriteHalf<Stream>>,
@@ -143,10 +146,11 @@ impl Drop for Reply {
 }
 
 impl Sockets {
-    pub fn new(net: Arc<Net>, origins: Origins, asker: Asker) -> Self {
+    pub fn new(net: Arc<Net>, origins: Origins, apps: Apps, asker: Asker) -> Self {
         Self {
             net,
             origins: Arc::new(origins),
+            apps,
             asker,
             sockets: HashMap::new(),
             used: UsedIds::default(),
@@ -182,8 +186,8 @@ impl Sockets {
 
     fn start(&mut self, method: &str, params: &Value) -> Result<(&mut Socket, Work), String> {
         let id = params["id"].as_u64().ok_or(FORMAT_ERROR)?;
-        if method == "socket.connect" {
-            let (socket, work) = self.connect(id, params)?;
+        if let "socket.connect" | "ipc.connect" = method {
+            let (socket, work) = if method == "ipc.connect" { self.connect_app(id, params)? } else { self.connect(id, params)? };
             return Ok((self.sockets.entry(id).insert_entry(socket).into_mut(), work));
         }
         let socket = self.sockets.get_mut(&id).ok_or(NOT_OPEN_ERROR)?;
@@ -209,17 +213,11 @@ impl Sockets {
         let tls = tls.map(|tls| Ok::<_, String>((tls.name(&host)?, tls))).transpose()?;
         let mut budget = Budget::new(parse_timeout(params.get("timeout"))?);
 
-        self.sockets.retain(|_, socket| socket.state().phase != Phase::Failed);
-        if self.sockets.len() >= MAX_SOCKETS {
-            return Err("소켓은 16개까지 열 수 있어요. 쓰지 않는 소켓을 닫아 주세요.".into());
-        }
-        if !self.used.take(id) {
-            return Err("이미 쓴 소켓 번호예요.".into());
-        }
+        self.take_place(id)?;
 
         let (net, origins, asker, at) = (self.net.clone(), self.origins.clone(), self.asker.clone(), host.clone());
         let phase = if tls.is_some() { Phase::Tls } else { Phase::Plain };
-        let (socket, halves) = Socket::new(host);
+        let (socket, halves) = Socket::new(Some(host));
         let work = open(socket.state.clone(), halves, phase, async move {
             let at = match &at {
                 Host::Domain(name) => Host::Domain(name.as_str()),
@@ -237,6 +235,27 @@ impl Sockets {
             budget.run(connected).await
         });
         Ok((socket, work))
+    }
+
+    fn connect_app(&mut self, id: u64, params: &Value) -> Result<(Socket, Work), String> {
+        let app = self.apps.find(params["app"].as_str().ok_or(FORMAT_ERROR)?)?;
+        let mut budget = Budget::new(parse_timeout(params.get("timeout"))?);
+        self.take_place(id)?;
+        let (socket, halves) = Socket::new(None);
+        let work = open(socket.state.clone(), halves, Phase::Plain, async move { budget.run(app.connect()).await });
+        Ok((socket, work))
+    }
+
+    /// Fails if there are too many already, or if `id` was used before.
+    fn take_place(&mut self, id: u64) -> Result<(), String> {
+        self.sockets.retain(|_, socket| socket.state().phase != Phase::Failed);
+        if self.sockets.len() >= MAX_SOCKETS {
+            return Err("소켓은 16개까지 열 수 있어요. 쓰지 않는 소켓을 닫아 주세요.".into());
+        }
+        if !self.used.take(id) {
+            return Err("이미 쓴 소켓 번호예요.".into());
+        }
+        Ok(())
     }
 }
 
@@ -267,7 +286,7 @@ fn open(
 }
 
 impl Socket {
-    fn new(host: Host<String>) -> (Self, Halves) {
+    fn new(host: Option<Host<String>>) -> (Self, Halves) {
         let ((to_reader, reader), (to_writer, writer)) = (oneshot::channel(), oneshot::channel());
         let state = State { phase: Phase::Opening, reading: false, writes: 0, queued: 0, ended: false };
         (Self { host, state: Arc::new(Mutex::new(state)), reader, writer, tasks: JoinSet::new() }, (to_reader, to_writer))
@@ -372,7 +391,8 @@ impl Socket {
     }
 
     fn start_tls(&mut self, tls: Tls) -> Result<Work, String> {
-        let name = tls.name(&self.host)?;
+        let host = self.host.as_ref().ok_or("이 컴퓨터의 앱과의 연결은 암호화할 수 없어요. startTls는 소켓에만 있어요.")?;
+        let name = tls.name(host)?;
         let mut state = self.opened()?;
         if state.phase == Phase::Tls {
             return Err("이미 암호화된 연결이에요.".into());

@@ -8,6 +8,10 @@ use serde_json::{Map, Value, json};
 
 use crate::origin;
 
+/// Apps on this computer that extensions may connect to, by the names used in the manifest and in `ipc.connect`. Only those
+/// that can't be made to run programs or to give away more than their user agreed to: never Docker or the like.
+pub const IPC_APPS: &[&str] = &["discord"];
+
 const MAX_PATTERNS: usize = 50;
 const MAX_PATTERN_CHARS: usize = 200;
 
@@ -24,6 +28,8 @@ pub struct Permissions {
     pub http: Vec<String>,
     /// Servers that sockets may be opened to, written `host:port`; [`origin::ASK`] too.
     pub socket: Vec<String>,
+    /// Of [`IPC_APPS`].
+    pub ipc: Vec<String>,
     /// Web servers that only this computer can connect to.
     pub server: bool,
     /// Passwords, which Baton puts into requests without showing them.
@@ -45,6 +51,7 @@ impl Permissions {
                 "editor.active" => all.editor_active = flag(name, value)?,
                 "http" => all.http = addresses(name, value, origin::is_pattern)?,
                 "socket" => all.socket = addresses(name, value, origin::is_address_pattern)?,
+                "ipc" => all.ipc = apps(name, value)?,
                 "server" => all.server = flag(name, value)?,
                 "secrets" => all.secrets = flag(name, value)?,
                 "secrets.read" => all.secrets_read = flag(name, value)?,
@@ -62,7 +69,7 @@ impl Permissions {
 
     /// As in the manifest, without what isn't asked for.
     pub fn to_map(&self) -> Map<String, Value> {
-        let lists = [("files.read", &self.files_read), ("files.write", &self.files_write), ("http", &self.http), ("socket", &self.socket)];
+        let lists = [("files.read", &self.files_read), ("files.write", &self.files_write), ("http", &self.http), ("socket", &self.socket), ("ipc", &self.ipc)];
         let flags = [
             ("git.read", self.git_read),
             ("history.read", self.history_read),
@@ -107,6 +114,7 @@ impl Permissions {
             editor_active: flags(self.editor_active, other.editor_active),
             http: lists(&self.http, &other.http),
             socket: lists(&self.socket, &other.socket),
+            ipc: lists(&self.ipc, &other.ipc),
             server: flags(self.server, other.server),
             secrets: flags(self.secrets, other.secrets),
             secrets_read: flags(self.secrets_read, other.secrets_read),
@@ -133,6 +141,10 @@ fn patterns(name: &str, value: &Value) -> Result<Vec<String>, String> {
 
 fn addresses(name: &str, value: &Value, right: fn(&str) -> bool) -> Result<Vec<String>, String> {
     list(value, &|why| format!("{name} 권한의 주소가 올바르지 않아요: {why}"), |one| one == origin::ASK || right(one))
+}
+
+fn apps(name: &str, value: &Value) -> Result<Vec<String>, String> {
+    list(value, &|why| format!("{name} 권한에 이 버전의 Baton이 연결할 수 없는 앱이 있어요: {why}"), |one| IPC_APPS.contains(&one))
 }
 
 fn list(value: &Value, wrong: &dyn Fn(&str) -> String, right: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
@@ -164,7 +176,7 @@ mod tests {
     fn requests_are_read_and_checked() {
         let all = json!({
             "files.read": ["**/*.rs", "docs/**"], "files.write": ["TODO.md"], "git.read": true, "history.read": true, "editor.active": true,
-            "http": ["https://api.github.com", "ask"], "socket": ["localhost:*", "ask"], "server": true, "secrets": true, "secrets.read": true
+            "http": ["https://api.github.com", "ask"], "socket": ["localhost:*", "ask"], "ipc": ["discord"], "server": true, "secrets": true, "secrets.read": true
         });
         let read_all = read(all.clone()).unwrap();
         assert_eq!(read_all.files_read, ["**/*.rs", "docs/**"]);
@@ -176,6 +188,9 @@ mod tests {
             json!({ "socket": true }),
             json!({ "socket": ["https://a.b"] }),
             json!({ "ipc": true }),
+            json!({ "ipc": ["docker"] }),
+            json!({ "ipc": ["ask"] }),
+            json!({ "background": true }),
             json!({ "http": ["https://a.b/path"] }),
             json!({ "http": "ask" }),
             json!({ "git.read": "yes" }),

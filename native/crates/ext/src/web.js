@@ -1699,7 +1699,7 @@
     });
   }
 
-  // ---------- sockets (`baton.socket`) ----------
+  // ---------- sockets (`baton.socket`) and local apps (`baton.ipc`) ----------
 
   const MAX_SOCKETS = 16;
   // One `socket.write` carries at most this: a message holds 8 MB and Baton takes 5 MB.
@@ -1728,6 +1728,62 @@
     };
   }
 
+  // Asks for a connection under a new number, within the limit both kinds share; `options` has the `timeout` and `signal`
+  // of the caller, `ask` gives the params for the number. Checks throw: the executor around rejects then.
+  function openSocket(options, method, ask, tls, resolve, reject) {
+    let timeout = options.timeout;
+    if (timeout === undefined || timeout === null) {
+      timeout = null;
+    } else if (typeof timeout !== "number" || !isFinite_(timeout) || timeout < 0) {
+      throw new TypeError_("timeout must be a non-negative finite number");
+    } else {
+      timeout = mathFloor(timeout);
+    }
+    const signal = options.signal;
+    let signalSt = null;
+    if (signal !== undefined && signal !== null) {
+      signalSt = getSlot(signalState, signal);
+      if (!signalSt) throw new TypeError_("signal must be an AbortSignal");
+      if (signalSt.aborted) {
+        reject(signalSt.reason);
+        return;
+      }
+    }
+    if (openSockets >= MAX_SOCKETS) throw new Error_("소켓은 한 번에 16개까지 열 수 있어요.");
+
+    const id = nextSocketId++;
+    openSockets++;
+    let settled = false;
+    let unwatch = null;
+
+    function settle() {
+      if (settled) return false;
+      settled = true;
+      if (unwatch) unwatch();
+      return true;
+    }
+    function fail(err) {
+      if (!settle()) return;
+      openSockets--;
+      reject(err);
+    }
+
+    __bridge.request(
+      method,
+      ask(id, timeout),
+      function () {
+        if (settle()) resolve(makeSocket(id, tls));
+      },
+      fail
+    );
+    if (signalSt && !settled) {
+      unwatch = addInternalAbort(signal, function () {
+        __bridge.send("socket.close", { id: id });
+        fail(signalSt.reason);
+      });
+    }
+  }
+
   // A throw inside an executor rejects its promise; nothing is sent then.
   function connect(options) {
     return new Promise_(function (resolve, reject) {
@@ -1741,62 +1797,39 @@
       const tls = options.tls;
       const secure =
         tls === undefined || tls === null || tls === false ? null : tlsOptions(tls === true ? {} : tls);
-      let timeout = options.timeout;
-      if (timeout === undefined || timeout === null) {
-        timeout = null;
-      } else if (typeof timeout !== "number" || !isFinite_(timeout) || timeout < 0) {
-        throw new TypeError_("timeout must be a non-negative finite number");
-      } else {
-        timeout = mathFloor(timeout);
-      }
-      const signal = options.signal;
-      let signalSt = null;
-      if (signal !== undefined && signal !== null) {
-        signalSt = getSlot(signalState, signal);
-        if (!signalSt) throw new TypeError_("signal must be an AbortSignal");
-        if (signalSt.aborted) {
-          reject(signalSt.reason);
-          return;
-        }
-      }
-      if (openSockets >= MAX_SOCKETS) throw new Error_("소켓은 한 번에 16개까지 열 수 있어요.");
-
-      const id = nextSocketId++;
-      openSockets++;
-      let settled = false;
-      let unwatch = null;
-
-      function settle() {
-        if (settled) return false;
-        settled = true;
-        if (unwatch) unwatch();
-        return true;
-      }
-      function fail(err) {
-        if (!settle()) return;
-        openSockets--;
-        reject(err);
-      }
-
-      const params = { id: id, host: usv(host), port: port, tls: secure, timeout: timeout };
-      __bridge.request(
+      openSocket(
+        options,
         "socket.connect",
-        params,
-        function () {
-          if (settle()) resolve(makeSocket(id));
+        function (id, timeout) {
+          return { id: id, host: usv(host), port: port, tls: secure, timeout: timeout };
         },
-        fail
+        true,
+        resolve,
+        reject
       );
-      if (signalSt && !settled) {
-        unwatch = addInternalAbort(signal, function () {
-          __bridge.send("socket.close", { id: id });
-          fail(signalSt.reason);
-        });
-      }
     });
   }
 
-  function makeSocket(id) {
+  // An app of this computer that Baton knows by name; where it listens is Baton's business.
+  function connectIpc(app, options) {
+    return new Promise_(function (resolve, reject) {
+      if (typeof app !== "string" || app.length === 0) throw new TypeError_("app must be a non-empty string");
+      if (options === undefined || options === null) options = {};
+      else if (typeof options !== "object") throw new TypeError_("connect options must be an object");
+      openSocket(
+        options,
+        "ipc.connect",
+        function (id, timeout) {
+          return { id: id, app: usv(app), timeout: timeout };
+        },
+        false,
+        resolve,
+        reject
+      );
+    });
+  }
+
+  function makeSocket(id, tls) {
     let closed = false;
     let ended = false;
     // `read` has given null.
@@ -1991,7 +2024,7 @@
       }
     }
 
-    return freeze({
+    const socket = {
       read: read,
       write: write,
       startTls: startTls,
@@ -2001,7 +2034,10 @@
         return closed;
       },
       [symAsyncIterator]: chunks,
-    });
+    };
+    // A local app's connection has no TLS to start.
+    if (!tls) delete socket.startTls;
+    return freeze(socket);
   }
 
   // ---------- local web servers (`baton.server`) ----------
@@ -2178,6 +2214,7 @@
   }
 
   __bridge.connect = connect;
+  __bridge.connectIpc = connectIpc;
   __bridge.startServer = startServer;
   __bridge.serveRequest = serveRequest;
   __bridge.urlText = urlText;

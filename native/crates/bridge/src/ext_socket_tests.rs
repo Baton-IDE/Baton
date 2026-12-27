@@ -41,7 +41,7 @@ impl Demo {
         let resolver = FakeResolver::new([("localhost", local()), ("db.example.com", local())]);
         let listed: Vec<String> = listed.iter().map(|&pattern| pattern.to_owned()).collect();
         let origins = Origins::of_sockets(&listed, BTreeMap::new());
-        let sockets = Sockets::new(Arc::new(Net::with_resolver(core, Arc::new(resolver))), origins, asker);
+        let sockets = Sockets::new(Arc::new(Net::with_resolver(core, Arc::new(resolver))), origins, Apps::new(Vec::new()), asker);
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = server.local_addr().unwrap().port();
         Self { sockets, server, port }

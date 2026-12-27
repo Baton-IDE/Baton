@@ -22,6 +22,7 @@ use crate::SHUTDOWN_MESSAGE;
 use crate::ext_access::{self, Access};
 use crate::ext_ask::{Answer, Ask, Asker, Question};
 use crate::ext_http::Http;
+use crate::ext_ipc::Apps;
 use crate::ext_net::{Net, Origins};
 use crate::ext_secrets::{self, Owner, Secrets};
 use crate::ext_server::Servers;
@@ -614,7 +615,7 @@ impl Manager {
         self.next_run_id += 1;
         let owner = Arc::new(Owner { ext: ext.clone(), source });
         let asker = Asker { ext: ext.clone(), run_id, host_tx: self.host_tx.clone() };
-        let sockets = Sockets::new(self.net.clone(), Origins::of_sockets(&allowed.socket, origins.clone()), asker);
+        let sockets = Sockets::new(self.net.clone(), Origins::of_sockets(&allowed.socket, origins.clone()), Apps::new(allowed.ipc.clone()), asker);
         let origins = Arc::new(Origins::new(allowed.http.clone(), origins));
         let access = Arc::new(Access::new(allowed));
         let (host_tx, to) = (self.host_tx.clone(), ext.clone());
@@ -872,7 +873,7 @@ impl Manager {
                     return;
                 }
 
-                if method.starts_with("socket.") {
+                if method.starts_with("socket.") || method == "ipc.connect" {
                     self.start_socket(host_id, ext, &method, &params);
                     return;
                 }
@@ -957,10 +958,17 @@ impl Manager {
         fetches.filter(|fetch| Some(fetch.id) == id).for_each(|fetch| fetch.task.abort());
     }
 
-    /// Passes a request on to the sockets of the extension. Where one connects to is checked by [`Net`].
+    /// Passes a request on to the sockets of the extension, which connections to apps on this computer are too. Where one connects
+    /// to is checked by [`Net`] and [`Apps`].
     fn start_socket(&mut self, host_id: u64, ext: String, method: &str, params: &Value) {
         let Some(entry) = self.extensions.get_mut(&ext) else { return };
-        if let Err(error) = entry.access.require("socket") {
+        let permitted = match method {
+            "ipc.connect" => entry.access.require("ipc"),
+            "socket.connect" | "socket.startTls" => entry.access.require("socket"),
+            // Either opened what this is about.
+            _ => entry.access.require("socket").or_else(|error| entry.access.require("ipc").map_err(|_| error)),
+        };
+        if let Err(error) = permitted {
             return self.answer(host_id, Err(error));
         }
         if method == "socket.close" {
@@ -1739,9 +1747,31 @@ mod tests {
             mgr.handle_host_line(2, ToApp::Started { ext: ext.into() });
             events_rx.try_recv().unwrap();
         }
-        for (ext, method) in [("none", "http.fetch"), ("none", "secrets.has"), ("some", "secrets.get"), ("some", "socket.connect"), ("some", "socket.close")] {
+        for (ext, method) in [("none", "http.fetch"), ("none", "secrets.has"), ("some", "secrets.get"), ("some", "socket.connect"), ("some", "socket.close"), ("some", "ipc.connect")] {
             mgr.handle_host_line(2, request(1, ext, method, json!({ "id": 1, "name": "a" })));
             assert!(matches!(read_sent(&mut sent), ToHost::Reply { result: Err(error), .. } if error.contains("권한")), "{method}");
+        }
+
+        // Sockets and apps have a permission each to connect, and share the rest. (No app is looked for: this one isn't known.)
+        for (ext, allowed) in [("sockets", json!({ "socket": ["a.b:1"] })), ("apps", json!({ "ipc": ["discord"] }))] {
+            mgr.handle_start(ext.into(), loaded(allowed), None, oneshot::channel().0);
+            read_sent(&mut sent);
+            mgr.handle_host_line(2, ToApp::Started { ext: ext.into() });
+            events_rx.try_recv().unwrap();
+            for method in ["socket.connect", "socket.startTls", "ipc.connect", "socket.read", "socket.write", "socket.end", "socket.close"] {
+                mgr.handle_host_line(2, request(1, ext, method, json!({ "id": 1, "app": "docker" })));
+                if let Ok(HostMsg::StorageDone { proc_epoch, ext, run_id, host_id, result }) = host_rx.try_recv() {
+                    mgr.handle_storage_done(proc_epoch, ext, run_id, host_id, result);
+                }
+                let ToHost::Reply { result, .. } = read_sent(&mut sent) else { panic!("{ext} {method}") };
+                let refused = result.is_err_and(|error| error.contains("권한이 필요"));
+                let expected = match method {
+                    "socket.connect" | "socket.startTls" => ext == "apps",
+                    "ipc.connect" => ext == "sockets",
+                    _ => false,
+                };
+                assert_eq!(refused, expected, "{ext} {method}");
+            }
         }
 
         // A question reaches the window, and its answer whoever asked.
