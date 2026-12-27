@@ -86,6 +86,14 @@ impl Admin {
         )
     }
 
+    /// Asks again before requests to `origin`, which was always allowed. One that runs has to be restarted.
+    pub fn forget_origin(&self, id: String, origin: String) -> impl Future<Output = Result<(), String>> + Send + use<> {
+        self.run(
+            |stopped| stopped,
+            move |core| async move { extensions::ext_set_origin(&core, id, origin, None).await.map_err(|e| e.message) },
+        )
+    }
+
     /// Reads one UTF-8 file from an installed extension (capped by core at 1 MB).
     pub fn read_extension_file(&self, id: String, path: String) -> impl Future<Output = Result<String, String>> + Send + use<> {
         self.run(|stopped| stopped, |core| async move { extensions::ext_read_file(&core, id, path).await.map_err(|e| e.message) })

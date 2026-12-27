@@ -2,6 +2,7 @@
 //! JSON lines to stdout. Each extension runs on its own OS thread with its own QuickJS runtime
 //! and memory/stack/time/rate limits.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
@@ -11,13 +12,20 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use rquickjs::context::EvalOptions;
-use rquickjs::{Context, Ctx, Error, Exception, Function, Module, Object, Persistent, Runtime, Value as JsValue};
+use rquickjs::{
+    Array, Context, Ctx, Error, Exception, Function, Module, Object, Persistent, Runtime, String as JsString,
+    TypedArray, Value as JsValue,
+};
 use serde_json::Value;
+use url::{Url, form_urlencoded, quirks};
 
 use crate::protocol::{Call, Folder, Level, MAX_LINE, ToApp, ToHost};
 
 const PRELUDE_JS: &str = include_str!("prelude.js");
+const WEB_JS: &str = include_str!("web.js");
 
 pub const MEMORY_LIMIT: usize = 64 * 1024 * 1024;
 pub const STACK_LIMIT: usize = 1024 * 1024;
@@ -747,7 +755,7 @@ fn install_prelude(ctx: &Context, cfg: &WorkerConfig, state: &Rc<WorkerState>) -
                 "sendRequest",
                 Function::new(ctx.clone(), move |method: String, params_json: String| -> f64 {
                     // The prelude lets only a few of these wait at a time, so many in a second are no flood.
-                    let in_turn = ["files.", "git.", "history."].iter().any(|start| method.starts_with(start));
+                    let in_turn = ["files.", "git.", "history.", "http."].iter().any(|start| method.starts_with(start));
                     if state.fatal().is_some() || (!in_turn && !state.record_event()) {
                         return 0.0;
                     }
@@ -860,14 +868,19 @@ fn install_prelude(ctx: &Context, cfg: &WorkerConfig, state: &Rc<WorkerState>) -
             .map_err(|e| e.to_string())?;
         }
 
-        let mut opts = EvalOptions::default();
-        opts.global = true;
-        opts.strict = true;
-        opts.filename = Some("<prelude>".into());
-        let factory: Function = ctx
-            .eval_with_options(PRELUDE_JS, opts)
-            .map_err(|e| format_ctx_error(&ctx, e).0)?;
-        let dispatch: Object = factory.call((host,)).map_err(|e| format_ctx_error(&ctx, e).0)?;
+        install_web_helpers(&ctx, &host)?;
+
+        let eval = |script: &str, name: &str| -> Result<Function, String> {
+            let mut opts = EvalOptions::default();
+            opts.global = true;
+            opts.strict = true;
+            opts.filename = Some(name.into());
+            ctx.eval_with_options(script, opts).map_err(|e| format_ctx_error(&ctx, e).0)
+        };
+        let dispatch: Object =
+            eval(PRELUDE_JS, "<prelude>")?.call((host.clone(),)).map_err(|e| format_ctx_error(&ctx, e).0)?;
+        let bridge: Object = dispatch.get("webBridge").map_err(|e| e.to_string())?;
+        eval(WEB_JS, "<web>")?.call::<_, ()>((host, bridge)).map_err(|e| format_ctx_error(&ctx, e).0)?;
 
         let get_fn = |name: &str| -> Result<Persistent<Function<'static>>, String> {
             let f: Function = dispatch.get(name).map_err(|e| e.to_string())?;
@@ -882,6 +895,454 @@ fn install_prelude(ctx: &Context, cfg: &WorkerConfig, state: &Rc<WorkerState>) -
             on_timer: get_fn("onTimer")?,
         })
     })
+}
+
+const FORGIVING_BASE64: GeneralPurpose = GeneralPurpose::new(
+    &base64::alphabet::STANDARD,
+    GeneralPurposeConfig::new()
+        .with_decode_allow_trailing_bits(true)
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent),
+);
+
+/// Converts QuickJS WTF-8 bytes to valid UTF-8, turning each lone surrogate into a single U+FFFD.
+fn wtf8_to_utf8(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if std::str::from_utf8(bytes).is_ok() {
+        return Cow::Borrowed(bytes);
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(valid) => {
+                out.extend_from_slice(valid.as_bytes());
+                break;
+            }
+            Err(err) => {
+                let valid = err.valid_up_to();
+                out.extend_from_slice(&rest[..valid]);
+                rest = &rest[valid..];
+                if rest.len() >= 3 && rest[0] == 0xED && (0xA0..=0xBF).contains(&rest[1]) && (0x80..=0xBF).contains(&rest[2]) {
+                    out.extend_from_slice("\u{FFFD}".as_bytes());
+                    rest = &rest[3..];
+                } else {
+                    let skip = err.error_len().unwrap_or(rest.len());
+                    out.extend_from_slice("\u{FFFD}".as_bytes());
+                    rest = &rest[skip..];
+                }
+            }
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Converts a JS string (which may contain lone surrogates) to a valid Rust UTF-8 string.
+fn js_to_usv(s: &JsString<'_>) -> rquickjs::Result<String> {
+    let cstr = s.clone().to_cstring()?;
+    let bytes = wtf8_to_utf8(cstr.as_bytes());
+    Ok(String::from_utf8(bytes.into_owned()).unwrap_or_default())
+}
+
+/// Encodes WTF-8 source bytes into `dst` without splitting characters or surrogate pairs.
+/// Returns `(utf16_units_read, utf8_bytes_written)`.
+fn utf8_encode_into(src: &[u8], dst: &mut [u8]) -> (usize, usize) {
+    let mut i = 0;
+    let mut read = 0;
+    let mut written = 0;
+    while i < src.len() {
+        let b = src[i];
+        let (src_len, dst_len, units, replacement) = if b < 0x80 {
+            (1, 1, 1, false)
+        } else if b < 0xE0 {
+            (2, 2, 1, false)
+        } else if b < 0xF0 {
+            let lone = i + 2 < src.len()
+                && b == 0xED
+                && (0xA0..=0xBF).contains(&src[i + 1])
+                && (0x80..=0xBF).contains(&src[i + 2]);
+            (3, 3, 1, lone)
+        } else {
+            (4, 4, 2, false)
+        };
+        if i + src_len > src.len() || written + dst_len > dst.len() {
+            break;
+        }
+        if replacement {
+            dst[written..written + 3].copy_from_slice("\u{FFFD}".as_bytes());
+        } else {
+            dst[written..written + dst_len].copy_from_slice(&src[i..i + src_len]);
+        }
+        i += src_len;
+        written += dst_len;
+        read += units;
+    }
+    (read, written)
+}
+
+/// Decodes a UTF-8 chunk with WHATWG BOM, fatal, and streaming semantics.
+fn utf8_decode_chunk<'js>(
+    ctx: &Ctx<'js>,
+    input: &[u8],
+    pending: &[u8],
+    fatal: bool,
+    ignore_bom: bool,
+    mut bom_seen: bool,
+    stream: bool,
+) -> rquickjs::Result<(String, Vec<u8>, bool)> {
+    let combined: Cow<'_, [u8]> = if pending.is_empty() {
+        Cow::Borrowed(input)
+    } else {
+        let mut buf = Vec::with_capacity(pending.len() + input.len());
+        buf.extend_from_slice(pending);
+        buf.extend_from_slice(input);
+        Cow::Owned(buf)
+    };
+    let mut slice = combined.as_ref();
+
+    if !ignore_bom && !bom_seen {
+        if stream && slice.len() < 3 && [0xEF, 0xBB, 0xBF].starts_with(slice) {
+            return Ok((String::new(), slice.to_vec(), false));
+        }
+        if slice.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            slice = &slice[3..];
+            bom_seen = true;
+        } else if !slice.is_empty() {
+            bom_seen = true;
+        }
+    }
+
+    if let Ok(valid) = std::str::from_utf8(slice) {
+        return Ok((valid.to_owned(), Vec::new(), if stream { bom_seen } else { false }));
+    }
+
+    let mut out = String::with_capacity(slice.len());
+    let mut new_pending = Vec::new();
+    while !slice.is_empty() {
+        match std::str::from_utf8(slice) {
+            Ok(valid) => {
+                out.push_str(valid);
+                break;
+            }
+            Err(err) => {
+                let valid = err.valid_up_to();
+                // SAFETY: just checked up to there.
+                out.push_str(unsafe { std::str::from_utf8_unchecked(&slice[..valid]) });
+                slice = &slice[valid..];
+                match err.error_len() {
+                    Some(len) => {
+                        if fatal {
+                            return Err(Exception::throw_type(ctx, "The encoded data was not valid for encoding utf-8"));
+                        }
+                        out.push('\u{FFFD}');
+                        slice = &slice[len..];
+                    }
+                    None => {
+                        if stream {
+                            new_pending.extend_from_slice(slice);
+                        } else if fatal {
+                            return Err(Exception::throw_type(ctx, "The encoded data was not valid for encoding utf-8"));
+                        } else {
+                            out.push('\u{FFFD}');
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if !stream {
+        bom_seen = false;
+        new_pending.clear();
+    }
+    Ok((out, new_pending, bom_seen))
+}
+
+fn btoa_impl(raw: &[u8]) -> Option<String> {
+    let s = std::str::from_utf8(raw).ok()?;
+    let mut bytes = Vec::with_capacity(s.len());
+    for ch in s.chars() {
+        let code = ch as u32;
+        if code > 0xFF {
+            return None;
+        }
+        bytes.push(code as u8);
+    }
+    Some(base64::engine::general_purpose::STANDARD.encode(&bytes))
+}
+
+fn atob_impl(raw: &[u8]) -> Option<String> {
+    let mut cleaned = Vec::with_capacity(raw.len());
+    for &b in raw {
+        if matches!(b, b'\t' | b'\n' | 0x0C | b'\r' | b' ') {
+            continue;
+        }
+        cleaned.push(b);
+    }
+    if cleaned.len() % 4 == 0 {
+        for _ in 0..2 {
+            if cleaned.last() == Some(&b'=') {
+                cleaned.pop();
+            }
+        }
+    }
+    if cleaned.len() % 4 == 1 {
+        return None;
+    }
+    if !cleaned.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/')) {
+        return None;
+    }
+    let decoded = FORGIVING_BASE64.decode(&cleaned).ok()?;
+    let mut out = String::with_capacity(decoded.len());
+    for b in decoded {
+        out.push(char::from(b));
+    }
+    Some(out)
+}
+
+/// What the getters of `URL` give, in the order `web.js` reads them.
+fn url_parts(url: &Url) -> Vec<String> {
+    vec![
+        quirks::href(url).to_owned(),
+        quirks::origin(url),
+        quirks::protocol(url).to_owned(),
+        quirks::username(url).to_owned(),
+        quirks::password(url).to_owned(),
+        quirks::host(url).to_owned(),
+        quirks::hostname(url).to_owned(),
+        quirks::port(url).to_owned(),
+        quirks::pathname(url).to_owned(),
+        quirks::search(url).to_owned(),
+        quirks::hash(url).to_owned(),
+    ]
+}
+
+/// Sets one part of a URL; a value it can't have changes nothing, as in the standard. `None` is an invalid `href`.
+fn url_set_impl(href: &str, part: &str, value: &str) -> Option<Vec<String>> {
+    let mut url = Url::parse(href).ok()?;
+    match part {
+        "href" => quirks::set_href(&mut url, value).ok()?,
+        "protocol" => _ = quirks::set_protocol(&mut url, value),
+        "username" => _ = quirks::set_username(&mut url, value),
+        "password" => _ = quirks::set_password(&mut url, value),
+        "host" => _ = quirks::set_host(&mut url, value),
+        "hostname" => _ = quirks::set_hostname(&mut url, value),
+        "port" => _ = quirks::set_port(&mut url, value),
+        "pathname" => quirks::set_pathname(&mut url, value),
+        "search" => quirks::set_search(&mut url, value),
+        "searchParams" => url.set_query((!value.is_empty()).then_some(value)),
+        "hash" => quirks::set_hash(&mut url, value),
+        _ => {}
+    }
+    Some(url_parts(&url))
+}
+
+/// What `web.js` leaves to Rust: text encodings, base64 and URLs, in one step however long the input is.
+fn install_web_helpers<'js>(ctx: &Ctx<'js>, host: &Object<'js>) -> Result<(), String> {
+    host.set(
+        "copyBytes",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, input: TypedArray<'js, u8>| -> rquickjs::Result<TypedArray<'js, u8>> {
+            // SAFETY: no JavaScript executes while `bytes` is borrowed.
+            let bytes = unsafe { input.as_bytes() }.unwrap_or(&[]);
+            TypedArray::new_copy(ctx, bytes)
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    host.set(
+        "utf8Encode",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, s: JsString<'js>| -> rquickjs::Result<TypedArray<'js, u8>> {
+            let cstr = s.to_cstring()?;
+            let bytes = wtf8_to_utf8(cstr.as_bytes());
+            TypedArray::new_copy(ctx, bytes.as_ref())
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    host.set(
+        "utf8EncodeInto",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, s: JsString<'js>, dst: TypedArray<'js, u8>| -> rquickjs::Result<Array<'js>> {
+                let cstr = s.to_cstring()?;
+                let (read, written) = if let Some(mut raw) = dst.as_raw() {
+                    // SAFETY: no JavaScript executes while `buf` is borrowed.
+                    let buf = unsafe { raw.as_mut() };
+                    utf8_encode_into(cstr.as_bytes(), buf)
+                } else {
+                    (0, 0)
+                };
+                let arr = Array::new(ctx)?;
+                arr.set(0, read as f64)?;
+                arr.set(1, written as f64)?;
+                Ok(arr)
+            },
+        )
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    host.set(
+        "utf8Decode",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>,
+             input: TypedArray<'js, u8>,
+             pending: Option<TypedArray<'js, u8>>,
+             fatal: bool,
+             ignore_bom: bool,
+             bom_seen: bool,
+             stream: bool|
+             -> rquickjs::Result<Array<'js>> {
+                // SAFETY: no JavaScript executes while the byte slices are borrowed.
+                let (text, new_pending, new_bom_seen) = {
+                    let in_bytes = unsafe { input.as_bytes() }.unwrap_or(&[]);
+                    let pend_bytes = pending.as_ref().and_then(|p| unsafe { p.as_bytes() }).unwrap_or(&[]);
+                    utf8_decode_chunk(&ctx, in_bytes, pend_bytes, fatal, ignore_bom, bom_seen, stream)?
+                };
+                let arr = Array::new(ctx.clone())?;
+                arr.set(0, text)?;
+                if new_pending.is_empty() {
+                    arr.set(1, JsValue::new_null(ctx))?;
+                } else {
+                    arr.set(1, TypedArray::new_copy(ctx, &new_pending)?)?;
+                }
+                arr.set(2, new_bom_seen)?;
+                Ok(arr)
+            },
+        )
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    host.set(
+        "base64Encode",
+        Function::new(ctx.clone(), |input: TypedArray<'js, u8>| -> rquickjs::Result<String> {
+            // SAFETY: no JavaScript executes while `bytes` is borrowed.
+            let bytes = unsafe { input.as_bytes() }.unwrap_or(&[]);
+            Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    host.set(
+        "base64Decode",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, s: JsString<'js>| -> rquickjs::Result<TypedArray<'js, u8>> {
+            let cstr = s.to_cstring()?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(cstr.as_bytes())
+                .map_err(|_| Exception::throw_type(&ctx, "Invalid base64 response body"))?;
+            TypedArray::new_copy(ctx, &bytes)
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    host.set(
+        "base64ToUtf8",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, s: JsString<'js>| -> rquickjs::Result<String> {
+            let cstr = s.to_cstring()?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(cstr.as_bytes())
+                .map_err(|_| Exception::throw_type(&ctx, "Invalid base64 response body"))?;
+            let (text, _, _) = utf8_decode_chunk(&ctx, &bytes, &[], false, false, false, false)?;
+            Ok(text)
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    host.set(
+        "btoa",
+        Function::new(ctx.clone(), |s: JsString<'js>| -> rquickjs::Result<Option<String>> {
+            let cstr = s.to_cstring()?;
+            Ok(btoa_impl(cstr.as_bytes()))
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    host.set(
+        "atob",
+        Function::new(ctx.clone(), |s: JsString<'js>| -> rquickjs::Result<Option<String>> {
+            let cstr = s.to_cstring()?;
+            Ok(atob_impl(cstr.as_bytes()))
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    host.set(
+        "urlParse",
+        Function::new(
+            ctx.clone(),
+            |input: JsString<'js>, base: Option<JsString<'js>>| -> rquickjs::Result<Option<Vec<String>>> {
+                let input = js_to_usv(&input)?;
+                let parsed = match base {
+                    Some(b) => {
+                        let base_str = js_to_usv(&b)?;
+                        Url::parse(&base_str).ok().and_then(|u| u.join(&input).ok())
+                    }
+                    None => Url::parse(&input).ok(),
+                };
+                Ok(parsed.map(|u| url_parts(&u)))
+            },
+        )
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    host.set(
+        "urlSet",
+        Function::new(
+            ctx.clone(),
+            |href: JsString<'js>, part: String, value: JsString<'js>| -> rquickjs::Result<Option<Vec<String>>> {
+                let href = js_to_usv(&href)?;
+                let value = js_to_usv(&value)?;
+                Ok(url_set_impl(&href, &part, &value))
+            },
+        )
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    host.set(
+        "formParse",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, input: JsString<'js>| -> rquickjs::Result<Array<'js>> {
+            let s = js_to_usv(&input)?;
+            let stripped = s.strip_prefix('?').unwrap_or(&s);
+            let out = Array::new(ctx.clone())?;
+            for (idx, (k, v)) in form_urlencoded::parse(stripped.as_bytes()).enumerate() {
+                let pair = Array::new(ctx.clone())?;
+                pair.set(0, k.into_owned())?;
+                pair.set(1, v.into_owned())?;
+                out.set(idx, pair)?;
+            }
+            Ok(out)
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    host.set(
+        "formSerialize",
+        Function::new(ctx.clone(), |pairs: Array<'js>| -> rquickjs::Result<String> {
+            let mut ser = form_urlencoded::Serializer::new(String::new());
+            for item in pairs.iter::<Array<'js>>() {
+                let pair = item?;
+                let k: JsString<'js> = pair.get(0)?;
+                let v: JsString<'js> = pair.get(1)?;
+                ser.append_pair(&js_to_usv(&k)?, &js_to_usv(&v)?);
+            }
+            Ok(ser.finish())
+        })
+        .map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    Ok(())
 }
 
 /// Evaluates a classic script, falling back to an import-less ES module only when classic syntax
@@ -1243,7 +1704,7 @@ mod tests {
             ext: "sec".into(),
             script: r#"
                 baton.commands.on("probe", () => {
-                    const forbidden = ["require", "process", "fetch", "std", "os", "Deno", "Bun", "__host"];
+                    const forbidden = ["require", "process", "FormData", "std", "os", "Deno", "Bun", "__host"];
                     const direct = forbidden.map((k) => typeof globalThis[k]);
                     const viaEval = forbidden.map((k) => eval("typeof " + k));
                     const viaFn = forbidden.map((k) => Function("return typeof " + k)());
@@ -1270,6 +1731,7 @@ mod tests {
                             Object.isFrozen(baton.files),
                             Object.isFrozen(baton.git),
                             Object.isFrozen(baton.history),
+                            Object.isFrozen(baton.secrets),
                         ],
                         mutateThrew,
                         replaceGlobalThrew,
@@ -1292,7 +1754,7 @@ mod tests {
         assert_eq!(val["direct"], json!(["undefined", "undefined", "undefined", "undefined", "undefined", "undefined", "undefined", "undefined"]));
         assert_eq!(val["viaEval"], val["direct"]);
         assert_eq!(val["viaFn"], val["direct"]);
-        assert_eq!(val["frozen"], json!(vec![true; 11]));
+        assert_eq!(val["frozen"], json!(vec![true; 12]));
         assert_eq!(val["mutateThrew"], true);
         assert_eq!(val["replaceGlobalThrew"], true);
         assert_eq!(val["globalKeysLeak"], json!([]));

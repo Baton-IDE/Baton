@@ -46,24 +46,20 @@
 
   const MAX_LOG_CHARS = 4000;
   const MAX_TIMER_MS = 2147483647;
-  // What Baton does at the same time for one extension (`MAX_ACCESS` in the bridge); more would be refused.
+  // What Baton does at the same time for one extension (`MAX_ACCESS` / `MAX_HTTP` in the bridge).
   const MAX_ACCESS = 8;
+  const MAX_HTTP = 6;
 
   const views = new Map_();
   const commands = new Map_();
   const pendingRequests = new Map_();
-  // Requests for files, Git and history that wait for their turn, by number.
-  const waitingAccess = new Map_();
   const timers = new Map_();
   const workspaceListeners = new Set_();
   const fileListeners = new Set_();
   const editorListeners = new Set_();
 
-  let currentFolder = __host.initialFolder();
+  let currentFolder = __host.initialFolder() ?? null;
   let nextTimerId = 1;
-  let accessRunning = 0;
-  let accessAdded = 0;
-  let accessStarted = 0;
 
   function safeToString(val) {
     try {
@@ -195,20 +191,48 @@
     });
   }
 
-  function startAccess() {
-    while (accessRunning < MAX_ACCESS && accessStarted < accessAdded) {
-      const number = accessStarted++;
-      const next = reflectApply(mapGet, waitingAccess, [number]);
-      reflectApply(mapDelete, waitingAccess, [number]);
-      const id = __host.sendRequest(next[0], next[1]);
-      if (!id) {
-        next[3](new Error_("요청을 보낼 수 없어요."));
-        continue;
+  function makeLane(limit) {
+    const waiting = new Map_();
+    let running = 0;
+    let added = 0;
+    let started = 0;
+
+    function pump() {
+      while (running < limit && started < added) {
+        const number = started++;
+        const next = reflectApply(mapGet, waiting, [number]);
+        reflectApply(mapDelete, waiting, [number]);
+        if (!next) continue;
+        const id = __host.sendRequest(next[0], next[1]);
+        if (!id) {
+          next[3](new Error_("요청을 보낼 수 없어요."));
+          continue;
+        }
+        running++;
+        reflectApply(mapSet, pendingRequests, [id, [next[2], next[3], lane]]);
+        if (next[4]) next[4](id);
       }
-      accessRunning++;
-      reflectApply(mapSet, pendingRequests, [id, [next[2], next[3], true]]);
     }
+
+    const lane = {
+      enqueue: function (method, paramsJson, resolve, reject, onStart) {
+        const number = added++;
+        reflectApply(mapSet, waiting, [number, [method, paramsJson, resolve, reject, onStart]]);
+        pump();
+        return function () {
+          return reflectApply(mapDelete, waiting, [number]);
+        };
+      },
+      release: function () {
+        running--;
+        pump();
+      },
+    };
+    return lane;
   }
+
+  const accessLane = makeLane(MAX_ACCESS);
+  const httpLane = makeLane(MAX_HTTP);
 
   // Like `sendRequest`, for files, Git and history: any number may be asked for, and they start in that order.
   function sendAccess(method, params) {
@@ -219,8 +243,7 @@
       return makeRejected(err);
     }
     return new Promise_(function (resolve, reject) {
-      reflectApply(mapSet, waitingAccess, [accessAdded++, [method, paramsJson, resolve, reject]]);
-      startAccess();
+      accessLane.enqueue(method, paramsJson, resolve, reject, null);
     });
   }
 
@@ -337,14 +360,14 @@
   }
 
   // Arguments are checked while the params are built: a wrong one rejects and nothing is sent.
-  function sendChecked(method, build) {
+  function sendChecked(method, build, send) {
     let params;
     try {
       params = build();
     } catch (err) {
       return makeRejected(err);
     }
-    return sendAccess(method, params);
+    return (send || sendAccess)(method, params);
   }
 
   function text(value, name) {
@@ -655,6 +678,67 @@
     },
   });
 
+  const secretsObj = freeze({
+    ask: function (opts) {
+      return sendChecked(
+        "secrets.ask",
+        function () {
+          const o = options(opts);
+          return {
+            name: text(o.name, "name"),
+            title: optionalText(o.title, "title"),
+            origin: optionalText(o.origin, "origin"),
+          };
+        },
+        sendRequest
+      );
+    },
+    set: function (name, value, opts) {
+      return sendChecked(
+        "secrets.set",
+        function () {
+          const o = options(opts);
+          return {
+            name: text(name, "name"),
+            value: text(value, "value"),
+            origin: optionalText(o.origin, "origin"),
+          };
+        },
+        sendRequest
+      );
+    },
+    has: function (name) {
+      return sendChecked(
+        "secrets.has",
+        function () {
+          return { name: text(name, "name") };
+        },
+        sendRequest
+      );
+    },
+    delete: function (name) {
+      return sendChecked(
+        "secrets.delete",
+        function () {
+          return { name: text(name, "name") };
+        },
+        sendRequest
+      );
+    },
+    keys: function () {
+      return sendRequest("secrets.keys", {});
+    },
+    get: function (name) {
+      return sendChecked(
+        "secrets.get",
+        function () {
+          return { name: text(name, "name") };
+        },
+        sendRequest
+      );
+    },
+  });
+
   const batonObj = freeze({
     api: 1,
     workspace: workspaceObj,
@@ -666,6 +750,7 @@
     files: filesObj,
     git: gitObj,
     history: historyObj,
+    secrets: secretsObj,
   });
 
   // Expose frozen `baton` and globals; internal dispatch stays hidden in the return value.
@@ -791,8 +876,7 @@
     if (!entry) return;
     reflectApply(mapDelete, pendingRequests, [reqId]);
     if (entry[2]) {
-      accessRunning--;
-      startAccess();
+      entry[2].release();
     }
     if (ok) {
       let parsed;
@@ -809,7 +893,7 @@
   }
 
   function onFolder(nameOrNull) {
-    currentFolder = nameOrNull;
+    currentFolder = nameOrNull ?? null;
     notify(workspaceListeners, [currentFolder]);
   }
 
@@ -842,11 +926,31 @@
     }
   }
 
+  const webBridge = {
+    enqueueHttp: function (paramsJson, resolve, reject, onStart) {
+      return httpLane.enqueue("http.fetch", paramsJson, resolve, reject, onStart);
+    },
+    sendAbort: function (fetchId) {
+      __host.sendRequest("http.abort", jsonStringify({ id: fetchId }));
+    },
+    setTimeout: setTimeoutFn,
+    clearTimeout: cancelTimer,
+    reportError: function (err) {
+      if (isOomError(err)) {
+        __host.oom();
+        return;
+      }
+      const pair = extractError(err);
+      __host.log("error", pair[1] || pair[0]);
+    },
+  };
+
   return {
     onCall: onCall,
     onReply: onReply,
     onFolder: onFolder,
     onEvent: onEvent,
     onTimer: onTimer,
+    webBridge: webBridge,
   };
 })

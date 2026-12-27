@@ -1,8 +1,8 @@
-// Baton 코드 확장이 쓸 수 있는 전역(baton, console, 타이머)의 타입이에요. api 1.
+// Baton 코드 확장이 쓸 수 있는 전역(baton, console, 타이머, fetch 등)의 타입이에요. api 1.
 //
 // 이 파일은 편집기의 자동 완성과 검사에만 쓰이고, 실행되지 않아요. 고치지 마세요.
-// - 표준 JavaScript(ES2023)와 여기 적힌 것만 있어요. DOM, Node.js, fetch, import, require는 없어요.
-// - 파일, Git, 수정 기록, 지금 연 파일은 extension.json에 권한을 적고 사용자가 허락해야 쓸 수 있어요.
+// - 표준 JavaScript(ES2023)와 여기 적힌 것만 있어요. DOM, Node.js, FormData, Blob, import, require는 없어요.
+// - 파일, Git, 수정 기록, 지금 연 파일, 웹 요청, 비밀번호는 extension.json에 권한을 적고 사용자가 허락해야 쓸 수 있어요.
 // - 한 번에 2초 넘게 계산하거나 메모리를 64 MB 넘게 쓰면 Baton이 확장을 멈춰요.
 // - 기록과 요청(저장, 알림, 새로고침 등)이 합쳐서 1초에 1,000번을 넘어도 멈춰요.
 // - 한 번에 주고받는 데이터(화면 하나, 저장하는 값 하나 등)는 JSON으로 8 MB까지예요.
@@ -803,6 +803,45 @@ interface BatonEditor {
   onChange(listener: (file: ActiveFile | null) => void): () => void;
 }
 
+interface SecretAskOptions {
+  /** 비밀번호의 이름이에요. 요청 헤더에 `{{secret:이름}}`처럼 적을 때 써요. */
+  name: string;
+  /** 입력 창에 보일 제목이에요. 없으면 `name`을 써요. */
+  title?: string;
+  /**
+   * 이 비밀번호를 보낼 수 있는 주소예요. 예: `"https://api.github.com"`.
+   * `origin`을 정한 비밀번호만 `{{secret:이름}}`으로 요청 헤더에 넣을 수 있어요.
+   */
+  origin?: string;
+}
+
+interface SecretSetOptions {
+  /** 이 비밀번호를 보낼 수 있는 주소예요. 예: `"https://api.github.com"`. */
+  origin?: string;
+}
+
+/**
+ * 운영체제의 키 저장소로 지키는 비밀번호예요.
+ * `secrets` 권한이 필요하고, {@link BatonSecrets.get}은 `secrets.read` 권한이 필요해요.
+ */
+interface BatonSecrets {
+  /**
+   * 사용자가 Baton의 창에 비밀번호를 직접 입력하게 해요. 저장하면 `true`, 취소하면 `false`예요.
+   * 값은 확장에 주지 않아요. `secrets` 권한이 필요해요.
+   */
+  ask(options: SecretAskOptions): Promise<boolean>;
+  /** 확장이 이미 아는 토큰이나 비밀번호를 보관해요. `secrets` 권한이 필요해요. */
+  set(name: string, value: string, options?: SecretSetOptions): Promise<void>;
+  /** 그 이름의 비밀번호가 있는지 확인해요. `secrets` 권한이 필요해요. */
+  has(name: string): Promise<boolean>;
+  /** 저장한 비밀번호를 지워요. `secrets` 권한이 필요해요. */
+  delete(name: string): Promise<void>;
+  /** 저장한 비밀번호의 이름 목록이에요. `secrets` 권한이 필요해요. */
+  keys(): Promise<string[]>;
+  /** 저장한 비밀번호의 값을 읽어요. 없으면 `null`이에요. 꼭 필요할 때만 `secrets.read` 권한으로 쓰세요. */
+  get(name: string): Promise<string | null>;
+}
+
 /** Baton이 주는 모든 것이에요. 바꿀 수 없어요. 실패한 요청은 이유가 적힌 `Error`를 던져요. */
 interface BatonApi {
   /** extension.json의 `contributes.code.api`와 같은 숫자예요. */
@@ -816,6 +855,7 @@ interface BatonApi {
   readonly files: BatonFiles;
   readonly git: BatonGit;
   readonly history: BatonHistory;
+  readonly secrets: BatonSecrets;
 }
 
 /** 확장 페이지의 "기록"에 남겨요. 마지막 200개가 보이고, 하나에 1,000자까지 한 줄로 나와요. */
@@ -840,3 +880,260 @@ declare function setInterval<Args extends unknown[]>(run: (...args: Args) => voi
 declare function clearInterval(id: number | undefined): void;
 /** 지금 하던 일이 끝나면 바로 불러요. */
 declare function queueMicrotask(run: () => void): void;
+
+/** 바이트 배열이나 그 보기예요. */
+type BufferSource = ArrayBufferView | ArrayBuffer;
+
+/** `Headers`를 만들 때 넘길 수 있는 값이에요. */
+type HeadersInit = Headers | [string, string][] | Record<string, string>;
+
+/** 요청이나 응답의 본문이에요. `FormData`와 `Blob`은 없어요. */
+type BodyInit = string | URLSearchParams | BufferSource;
+
+/** 리디렉션 처리 방식이에요. */
+type RequestRedirect = "follow" | "error" | "manual";
+
+/** 응답의 종류예요. */
+type ResponseType = "default" | "error";
+
+/** `fetch`와 `Request`에 넘길 주소나 요청이에요. */
+type RequestInfo = string | URL | Request;
+
+/** `Request`를 만들 때의 설정이에요. */
+interface RequestInit {
+  /** HTTP 메서드예요. 기본값은 `"GET"`이에요. */
+  method?: string;
+  /** 요청 헤더예요. 비밀번호는 `"Bearer {{secret:이름}}"`처럼 적을 수 있어요. */
+  headers?: HeadersInit;
+  /** 요청 본문이에요. `GET`과 `HEAD`에는 넣을 수 없어요. */
+  body?: BodyInit | null;
+  /** 다른 주소로 넘기는 응답(3xx)을 따라갈지, 오류로 볼지(`"error"`), 그 응답을 그대로 받을지(`"manual"`)예요. 기본값은 `"follow"`예요. */
+  redirect?: RequestRedirect;
+  /** 요청을 취소할 때 쓰는 신호예요. */
+  signal?: AbortSignal | null;
+}
+
+/** `fetch`의 설정이에요. `timeout`만 Baton이 더한 항목이에요. */
+interface FetchInit extends RequestInit {
+  /** 최대 기다릴 시간(밀리초)이에요. 기본값은 30,000(30초), 최대 120,000(120초)이에요. */
+  timeout?: number;
+}
+
+/** `Response`를 만들 때의 설정이에요. */
+interface ResponseInit {
+  /** 상태 코드예요. 200~599의 정수이고 기본값은 200이에요. */
+  status?: number;
+  /** 상태 문구예요. 기본값은 `""`예요. */
+  statusText?: string;
+  headers?: HeadersInit;
+}
+
+/** `AbortSignal`의 `"abort"` 이벤트예요. */
+interface AbortEvent {
+  readonly type: "abort";
+  readonly target: AbortSignal;
+  readonly currentTarget: AbortSignal;
+  readonly bubbles: boolean;
+  readonly cancelable: boolean;
+  readonly defaultPrevented: boolean;
+}
+
+type AbortListener = ((event: AbortEvent) => void) | { handleEvent(event: AbortEvent): void };
+
+interface AddEventListenerOptions {
+  /** `true`면 한 번만 부르고 지워요. */
+  once?: boolean;
+  /** 이 신호가 취소되면 리스너를 지워요. */
+  signal?: AbortSignal;
+}
+
+/** 웹 표준 오류예요. `AbortError`, `TimeoutError`, `InvalidCharacterError` 등에 쓰여요. */
+declare class DOMException extends Error {
+  constructor(message?: string, name?: string);
+  /** 오류 이름에 맞는 예전 번호예요. 예: `AbortError`는 20, `TimeoutError`는 23, `InvalidCharacterError`는 5예요. */
+  readonly code: number;
+}
+
+/** 작업이 취소되었는지 알려주는 신호예요. */
+declare class AbortSignal {
+  private constructor();
+  /** 취소되었으면 `true`예요. */
+  readonly aborted: boolean;
+  /** 취소된 이유예요. 취소되기 전에는 `undefined`예요. */
+  readonly reason: any;
+  /** 취소될 때 불릴 함수예요. */
+  onabort: ((event: AbortEvent) => void) | null;
+  /** 이미 취소되었으면 `reason`을 던져요. */
+  throwIfAborted(): void;
+  addEventListener(type: "abort", listener: AbortListener | null, options?: AddEventListenerOptions): void;
+  removeEventListener(type: "abort", listener: AbortListener | null): void;
+  /** 이미 취소된 신호를 만들어요. */
+  static abort(reason?: unknown): AbortSignal;
+  /** `milliseconds`밀리초 뒤에 `TimeoutError`로 취소되는 신호를 만들어요. */
+  static timeout(milliseconds: number): AbortSignal;
+  /** 넘긴 신호 중 하나라도 취소되면 함께 취소되는 신호를 만들어요. */
+  static any(signals: Iterable<AbortSignal>): AbortSignal;
+}
+
+/** `fetch` 같은 작업을 취소할 때 써요. */
+declare class AbortController {
+  constructor();
+  readonly signal: AbortSignal;
+  /** `signal`을 취소해요. `reason`을 주지 않으면 `AbortError`가 돼요. */
+  abort(reason?: unknown): void;
+}
+
+/** HTTP 헤더 모음이에요. 이름은 대소문자를 구분하지 않고, 순회할 때는 이름순으로 나와요. */
+declare class Headers {
+  constructor(init?: HeadersInit);
+  append(name: string, value: string): void;
+  delete(name: string): void;
+  get(name: string): string | null;
+  /** `Set-Cookie` 헤더 값을 합치지 않고 목록으로 돌려줘요. */
+  getSetCookie(): string[];
+  has(name: string): boolean;
+  set(name: string, value: string): void;
+  entries(): IterableIterator<[string, string]>;
+  keys(): IterableIterator<string>;
+  values(): IterableIterator<string>;
+  forEach(callback: (value: string, key: string, parent: Headers) => void, thisArg?: unknown): void;
+  [Symbol.iterator](): IterableIterator<[string, string]>;
+}
+
+/** HTTP 요청이에요. */
+declare class Request {
+  constructor(input: RequestInfo, init?: RequestInit);
+  readonly url: string;
+  readonly method: string;
+  readonly headers: Headers;
+  readonly redirect: RequestRedirect;
+  readonly signal: AbortSignal;
+  /** 스트리밍은 없어 항상 `null`이에요. */
+  readonly body: null;
+  readonly bodyUsed: boolean;
+  text(): Promise<string>;
+  json(): Promise<any>;
+  arrayBuffer(): Promise<ArrayBuffer>;
+  bytes(): Promise<Uint8Array>;
+  clone(): Request;
+}
+
+/** HTTP 응답이에요. */
+declare class Response {
+  constructor(body?: BodyInit | null, init?: ResponseInit);
+  readonly type: ResponseType;
+  readonly url: string;
+  readonly redirected: boolean;
+  readonly status: number;
+  /** 상태 코드가 200~299면 `true`예요. */
+  readonly ok: boolean;
+  readonly statusText: string;
+  readonly headers: Headers;
+  /** 스트리밍은 없어 항상 `null`이에요. */
+  readonly body: null;
+  readonly bodyUsed: boolean;
+  text(): Promise<string>;
+  json(): Promise<any>;
+  arrayBuffer(): Promise<ArrayBuffer>;
+  bytes(): Promise<Uint8Array>;
+  clone(): Response;
+  /** JSON 응답을 만들어요. */
+  static json(data: unknown, init?: ResponseInit): Response;
+  /** 네트워크 오류 응답을 만들어요. */
+  static error(): Response;
+}
+
+/** 주소의 쿼리(`?a=1&b=2`)를 다루는 객체예요. */
+declare class URLSearchParams {
+  constructor(init?: string | URLSearchParams | string[][] | Record<string, string>);
+  /** 들어 있는 쌍의 개수예요. */
+  readonly size: number;
+  append(name: string, value: string): void;
+  /** `value`를 주면 이름과 값이 모두 같은 것만 지워요. */
+  delete(name: string, value?: string): void;
+  get(name: string): string | null;
+  getAll(name: string): string[];
+  /** `value`를 주면 이름과 값이 모두 같은 것이 있는지 확인해요. */
+  has(name: string, value?: string): boolean;
+  set(name: string, value: string): void;
+  /** 이름순으로 정렬해요. */
+  sort(): void;
+  toString(): string;
+  entries(): IterableIterator<[string, string]>;
+  keys(): IterableIterator<string>;
+  values(): IterableIterator<string>;
+  forEach(callback: (value: string, key: string, parent: URLSearchParams) => void, thisArg?: unknown): void;
+  [Symbol.iterator](): IterableIterator<[string, string]>;
+}
+
+/** 웹 주소를 나누어 읽고 고치는 객체예요. */
+declare class URL {
+  constructor(url: string | URL, base?: string | URL);
+  href: string;
+  readonly origin: string;
+  protocol: string;
+  username: string;
+  password: string;
+  host: string;
+  hostname: string;
+  port: string;
+  pathname: string;
+  search: string;
+  /** `search`와 양쪽으로 바로 이어져 있어요. */
+  readonly searchParams: URLSearchParams;
+  hash: string;
+  toString(): string;
+  toJSON(): string;
+  /** 올바른 주소인지 확인해요. */
+  static canParse(url: string | URL, base?: string | URL): boolean;
+  /** 올바른 주소면 `URL`을, 아니면 `null`을 돌려줘요. */
+  static parse(url: string | URL, base?: string | URL): URL | null;
+}
+
+interface TextEncoderEncodeIntoResult {
+  /** 읽은 UTF-16 코드 단위 수예요. */
+  read: number;
+  /** 쓴 UTF-8 바이트 수예요. */
+  written: number;
+}
+
+/** 글자를 UTF-8 바이트로 바꿔요. */
+declare class TextEncoder {
+  readonly encoding: "utf-8";
+  encode(input?: string): Uint8Array;
+  encodeInto(source: string, destination: Uint8Array): TextEncoderEncodeIntoResult;
+}
+
+interface TextDecoderOptions {
+  /** `true`면 잘못된 UTF-8 바이트에서 `TypeError`를 던져요. 기본값은 `false`예요. */
+  fatal?: boolean;
+  /** `true`면 맨 앞의 UTF-8 BOM을 지우지 않아요. 기본값은 `false`예요. */
+  ignoreBOM?: boolean;
+}
+
+interface TextDecodeOptions {
+  /** `true`면 다음 조각이 이어질 것으로 보고 끝의 덜 온 바이트를 남겨 둬요. */
+  stream?: boolean;
+}
+
+/** UTF-8 바이트를 글자로 바꿔요. UTF-8만 지원해요. */
+declare class TextDecoder {
+  constructor(label?: string, options?: TextDecoderOptions);
+  readonly encoding: "utf-8";
+  readonly fatal: boolean;
+  readonly ignoreBOM: boolean;
+  decode(input?: BufferSource, options?: TextDecodeOptions): string;
+}
+
+/**
+ * HTTP 요청을 보내요. `http` 권한이 필요해요.
+ * 본문은 보내기와 받기 모두 5 MB까지이고, 한 번에 6개까지 보낸 뒤 나머지는 순서대로 기다려요.
+ * 실패하면 이유가 적힌 `TypeError`로 거절해요.
+ */
+declare function fetch(input: RequestInfo, init?: FetchInit): Promise<Response>;
+
+/** Base64 글을 라틴-1 문자열로 풀어요. */
+declare function atob(data: string): string;
+
+/** 라틴-1 문자열을 Base64 글로 바꿔요. */
+declare function btoa(data: string): string;

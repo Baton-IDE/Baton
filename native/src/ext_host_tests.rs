@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use baton_bridge::{ExtEvent, Work};
+use baton_bridge::{Answer, Ask, ExtEvent, Key, Secret, Work};
 use baton_core::extensions::InstalledExtension;
 use baton_ext::{
     page::{Body, Tone},
@@ -40,6 +40,7 @@ pub struct FakeExtApi {
     folders: RefCell<Vec<Option<String>>>,
     calls: RefCell<Vec<CallRecord>>,
     replies: RefCell<Vec<(u64, Result<Value, String>)>>,
+    answers: RefCell<Vec<(u64, Answer)>>,
     events: RefCell<Vec<(String, Value)>>,
 }
 
@@ -68,6 +69,24 @@ impl FakeExtApi {
 
     pub fn resolve_call(&self, index: usize, result: Result<Value, String>) {
         self.calls.borrow()[index].2.give(result);
+    }
+
+    /// The answers to Baton's own questions, each time one was given. The values of passwords and keys are shown.
+    pub fn answers(&self) -> Vec<(u64, String)> {
+        let words = |answer: &Answer| match answer {
+            Answer::Secret(Secret(value)) => format!("Secret {value}"),
+            Answer::Key(Key(key)) => format!("Key {}", key[0]),
+            other => format!("{other:?}"),
+        };
+        self.answers.borrow().iter().map(|(id, answer)| (*id, words(answer))).collect()
+    }
+
+    pub fn starts(&self) -> usize {
+        self.starts.borrow().len()
+    }
+
+    pub fn stops(&self) -> usize {
+        self.stops.borrow().len()
     }
 
     fn reply_counts(&self) -> HashMap<u64, usize> {
@@ -106,6 +125,10 @@ impl ExtHostApi for FakeExtApi {
 
     fn reply(&self, id: u64, result: Result<Value, String>) {
         self.replies.borrow_mut().push((id, result));
+    }
+
+    fn answer(&self, id: u64, answer: Answer) {
+        self.answers.borrow_mut().push((id, answer));
     }
 
     fn event(&self, name: &str, data: Value) {
@@ -154,6 +177,7 @@ fn todo_ext(enabled: bool) -> InstalledExtension {
         installed_at: 1,
         source: String::new(),
         granted: Default::default(),
+        origins: Default::default(),
     }
 }
 
@@ -175,6 +199,7 @@ fn other_ext() -> InstalledExtension {
         installed_at: 1,
         source: String::new(),
         granted: Default::default(),
+        origins: Default::default(),
     }
 }
 
@@ -1024,4 +1049,248 @@ fn typed_values_stay_until_the_extension_sends_others_and_go_with_commands(cx: &
     api.resolve_call(7, Ok(json!(null)));
     cx.run_until_parked();
     assert!(!host.read_with(cx, |host, _| host.runs_in_page(&key, "button:0")));
+}
+
+fn ask(h: &Harness, id: u64, ext: &str, ask: Ask, cx: &mut TestAppContext) {
+    h.host.update(cx, |host, cx| host.on_event(ExtEvent::Ask { id, ext: ext.into(), ask }, cx));
+    cx.run_until_parked();
+}
+
+fn origin(address: &str) -> Ask {
+    Ask::Origin { origin: address.into(), private: false }
+}
+
+fn confirm(h: &Harness, id: u64, cx: &mut TestAppContext) {
+    let params = json!({ "title": "?" });
+    h.host.update(cx, |host, cx| {
+        host.on_event(ExtEvent::Request { id, ext: "todo-ext".into(), method: "ui.confirm".into(), params }, cx);
+    });
+}
+
+/// The dialogs that were shown, and those closed again from outside.
+fn dialogs(h: &Harness) -> (Vec<u64>, Vec<u64>) {
+    let events = h.events.borrow();
+    let shown = events.iter().filter_map(|event| match event {
+        ExtHostEvent::ShowDialog(req) => Some(req.request_id),
+        _ => None,
+    });
+    let closed = events.iter().filter_map(|event| match event {
+        ExtHostEvent::CloseDialog { request_id } => Some(*request_id),
+        _ => None,
+    });
+    (shown.collect(), closed.collect())
+}
+
+/// `todo-ext` and `other-ext`, both running.
+fn both_running(cx: &mut TestAppContext) -> Harness {
+    let h = setup(Some("/ws"), vec![todo_ext(true), other_ext()], cx);
+    for ext in ["todo-ext", "other-ext"] {
+        h.host.update(cx, |host, cx| {
+            host.restart(ext, cx);
+            host.on_event(ExtEvent::Started { ext: ext.into() }, cx);
+        });
+    }
+    cx.run_until_parked();
+    h
+}
+
+#[gpui::test]
+fn questions_wait_their_turn_and_are_each_answered_once(cx: &mut TestAppContext) {
+    let h = both_running(cx);
+    let secret = Ask::Secret { name: "token".into(), title: format!(" 토큰\n\u{202e}{}", "가".repeat(300)), origin: None };
+    // More dialogs of the extension than may wait: the questions still get their turn.
+    for id in 1..=(MAX_WAITING_DIALOGS as u64 + 2) {
+        confirm(&h, id, cx);
+    }
+    assert!(matches!(h.api.reply_for(7), Some(Err(_))), "too many of its own");
+    ask(&h, 20, "todo-ext", origin("https://a.b"), cx);
+    ask(&h, 21, "todo-ext", secret, cx);
+    ask(&h, 22, "other-ext", origin("https://c.d"), cx);
+    assert!(h.api.answers().is_empty() && dialogs(&h).0 == [1]);
+    h.host.update(cx, |host, cx| {
+        for id in 1..=6 {
+            host.answer_dialog(id, Ok(json!(true)), cx);
+        }
+        assert!(host.is_asking(20));
+        host.answer_question(21, Answer::Once, cx);
+        host.answer_question(20, Answer::Once, cx);
+        // As the dialog does when it closes.
+        host.answer_question(20, Answer::Deny, cx);
+        host.answer_question(21, Answer::Secret(Secret("s".into())), cx);
+        host.answer_question(21, Answer::Deny, cx);
+        host.answer_question(22, Answer::Always, cx);
+        assert!(!host.is_asking(22));
+    });
+    cx.run_until_parked();
+    let answers = [(20, "Once".to_owned()), (21, "Secret s".into()), (22, "Always".into())];
+    assert_eq!(h.api.answers(), answers);
+    assert_eq!(dialogs(&h).0, [1, 2, 3, 4, 5, 6, 20, 21, 22]);
+    let events = h.events.borrow();
+    let title = events.iter().find_map(|event| match event {
+        ExtHostEvent::ShowDialog(ExtDialogRequest { kind: ExtDialogKind::Secret { title, readable: false, .. }, .. }) => Some(title.clone()),
+        _ => None,
+    });
+    let title = title.unwrap();
+    assert!(title.starts_with("토큰 가") && title.ends_with('…') && title.chars().count() == 201, "{title}");
+    let allowed = ExtHostEvent::OriginAllowed { ext: "other-ext".into(), origin: "https://c.d".into(), private: false };
+    assert_eq!(events.iter().filter(|event| matches!(event, ExtHostEvent::OriginAllowed { .. })).collect::<Vec<_>>(), [&allowed]);
+}
+
+#[gpui::test]
+fn questions_are_denied_when_the_extension_stops_or_asks_without_end(cx: &mut TestAppContext) {
+    let h = both_running(cx);
+    ask(&h, 1, "todo-ext", origin("https://a.b"), cx);
+    ask(&h, 2, "other-ext", origin("https://a.b"), cx);
+    ask(&h, 3, "todo-ext", origin("https://c.d"), cx);
+    // It has nothing to do with the folder.
+    h.host.update(cx, |host, cx| host.set_folder(None, cx));
+    assert!(h.api.answers().is_empty());
+    stopped(&h, "boom", cx);
+    let deny = |id: u64| (id, "Deny".to_owned());
+    assert_eq!(h.api.answers(), [deny(1), deny(3)]);
+    assert_eq!(dialogs(&h), (vec![1, 2], vec![1]));
+    // Too late, unknown, and not running.
+    h.host.update(cx, |host, cx| host.answer_question(1, Answer::Always, cx));
+    ask(&h, 4, "todo-ext", origin("https://a.b"), cx);
+    ask(&h, 5, "nobody", origin("https://a.b"), cx);
+    assert_eq!(h.api.answers()[2..], [deny(4), deny(5)]);
+    // Restarting drops what the run before asked.
+    h.host.update(cx, |host, cx| host.restart("other-ext", cx));
+    assert_eq!(h.api.answers()[4..], [deny(2)]);
+
+    // Every denied address may be followed by the next one, but not forever.
+    for id in 0..=(MAX_OPENS as u64) {
+        ask(&h, 100 + id, "other-ext", origin("https://a.b"), cx);
+        h.host.update(cx, |host, cx| host.answer_question(100 + id, Answer::Once, cx));
+    }
+    assert_eq!(h.api.answers()[5 + MAX_OPENS..], [deny(100 + MAX_OPENS as u64)]);
+    h.clock.advance(OPEN_WINDOW);
+    ask(&h, 200, "other-ext", origin("https://a.b"), cx);
+    assert!(h.host.read_with(cx, |host, _| host.is_asking(200)));
+}
+
+type KeyRead = Later<Result<Option<Vec<u8>>, String>>;
+type KeyWrite = Later<Result<bool, String>>;
+
+/// A key store whose answers are given by the test.
+#[derive(Default)]
+struct FakeKeys {
+    reads: RefCell<Vec<KeyRead>>,
+    writes: RefCell<Vec<(u8, KeyWrite)>>,
+}
+
+impl KeyStore for FakeKeys {
+    fn read(&self, _: &gpui::App) -> Reply<Result<Option<Vec<u8>>, String>> {
+        let later = Later::new();
+        self.reads.borrow_mut().push(later.clone());
+        Box::pin(later)
+    }
+
+    fn write(&self, key: &Key, _: &gpui::App) -> Reply<Result<bool, String>> {
+        let later = Later::new();
+        self.writes.borrow_mut().push((key.0[0], later.clone()));
+        Box::pin(later)
+    }
+}
+
+impl FakeKeys {
+    fn give(&self, found: Result<Option<Vec<u8>>, String>, cx: &mut TestAppContext) {
+        self.reads.borrow().last().unwrap().give(found);
+        cx.run_until_parked();
+    }
+
+    fn count(&self) -> (usize, usize) {
+        (self.reads.borrow().len(), self.writes.borrow().len())
+    }
+}
+
+fn key(first: u8) -> Ask {
+    Ask::Key { new: Key([first; 32]) }
+}
+
+#[gpui::test]
+fn the_key_is_looked_up_once_and_only_written_where_there_is_none(cx: &mut TestAppContext) {
+    let h = both_running(cx);
+    let keys = Rc::new(FakeKeys::default());
+    h.host.update(cx, |host, _| host.set_keys(keys.clone()));
+    let answer = |id: u64, words: &str| (id, words.to_owned());
+
+    // Found; all that asked meanwhile get it, except one that has stopped.
+    ask(&h, 1, "todo-ext", key(1), cx);
+    ask(&h, 2, "other-ext", key(2), cx);
+    ask(&h, 3, "todo-ext", key(3), cx);
+    stopped(&h, "boom", cx);
+    assert_eq!(h.api.answers(), [answer(1, "Deny"), answer(3, "Deny")]);
+    keys.give(Ok(Some(vec![9; 32])), cx);
+    assert_eq!(h.api.answers()[2..], [answer(2, "Key 9")]);
+    assert_eq!((keys.count(), dialogs(&h)), ((1, 0), (vec![], vec![])));
+
+    // None: the first new one is saved, and is the key of both.
+    ask(&h, 4, "other-ext", key(4), cx);
+    ask(&h, 5, "other-ext", key(5), cx);
+    keys.give(Ok(None), cx);
+    assert!(h.api.answers().len() == 3 && keys.writes.borrow()[0].0 == 4, "not before it is saved");
+    keys.writes.borrow()[0].1.give(Ok(true));
+    cx.run_until_parked();
+    assert_eq!(h.api.answers()[3..], [answer(4, "Key 4"), answer(5, "Key 4")]);
+    assert_eq!(keys.count(), (2, 1));
+
+    // Another Baton saved one in between.
+    ask(&h, 6, "other-ext", key(6), cx);
+    keys.give(Ok(None), cx);
+    keys.writes.borrow()[1].1.give(Ok(false));
+    cx.run_until_parked();
+    keys.give(Ok(Some(vec![7; 32])), cx);
+    assert_eq!(h.api.answers()[5..], [answer(6, "Key 7")]);
+
+    // It couldn't be saved.
+    ask(&h, 7, "other-ext", key(7), cx);
+    keys.give(Ok(None), cx);
+    keys.writes.borrow()[2].1.give(Err("locked".into()));
+    cx.run_until_parked();
+    // What is there and isn't a key stays, also when it can't be read.
+    for (id, found) in [(8, Ok(Some(vec![1; 31]))), (9, Ok(Some(Vec::new()))), (10, Err("no key store".to_owned()))] {
+        ask(&h, id, "other-ext", key(8), cx);
+        keys.give(found, cx);
+    }
+    assert_eq!(h.api.answers()[6..], [answer(7, "Deny"), answer(8, "Deny"), answer(9, "Deny"), answer(10, "Deny")]);
+    assert_eq!(keys.count().1, 3);
+}
+
+#[gpui::test]
+fn tests_keep_the_key_in_memory(cx: &mut TestAppContext) {
+    let h = both_running(cx);
+    ask(&h, 1, "todo-ext", key(1), cx);
+    ask(&h, 2, "todo-ext", key(2), cx);
+    assert_eq!(h.api.answers(), [(1, "Key 1".to_owned()), (2, "Key 1".to_owned())]);
+}
+
+#[gpui::test]
+fn only_an_address_that_is_forgotten_starts_the_extension_again(cx: &mut TestAppContext) {
+    let h = setup(Some("/ws"), vec![granted_ext(1, json!({}))], cx);
+    let with = |origins: &[(&str, bool)]| InstalledExtension {
+        origins: origins.iter().map(|(origin, private)| ((*origin).to_owned(), *private)).collect(),
+        ..granted_ext(1, json!({}))
+    };
+    let counts = |h: &Harness| (h.api.starts(), h.api.stops());
+    let (a, b) = ("https://a.b", "https://c.d");
+    save(&h, with(&[(a, false)]), cx);
+    save(&h, with(&[]), cx);
+    assert_eq!(counts(&h), (0, 0), "an idle one stays so");
+    h.host.update(cx, |host, cx| host.restart("todo-ext", cx));
+    started(&h, cx);
+    save(&h, with(&[(a, false)]), cx);
+    save(&h, with(&[(a, true), (b, false)]), cx);
+    assert_eq!(counts(&h), (1, 0), "it knows of what was added");
+    save(&h, with(&[(a, true)]), cx);
+    assert_eq!(counts(&h), (2, 1));
+    started(&h, cx);
+    save(&h, with(&[(a, false)]), cx);
+    assert_eq!(counts(&h), (3, 2), "no longer in the own network");
+    started(&h, cx);
+    // Also while its manifest can't be read.
+    let mut broken = with(&[]);
+    broken.manifest.contributes["code"] = json!({ "api": 1 });
+    save(&h, broken, cx);
+    assert_eq!(counts(&h), (4, 3));
 }

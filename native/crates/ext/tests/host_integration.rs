@@ -251,7 +251,7 @@ fn memory_bomb_exception_isolation_flood_and_garbage_lines() {
                 globals: [
                     typeof globalThis.require,
                     typeof globalThis.process,
-                    typeof globalThis.fetch,
+                    typeof globalThis.FormData,
                     typeof globalThis.std,
                     typeof globalThis.os,
                     typeof globalThis.Deno,

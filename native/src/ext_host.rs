@@ -3,7 +3,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     future::Future,
     pin::Pin,
     rc::Rc,
@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use baton_bridge::{ExtBackend, ExtEvent, ExtReceiver, Work};
+use baton_bridge::{Answer, Ask, ExtBackend, ExtEvent, ExtReceiver, Key, Work};
 use baton_core::extensions::InstalledExtension;
 use baton_ext::{
     manifest::{CommandSpec, Contributions, Place, ViewSpec},
@@ -23,7 +23,7 @@ use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscri
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::{code_text, extensions_store::ExtensionsStore, store_api::Reply, themes};
+use crate::{code_text, ext_keys::{self, KeyStore}, extensions_store::ExtensionsStore, store_api::Reply, themes};
 
 /// Single-value async signal without an extra crate dependency.
 #[derive(Clone)]
@@ -74,6 +74,9 @@ pub const OPEN_WINDOW: Duration = Duration::from_secs(30);
 pub const MAX_OPENS: usize = 15;
 /// Maximum queued dialogs waiting behind the active one.
 pub const MAX_WAITING_DIALOGS: usize = 5;
+/// Maximum letters shown of an extension's name and of what it calls a password, in Baton's own questions.
+const MAX_QUESTION_NAME: usize = 60;
+const MAX_QUESTION_TITLE: usize = 200;
 /// Maximum log entries retained per extension.
 pub const MAX_LOGS: usize = 200;
 /// Maximum characters kept per log entry (preserving line breaks for stack traces).
@@ -93,6 +96,8 @@ pub trait ExtHostApi {
     fn set_folder(&self, folder: Option<String>);
     fn call(&self, ext: &str, call: Call) -> Reply<Result<Value, String>>;
     fn reply(&self, id: u64, result: Result<Value, String>);
+    /// To [`ExtEvent::Ask`].
+    fn answer(&self, id: u64, answer: Answer);
     /// Tells the running extensions that may know of it; the backend checks that.
     fn event(&self, name: &str, data: Value);
 }
@@ -116,6 +121,10 @@ impl ExtHostApi for ExtBackend {
 
     fn reply(&self, id: u64, result: Result<Value, String>) {
         ExtBackend::reply(self, id, result);
+    }
+
+    fn answer(&self, id: u64, answer: Answer) {
+        ExtBackend::answer(self, id, answer);
     }
 
     fn event(&self, name: &str, data: Value) {
@@ -188,7 +197,7 @@ pub struct PageSnapshot {
     pub error: Option<String>,
 }
 
-/// Dialog requested by an extension via `ui.confirm` or `ui.input`.
+/// Dialog requested by an extension via `ui.confirm` or `ui.input`, or a question of Baton's own ([`Ask`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExtDialogKind {
     Confirm {
@@ -202,6 +211,17 @@ pub enum ExtDialogKind {
         value: Option<String>,
         placeholder: Option<String>,
     },
+    /// [`Ask::Origin`].
+    Origin { origin: String, private: bool },
+    /// [`Ask::Secret`]; `readable`: the extension may read the passwords it has saved.
+    Secret { title: String, origin: Option<String>, readable: bool },
+}
+
+impl ExtDialogKind {
+    /// Answered by [`ExtHost::answer_question`] instead of [`ExtHost::answer_dialog`].
+    fn is_question(&self) -> bool {
+        matches!(self, Self::Origin { .. } | Self::Secret { .. })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -229,6 +249,8 @@ pub enum ExtHostEvent {
     ShowDialog(ExtDialogRequest),
     /// Close the active dialog with this request id (e.g. extension stopped).
     CloseDialog { request_id: u64 },
+    /// The user always allows an address; the backend saves that now.
+    OriginAllowed { ext: String, origin: String, private: bool },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -238,12 +260,21 @@ struct ExtSig {
     installed_at: u64,
     /// What it requests and was granted. The backend goes by what it was when the extension started.
     allowed: Permissions,
+    /// The addresses that are always allowed, likewise.
+    origins: BTreeMap<String, bool>,
 }
 
 impl ExtSig {
     /// Whether it is the same copy, so that only what it is allowed can differ.
     fn same_copy(&self, other: &Self) -> bool {
         (&self.version, &self.main, self.installed_at) == (&other.version, &other.main, other.installed_at)
+    }
+
+    /// Whether one that runs as `self` has to start again to go by `next`. Not for an address that was added: the
+    /// one that runs was told.
+    fn is_outdated_by(&self, next: &Self) -> bool {
+        let lost = |(origin, private): (&String, &bool)| next.origins.get(origin).is_none_or(|now| *private && !*now);
+        !self.same_copy(next) || self.allowed != next.allowed || self.origins.iter().any(lost)
     }
 }
 
@@ -266,6 +297,7 @@ struct ExtEntry {
     start_seq: u64,
     toast_times: VecDeque<Instant>,
     open_times: VecDeque<Instant>,
+    question_times: VecDeque<Instant>,
     pending_commands: Vec<PendingCommand>,
 }
 
@@ -383,6 +415,12 @@ pub struct ExtHost {
     dialog_queue: VecDeque<ExtDialogRequest>,
     /// Request ids already answered, guarding against double replies.
     pending_requests: HashSet<u64>,
+    /// The same for Baton's own questions.
+    pending_asks: HashSet<u64>,
+    keys: Rc<dyn KeyStore>,
+    /// Who waits for the key of the passwords, by request id with the extension. All get what one lookup finds.
+    key_waiting: Vec<(u64, String)>,
+    key_lookup: bool,
     /// UI buttons currently executing a command (prevents concurrent double-runs of the same button).
     running_buttons: HashSet<String>,
     clock: Clock,
@@ -411,6 +449,10 @@ impl Default for ExtHost {
             active_dialog: None,
             dialog_queue: VecDeque::new(),
             pending_requests: HashSet::new(),
+            pending_asks: HashSet::new(),
+            keys: Rc::new(ext_keys::system()),
+            key_waiting: Vec::new(),
+            key_lookup: false,
             running_buttons: HashSet::new(),
             clock: Rc::new(Instant::now),
             _events: None,
@@ -461,6 +503,11 @@ impl ExtHost {
     }
 
     #[cfg(test)]
+    pub fn set_keys(&mut self, keys: Rc<dyn KeyStore>) {
+        self.keys = keys;
+    }
+
+    #[cfg(test)]
     pub fn set_clock(&mut self, clock: Clock) {
         self.clock = clock;
     }
@@ -489,7 +536,8 @@ impl ExtHost {
                     // Its author saved a mistake: what runs goes on, with its tabs, until the next save.
                     if let Some(cur) = self.exts.get(&id).filter(|_| is_dev && one.enabled) {
                         next_order.push(id.clone());
-                        next_enabled.insert(id.clone(), (cur.name.clone(), cur.sig.clone(), cur.contrib.clone(), true));
+                        let sig = ExtSig { origins: one.origins.clone(), ..cur.sig.clone() };
+                        next_enabled.insert(id.clone(), (cur.name.clone(), sig, cur.contrib.clone(), true));
                     }
                     next_errors.insert(id, error);
                 }
@@ -500,6 +548,7 @@ impl ExtHost {
                             main: contrib.code.main.clone(),
                             installed_at: one.installed_at,
                             allowed: contrib.code.permissions.allowed_by(&Permissions::read_granted(&one.granted)),
+                            origins: one.origins.clone(),
                         };
                         next_order.push(id.clone());
                         next_enabled.insert(id, (one.manifest.name.clone(), sig, contrib, is_dev));
@@ -514,7 +563,7 @@ impl ExtHost {
         for id in old_ids {
             match next_enabled.get(&id) {
                 None => removed.push(id),
-                Some((_, sig, _, _)) if self.exts.get(&id).is_some_and(|cur| cur.sig != *sig) => {
+                Some((_, sig, _, _)) if self.exts.get(&id).is_some_and(|cur| cur.sig.is_outdated_by(sig)) => {
                     updated.push(id);
                 }
                 Some(_) => {}
@@ -580,6 +629,7 @@ impl ExtHost {
             if let Some((name, sig, contrib, _)) = next_enabled.remove(id) {
                 match self.exts.get_mut(id) {
                     Some(entry) => {
+                        entry.sig = sig;
                         if entry.name != name || entry.contrib != contrib {
                             entry.name = name;
                             entry.contrib = contrib;
@@ -600,6 +650,7 @@ impl ExtHost {
                                 start_seq: 0,
                                 toast_times: VecDeque::new(),
                                 open_times: VecDeque::new(),
+                                question_times: VecDeque::new(),
                                 pending_commands: Vec::new(),
                             },
                         );
@@ -885,6 +936,8 @@ impl ExtHost {
         entry.stops.clear();
         entry.auto_start_blocked = false;
         entry.state = ExtState::Idle;
+        // What the run before asked is of no use to the next one.
+        self.cancel_dialogs_for(Some(ext), "확장을 다시 시작했어요.", cx);
         for (k, page) in &mut self.pages {
             if k.ext == ext {
                 page.generation += 1;
@@ -1328,6 +1381,7 @@ impl ExtHost {
             ExtEvent::Request { id, ext, method, params } => {
                 self.on_request(id, ext, method, params, cx);
             }
+            ExtEvent::Ask { id, ext, ask } => self.on_ask(id, ext, ask, cx),
             ExtEvent::Log { ext, level, text } => {
                 self.push_log(&ext, level, text);
                 cx.notify();
@@ -1364,6 +1418,63 @@ impl ExtHost {
         {
             api.reply(id, result);
         }
+    }
+
+    fn answer_once(&mut self, id: u64, answer: Answer) {
+        if self.pending_asks.remove(&id)
+            && let Some(api) = &self.api
+        {
+            api.answer(id, answer);
+        }
+    }
+
+    /// What Baton itself has to ask for an extension. Anything but an answer of the user denies.
+    fn on_ask(&mut self, id: u64, ext: String, ask: Ask, cx: &mut Context<Self>) {
+        self.pending_asks.insert(id);
+        let now = self.now();
+        let runs = |entry: &&mut ExtEntry| matches!(entry.state, ExtState::Starting | ExtState::Running);
+        let Some(entry) = self.exts.get_mut(&ext).filter(runs) else { return self.answer_once(id, Answer::Deny) };
+        let (ext_name, readable) = (one_line(&entry.name, MAX_QUESTION_NAME), entry.sig.allowed.secrets_read);
+        let kind = match ask {
+            Ask::Key { new } => {
+                self.key_waiting.push((id, ext));
+                return self.look_up_key(new, cx);
+            }
+            Ask::Origin { origin, private } => ExtDialogKind::Origin { origin, private },
+            Ask::Secret { name, title, origin } => {
+                let title = if title.trim().is_empty() { name } else { title };
+                ExtDialogKind::Secret { title: one_line(&title, MAX_QUESTION_TITLE), origin, readable }
+            }
+        };
+        // They have their own count, so that the extension's dialogs can't use it up.
+        if !take_slot(&mut entry.question_times, now, OPEN_WINDOW, MAX_OPENS) {
+            self.push_log(&ext, Level::Warn, "허락이나 비밀번호를 너무 자주 물어봐서 거절했어요.".into());
+            cx.notify();
+            return self.answer_once(id, Answer::Deny);
+        }
+        self.enqueue_dialog(ExtDialogRequest { request_id: id, ext_id: ext, ext_name, kind }, cx);
+    }
+
+    /// Finds the key for all in `key_waiting`, unless that is being done already.
+    fn look_up_key(&mut self, new: Key, cx: &mut Context<Self>) {
+        if self.key_lookup {
+            return;
+        }
+        self.key_lookup = true;
+        let keys = self.keys.clone();
+        cx.spawn(async move |this, cx| {
+            let found = ext_keys::read_or_save(&*keys, new, cx).await;
+            if let Err(error) = &found {
+                eprintln!("확장의 비밀번호를 잠글 열쇠를 쓸 수 없어요: {error}");
+            }
+            let _ = this.update(cx, |this, _| {
+                this.key_lookup = false;
+                for (id, _) in std::mem::take(&mut this.key_waiting) {
+                    this.answer_once(id, found.as_ref().map_or(Answer::Deny, |key| Answer::Key(key.clone())));
+                }
+            });
+        })
+        .detach();
     }
 
     fn on_request(&mut self, id: u64, ext: String, method: String, params: Value, cx: &mut Context<Self>) {
@@ -1579,7 +1690,9 @@ impl ExtHost {
             cx.emit(ExtHostEvent::ShowDialog(req));
             return;
         }
-        if self.dialog_queue.len() >= MAX_WAITING_DIALOGS {
+        // Baton's own questions always get their turn, and don't take that of a dialog.
+        let dialogs = self.dialog_queue.iter().filter(|waiting| !waiting.kind.is_question()).count();
+        if !req.kind.is_question() && dialogs >= MAX_WAITING_DIALOGS {
             self.reply_once(req.request_id, Err("대기 중인 대화 상자가 너무 많아요.".into()));
             return;
         }
@@ -1593,36 +1706,69 @@ impl ExtHost {
         }
         self.active_dialog = None;
         self.reply_once(request_id, result);
+        self.show_next_dialog(cx);
+    }
+
+    /// The same for a question of Baton's own. Only the first answer counts, so that closing the dialog can always deny.
+    pub fn answer_question(&mut self, request_id: u64, answer: Answer, cx: &mut Context<Self>) {
+        let Some(active) = self.active_dialog.take_if(|active| active.request_id == request_id) else { return };
+        let always = matches!(answer, Answer::Always);
+        self.answer_once(request_id, answer);
+        if always && let ExtDialogKind::Origin { origin, private } = active.kind {
+            cx.emit(ExtHostEvent::OriginAllowed { ext: active.ext_id, origin, private });
+        }
+        self.show_next_dialog(cx);
+    }
+
+    /// Whether the dialog still waits for an answer.
+    pub fn is_asking(&self, request_id: u64) -> bool {
+        self.active_dialog.as_ref().is_some_and(|active| active.request_id == request_id)
+    }
+
+    fn show_next_dialog(&mut self, cx: &mut Context<Self>) {
         if let Some(next) = self.dialog_queue.pop_front() {
             self.active_dialog = Some(next.clone());
             cx.emit(ExtHostEvent::ShowDialog(next));
         }
     }
 
+    /// The answer to one that is dropped.
+    fn refuse(&mut self, req: &ExtDialogRequest, reason: &str) {
+        if req.kind.is_question() {
+            self.answer_once(req.request_id, Answer::Deny);
+        } else {
+            self.reply_once(req.request_id, Err(reason.to_owned()));
+        }
+    }
+
+    /// Drops everything that waits for the user for an extension that stops; with `None` the dialogs of all of them,
+    /// but not Baton's own questions, which have nothing to do with the open folder.
     fn cancel_dialogs_for(&mut self, ext: Option<&str>, reason: &str, cx: &mut Context<Self>) {
-        let matches = |req: &ExtDialogRequest| ext.is_none_or(|id| req.ext_id == id);
-        let mut closed_active = false;
-        if let Some(active) = self.active_dialog.as_ref()
-            && matches(active)
-        {
-            let id = active.request_id;
-            self.active_dialog = None;
-            closed_active = true;
-            cx.emit(ExtHostEvent::CloseDialog { request_id: id });
-            self.reply_once(id, Err(reason.to_owned()));
+        let matches = |req: &ExtDialogRequest| ext.map_or(!req.kind.is_question(), |id| req.ext_id == id);
+        if let Some(ext) = ext {
+            let (dropped, kept) = std::mem::take(&mut self.key_waiting).into_iter().partition(|(_, of)| of == ext);
+            self.key_waiting = kept;
+            let dropped: Vec<(u64, String)> = dropped;
+            for (id, _) in dropped {
+                self.answer_once(id, Answer::Deny);
+            }
+        }
+        let closed = self.active_dialog.take_if(|active| matches(active));
+        if let Some(active) = &closed {
+            cx.emit(ExtHostEvent::CloseDialog { request_id: active.request_id });
+            self.refuse(active, reason);
         }
         let mut kept = VecDeque::new();
         while let Some(req) = self.dialog_queue.pop_front() {
             if matches(&req) {
-                self.reply_once(req.request_id, Err(reason.to_owned()));
+                self.refuse(&req, reason);
             } else {
                 kept.push_back(req);
             }
         }
         self.dialog_queue = kept;
-        if closed_active && let Some(next) = self.dialog_queue.pop_front() {
-            self.active_dialog = Some(next.clone());
-            cx.emit(ExtHostEvent::ShowDialog(next));
+        if closed.is_some() {
+            self.show_next_dialog(cx);
         }
     }
 
@@ -1664,6 +1810,14 @@ fn cut_line(text: &str) -> String {
 
 fn cut_text(text: &str) -> String {
     text.chars().take(MAX_TEXT).collect()
+}
+
+/// Words of an extension in a sentence of Baton's: one line, without signs that change the order of the letters.
+fn one_line(text: &str, max: usize) -> String {
+    let reorders = |c: &char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let mut letters = text.trim().chars().filter(|c| !reorders(c)).map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c });
+    let line: String = letters.by_ref().take(max).collect();
+    if letters.next().is_some() { format!("{line}…") } else { line }
 }
 
 /// Unlike the other texts it keeps its lines: a stack has to be read in full.

@@ -1,6 +1,6 @@
 //! Extensions with code: starts the helper process when it is needed and passes messages on.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
@@ -20,6 +20,9 @@ use tokio::time::Instant;
 
 use crate::SHUTDOWN_MESSAGE;
 use crate::ext_access::{self, Access};
+use crate::ext_ask::{Answer, Ask, Asker, Question};
+use crate::ext_http::{Http, Origins};
+use crate::ext_secrets::{self, Owner, Secrets};
 use crate::ext_storage::StorageManager;
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -29,6 +32,8 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Files, Git and history: requests of one extension that run at the same time. More are refused, not kept.
 const MAX_ACCESS: usize = 8;
+/// Web requests of one extension at the same time; more are refused.
+const MAX_HTTP: usize = 6;
 /// An extension hears of changed files at most this often.
 const FILES_CHANGED_EVERY: Duration = Duration::from_millis(500);
 
@@ -38,6 +43,8 @@ const PROCESS_DIED_ERROR: &str = "확장 실행기가 종료됐어요.";
 const NOT_RUNNING_ERROR: &str = "확장이 실행 중이 아니에요.";
 const STOPPED_ERROR: &str = "확장이 중지됐어요.";
 const BUSY_ERROR: &str = "한 번에 8개까지만 요청할 수 있어요. 앞의 요청이 끝난 뒤에 다시 해 주세요.";
+const HTTP_BUSY_ERROR: &str = "웹 요청은 한 번에 6개까지 할 수 있어요. 앞의 요청이 끝난 뒤에 다시 해 주세요.";
+const ABORTED_ERROR: &str = "요청을 취소했어요.";
 const FOLDER_CHANGED_ERROR: &str = "그사이 다른 폴더를 열었어요.";
 
 const ALLOWED_WINDOW_METHODS: &[&str] = &[
@@ -69,6 +76,8 @@ pub enum ExtEvent {
     /// never come here, and `editor.active` only with the permission.
     Request { id: u64, ext: String, method: String, params: Value },
     Log { ext: String, level: Level, text: String },
+    /// Baton itself, not the extension, needs the user or the key store; answer with [`ExtBackend::answer`].
+    Ask { id: u64, ext: String, ask: Ask },
 }
 
 /// Commands to the helper process; cheap to clone.
@@ -134,13 +143,13 @@ impl ExtBackend {
         let (tx, rx) = async_channel::bounded(1);
         self.handle.spawn(async move {
             let outcome = async {
-                let (script, allowed) = load_verified_script(&core, &ext, &main).await?;
+                let loaded = load_verified_script(&core, &ext, &main).await?;
                 if stop_count(&ext) != before {
                     return Err(STOPPED_ERROR.to_owned());
                 }
                 let (reply_tx, reply_rx) = oneshot::channel();
                 cmd_tx
-                    .send(Cmd::Start { ext, script, access: Access::new(allowed), folder, reply: reply_tx })
+                    .send(Cmd::Start { ext, loaded: Box::new(loaded), folder, reply: reply_tx })
                     .map_err(|_| SHUTDOWN_MESSAGE.to_owned())?;
                 reply_rx.await.unwrap_or_else(|_| Err(SHUTDOWN_MESSAGE.to_owned()))
             }
@@ -189,6 +198,11 @@ impl ExtBackend {
         let _ = self.cmd_tx.send(Cmd::Reply { id, result });
     }
 
+    /// To [`ExtEvent::Ask`]. One that isn't answered keeps the request waiting.
+    pub fn answer(&self, id: u64, answer: Answer) {
+        let _ = self.cmd_tx.send(Cmd::Answer { id, answer });
+    }
+
     pub(crate) async fn shutdown(&self) {
         let (tx, rx) = oneshot::channel();
         if self.cmd_tx.send(Cmd::Shutdown { done: tx }).is_ok() {
@@ -205,8 +219,16 @@ impl ExtBackend {
     }
 }
 
-/// The script, and what it may do: what it asks for as far as the user granted it.
-async fn load_verified_script(core: &Core, ext: &str, main: &str) -> Result<(String, Permissions), String> {
+struct Loaded {
+    script: String,
+    /// What it asks for, as far as the user granted it.
+    allowed: Permissions,
+    source: String,
+    /// See `InstalledExtension::origins`.
+    origins: BTreeMap<String, bool>,
+}
+
+async fn load_verified_script(core: &Core, ext: &str, main: &str) -> Result<Loaded, String> {
     let installed = extensions::ext_list_installed(core).await.map_err(|e| e.message)?;
     let Some(entry) = installed.into_iter().find(|item| item.manifest.id == ext) else {
         return Err("설치된 확장을 찾을 수 없어요.".into());
@@ -222,7 +244,7 @@ async fn load_verified_script(core: &Core, ext: &str, main: &str) -> Result<(Str
     }
     let allowed = contrib.code.permissions.allowed_by(&Permissions::read_granted(&entry.granted));
     let script = extensions::ext_read_file(core, ext.to_owned(), main.to_owned()).await.map_err(|e| e.message)?;
-    Ok((script, allowed))
+    Ok(Loaded { script, allowed, source: entry.source, origins: entry.origins })
 }
 
 enum HostLauncher {
@@ -247,8 +269,7 @@ impl HostLauncher {
 enum Cmd {
     Start {
         ext: String,
-        script: String,
-        access: Access,
+        loaded: Box<Loaded>,
         folder: Option<String>,
         reply: oneshot::Sender<Result<(), String>>,
     },
@@ -271,6 +292,10 @@ enum Cmd {
         id: u64,
         result: Result<Value, String>,
     },
+    Answer {
+        id: u64,
+        answer: Answer,
+    },
     Shutdown {
         done: oneshot::Sender<()>,
     },
@@ -280,12 +305,15 @@ enum Cmd {
     },
 }
 
-enum HostMsg {
+pub(crate) enum HostMsg {
     Line { proc_epoch: u64, msg: ToApp },
     Closed { proc_epoch: u64 },
     StorageDone { proc_epoch: u64, ext: String, run_id: u64, host_id: u64, result: Result<Value, String> },
     /// Like `StorageDone`, for [`ext_access`]; `folder` is where it was done.
     AccessDone { proc_epoch: u64, ext: String, run_id: u64, host_id: u64, folder: Option<String>, result: Result<Value, String> },
+    /// Like `StorageDone`, for a web request.
+    HttpDone { proc_epoch: u64, ext: String, run_id: u64, host_id: u64, result: Result<Value, String> },
+    Ask(Question),
 }
 
 struct HostProcess {
@@ -448,6 +476,10 @@ struct ExtEntry {
     folder: Option<String>,
     phase: ExtPhase,
     access: Arc<Access>,
+    owner: Arc<Owner>,
+    origins: Arc<Origins>,
+    /// Web requests that run.
+    fetches: Vec<Fetch>,
     /// When it was last told of changed files, and when it is to be told next.
     files_told: Option<Instant>,
     files_due: Option<Instant>,
@@ -459,6 +491,13 @@ impl ExtEntry {
     fn is_running(&self) -> bool {
         matches!(self.phase, ExtPhase::Running)
     }
+}
+
+struct Fetch {
+    /// The script's own number for it, to cancel it by.
+    id: u64,
+    host_id: u64,
+    task: tokio::task::AbortHandle,
 }
 
 struct PendingCall {
@@ -482,6 +521,10 @@ struct Manager {
     events_tx: async_channel::Sender<ExtEvent>,
     host_tx: mpsc::UnboundedSender<HostMsg>,
     storage: Arc<StorageManager>,
+    secrets: Arc<Secrets>,
+    http: Arc<Http>,
+    /// By the id of the event.
+    questions: HashMap<u64, Question>,
     process: Option<HostProcess>,
     /// The last folder told by `set_folder`; newer than the one a start carries.
     folder: Option<Option<String>>,
@@ -520,11 +563,11 @@ impl Manager {
     fn handle_start(
         &mut self,
         ext: String,
-        script: String,
-        access: Access,
+        loaded: Loaded,
         folder: Option<String>,
         reply: oneshot::Sender<Result<(), String>>,
     ) {
+        let Loaded { script, allowed, source, origins } = loaded;
         let folder = self.folder.clone().unwrap_or(folder);
         // Fail any previous instance of this extension cleanly before restarting.
         self.clear_ext_waiters(&ext, STOPPED_ERROR);
@@ -547,6 +590,8 @@ impl Manager {
 
         let run_id = self.next_run_id;
         self.next_run_id += 1;
+        let owner = Arc::new(Owner { ext: ext.clone(), source });
+        let origins = Arc::new(Origins::new(allowed.http.clone(), origins));
         self.extensions.insert(
             ext,
             ExtEntry {
@@ -554,7 +599,10 @@ impl Manager {
                 run_id,
                 folder,
                 phase: ExtPhase::Starting { reply, deadline: Instant::now() + START_TIMEOUT },
-                access: Arc::new(access),
+                access: Arc::new(Access::new(allowed)),
+                owner,
+                origins,
+                fetches: Vec::new(),
                 files_told: None,
                 files_due: None,
                 editor_waiting: None,
@@ -667,6 +715,23 @@ impl Manager {
         let _ = proc.send(&ToHost::Reply { id: pending.host_id, result });
     }
 
+    fn handle_question(&mut self, question: Question) {
+        let runs = self.extensions.get(&question.ext).is_some_and(|entry| entry.run_id == question.run_id);
+        if !runs {
+            return;
+        }
+        let id = self.next_app_req_id;
+        self.next_app_req_id += 1;
+        let _ = self.events_tx.try_send(ExtEvent::Ask { id, ext: question.ext.clone(), ask: question.ask.clone() });
+        self.questions.insert(id, question);
+    }
+
+    fn handle_answer(&mut self, id: u64, answer: Answer) {
+        if let Some(question) = self.questions.remove(&id) {
+            let _ = question.reply.send(answer);
+        }
+    }
+
     fn handle_host_line(&mut self, proc_epoch: u64, msg: ToApp) {
         if self.process.as_ref().map(|p| p.epoch) != Some(proc_epoch) {
             return;
@@ -744,6 +809,32 @@ impl Manager {
                     return;
                 }
 
+                if let Some(permission) = ext_secrets::permission_of(&method) {
+                    if let Err(error) = entry.access.require(permission) {
+                        self.answer(host_id, Err(error));
+                        return;
+                    }
+                    let (secrets, owner, host_tx) = (self.secrets.clone(), entry.owner.clone(), self.host_tx.clone());
+                    let asker = Asker { ext: ext.clone(), run_id, host_tx: host_tx.clone() };
+                    tokio::spawn(async move {
+                        let result = secrets.handle(&owner, &asker, &method, &params).await;
+                        let _ = host_tx.send(HostMsg::StorageDone { proc_epoch, ext, run_id, host_id, result });
+                    });
+                    return;
+                }
+
+                if method == "http.fetch" {
+                    if let Err(error) = self.start_fetch(host_id, &ext, params) {
+                        self.answer(host_id, Err(error));
+                    }
+                    return;
+                }
+                if method == "http.abort" {
+                    self.abort_fetch(&ext, params["id"].as_u64());
+                    self.answer(host_id, Ok(Value::Null));
+                    return;
+                }
+
                 if method == EDITOR_ACTIVE && let Err(error) = entry.access.require(EDITOR_ACTIVE) {
                     self.answer(host_id, Err(error));
                     return;
@@ -790,6 +881,33 @@ impl Manager {
             let _ = host_tx.send(HostMsg::AccessDone { proc_epoch, ext, run_id, host_id, folder, result });
         });
         Ok(())
+    }
+
+    /// Sends a web request, unless it isn't permitted at all or there are too many. Where it goes is checked by [`Http`].
+    fn start_fetch(&mut self, host_id: u64, ext: &str, params: Value) -> Result<(), String> {
+        let Some(entry) = self.extensions.get_mut(ext) else { return Ok(()) };
+        entry.access.require("http")?;
+        if entry.fetches.len() >= MAX_HTTP {
+            return Err(HTTP_BUSY_ERROR.into());
+        }
+        let id = params["id"].as_u64().ok_or("요청의 형식이 올바르지 않아요.")?;
+        let (proc_epoch, run_id) = (entry.proc_epoch, entry.run_id);
+        let (http, owner, origins) = (self.http.clone(), entry.owner.clone(), entry.origins.clone());
+        let asker = Asker { ext: ext.to_owned(), run_id, host_tx: self.host_tx.clone() };
+        let work = tokio::spawn(async move { http.fetch(&owner, &origins, &asker, &params).await });
+        entry.fetches.push(Fetch { id, host_id, task: work.abort_handle() });
+        let (ext, host_tx) = (ext.to_owned(), self.host_tx.clone());
+        tokio::spawn(async move {
+            let result = work.await.unwrap_or_else(|_| Err(ABORTED_ERROR.into()));
+            let _ = host_tx.send(HostMsg::HttpDone { proc_epoch, ext, run_id, host_id, result });
+        });
+        Ok(())
+    }
+
+    /// Its answer is an error, as soon as it has stopped.
+    fn abort_fetch(&mut self, ext: &str, id: Option<u64>) {
+        let fetches = self.extensions.get(ext).into_iter().flat_map(|entry| &entry.fetches);
+        fetches.filter(|fetch| Some(fetch.id) == id).for_each(|fetch| fetch.task.abort());
     }
 
     fn handle_access_done(
@@ -886,6 +1004,8 @@ impl Manager {
     fn clear_ext_waiters(&mut self, ext: &str, error: &str) -> bool {
         let removed = self.extensions.remove(ext);
         if let Some(entry) = removed {
+            entry.fetches.iter().for_each(|fetch| fetch.task.abort());
+            self.questions.retain(|_, question| question.ext != ext);
             if let ExtPhase::Starting { reply, .. } = entry.phase {
                 let _ = reply.send(Err(error.to_owned()));
             }
@@ -927,7 +1047,11 @@ async fn run_manager(
     events_tx: async_channel::Sender<ExtEvent>,
 ) {
     let (host_tx, mut host_rx) = mpsc::unbounded_channel();
+    let secrets = Arc::new(Secrets::new(core.data_dir().to_path_buf()));
     let mut mgr = Manager {
+        http: Arc::new(Http::new(core.clone(), secrets.clone())),
+        secrets,
+        questions: HashMap::new(),
         core,
         launcher,
         events_tx,
@@ -961,12 +1085,13 @@ async fn run_manager(
                     break;
                 };
                 match cmd {
-                    Cmd::Start { ext, script, access, folder, reply } => mgr.handle_start(ext, script, access, folder, reply),
+                    Cmd::Start { ext, loaded, folder, reply } => mgr.handle_start(ext, *loaded, folder, reply),
                     Cmd::Stop { ext } => mgr.handle_stop(&ext),
                     Cmd::SetFolder { folder } => mgr.handle_set_folder(folder),
                     Cmd::Call { ext, call, reply } => mgr.handle_call(ext, call, reply),
                     Cmd::Event { name, data } => mgr.handle_event(&name, data),
                     Cmd::Reply { id, result } => mgr.handle_app_reply(id, result),
+                    Cmd::Answer { id, answer } => mgr.handle_answer(id, answer),
                     Cmd::Shutdown { done } => {
                         mgr.shutdown().await;
                         let _ = done.send(());
@@ -989,6 +1114,13 @@ async fn run_manager(
                     HostMsg::StorageDone { proc_epoch, ext, run_id, host_id, result } => {
                         mgr.handle_storage_done(proc_epoch, ext, run_id, host_id, result);
                     }
+                    HostMsg::HttpDone { proc_epoch, ext, run_id, host_id, result } => {
+                        if let Some(entry) = mgr.extensions.get_mut(&ext) {
+                            entry.fetches.retain(|fetch| fetch.host_id != host_id);
+                        }
+                        mgr.handle_storage_done(proc_epoch, ext, run_id, host_id, result);
+                    }
+                    HostMsg::Ask(question) => mgr.handle_question(question),
                     HostMsg::AccessDone { proc_epoch, ext, run_id, host_id, folder, result } => {
                         mgr.handle_access_done(proc_epoch, ext, run_id, host_id, folder, result);
                     }
@@ -1077,15 +1209,21 @@ mod tests {
         serde_json::from_slice(&bytes).unwrap()
     }
 
-    fn access(allowed: Value) -> Access {
-        Access::new(Permissions::read(allowed.as_object().unwrap()).unwrap())
+    fn loaded(allowed: Value) -> Loaded {
+        let allowed = Permissions::read(allowed.as_object().unwrap()).unwrap();
+        Loaded { script: String::new(), allowed, source: "https://list".into(), origins: BTreeMap::new() }
     }
 
     fn manager(tmp: &TempDir) -> (Manager, async_channel::Receiver<ExtEvent>, mpsc::UnboundedReceiver<HostMsg>) {
         let (events_tx, events_rx) = async_channel::unbounded();
         let (host_tx, host_rx) = mpsc::unbounded_channel();
+        let core = test_core(tmp);
+        let secrets = Arc::new(Secrets::new(core.data_dir().to_path_buf()));
         let mgr = Manager {
-            core: test_core(tmp),
+            http: Arc::new(Http::new(core.clone(), secrets.clone())),
+            secrets,
+            questions: HashMap::new(),
+            core,
             launcher: HostLauncher::Custom { program: PathBuf::from("unused"), args: vec![] },
             events_tx,
             host_tx,
@@ -1154,7 +1292,7 @@ mod tests {
 
         // Start "demo" on proc epoch 1.
         let (start_tx, start_rx) = oneshot::channel();
-        mgr.handle_start("demo".into(), "/*js*/".into(), access(json!({})), Some("/tmp/p".into()), start_tx);
+        mgr.handle_start("demo".into(), loaded(json!({})), Some("/tmp/p".into()), start_tx);
         assert!(matches!(read_sent(&mut out_rx), ToHost::Start { ext, .. } if ext == "demo"));
 
         // Messages for an extension that is NOT running are ignored completely.
@@ -1275,7 +1413,7 @@ mod tests {
 
         // Start timeout (10 s) sends Stop and fails start.
         let (start_tx, start_rx) = oneshot::channel();
-        mgr.handle_start("slow".into(), "".into(), access(json!({})), None, start_tx);
+        mgr.handle_start("slow".into(), loaded(json!({})), None, start_tx);
         let _ = read_sent(&mut out_rx);
         tokio::time::advance(START_TIMEOUT + Duration::from_millis(1)).await;
         mgr.handle_timeouts(Instant::now());
@@ -1284,7 +1422,7 @@ mod tests {
 
         // Call timeout (30 s) fails with CALL_TIMEOUT_ERROR.
         let (start_tx, start_rx) = oneshot::channel();
-        mgr.handle_start("ok".into(), "".into(), access(json!({})), None, start_tx);
+        mgr.handle_start("ok".into(), loaded(json!({})), None, start_tx);
         let _ = read_sent(&mut out_rx);
         mgr.handle_host_line(1, ToApp::Started { ext: "ok".into() });
         start_rx.await.unwrap().unwrap();
@@ -1321,10 +1459,10 @@ mod tests {
         mgr.process = Some(proc);
 
         let (tx, _start) = oneshot::channel();
-        mgr.handle_start("none".into(), String::new(), access(json!({})), path(&one), tx);
+        mgr.handle_start("none".into(), loaded(json!({})), path(&one), tx);
         let (tx, _start) = oneshot::channel();
         let some = json!({ "files.read": ["*.txt"], "editor.active": true });
-        mgr.handle_start("some".into(), String::new(), access(some), path(&one), tx);
+        mgr.handle_start("some".into(), loaded(some), path(&one), tx);
         read_sent(&mut out_rx);
         read_sent(&mut out_rx);
 
@@ -1394,7 +1532,7 @@ mod tests {
             ("none", json!({ "files.write": ["**"], "git.read": true })),
         ] {
             let (tx, _start) = oneshot::channel();
-            mgr.handle_start(ext.into(), String::new(), access(allowed), None, tx);
+            mgr.handle_start(ext.into(), loaded(allowed), None, tx);
             read_sent(&mut out_rx);
         }
 
@@ -1447,11 +1585,49 @@ mod tests {
         std::fs::write(dir.join("extension.json"), manifest.to_string()).unwrap();
         std::fs::write(dir.join("main.js"), "1").unwrap();
         extensions::ext_set_enabled(&core, "demo".into(), true).await.unwrap();
-        assert!(load_verified_script(&core, "demo", "main.js").await.unwrap().1.is_empty());
+        assert!(load_verified_script(&core, "demo", "main.js").await.unwrap().allowed.is_empty());
 
         let granted = json!({ "files.read": ["b", "**"], "history.read": true });
         extensions::ext_set_granted(&core, "demo".into(), granted.as_object().unwrap().clone()).await.unwrap();
-        let (script, allowed) = load_verified_script(&core, "demo", "main.js").await.unwrap();
+        let Loaded { script, allowed, .. } = load_verified_script(&core, "demo", "main.js").await.unwrap();
         assert_eq!((script.as_str(), Value::Object(allowed.to_map())), ("1", json!({ "files.read": ["b"] })));
+    }
+
+    #[tokio::test]
+    async fn connections_need_a_permission_and_end_with_the_extension() {
+        let tmp = TempDir::new("connections");
+        let (mut mgr, events_rx, mut host_rx) = manager(&tmp);
+        let (process, mut sent) = make_fake_process(2);
+        mgr.process = Some(process);
+        for (ext, allowed) in [("none", json!({})), ("some", json!({ "http": ["ask"], "secrets": true }))] {
+            mgr.handle_start(ext.into(), loaded(allowed), None, oneshot::channel().0);
+            read_sent(&mut sent);
+            mgr.handle_host_line(2, ToApp::Started { ext: ext.into() });
+            events_rx.try_recv().unwrap();
+        }
+        for (ext, method) in [("none", "http.fetch"), ("none", "secrets.has"), ("some", "secrets.get")] {
+            mgr.handle_host_line(2, request(1, ext, method, json!({ "id": 1, "name": "a" })));
+            assert!(matches!(read_sent(&mut sent), ToHost::Reply { result: Err(error), .. } if error.contains("권한")), "{method}");
+        }
+
+        // A question reaches the window, and its answer whoever asked.
+        let run_id = mgr.extensions["some"].run_id;
+        let asker = Asker { ext: "some".into(), run_id, host_tx: mgr.host_tx.clone() };
+        let ask = Ask::Origin { origin: "https://a.b".into(), private: false };
+        for (stop, expected) in [(false, "Always"), (true, "Deny")] {
+            let (asker, ask) = (asker.clone(), ask.clone());
+            let asked = tokio::spawn(async move { asker.ask(ask).await });
+            let Some(HostMsg::Ask(question)) = host_rx.recv().await else { panic!("expected a question") };
+            mgr.handle_question(question);
+            let Ok(ExtEvent::Ask { id, ext, ask: Ask::Origin { .. } }) = events_rx.try_recv() else { panic!("expected an event") };
+            assert_eq!(ext, "some");
+            if stop {
+                mgr.handle_stop("some");
+            } else {
+                mgr.handle_answer(id, Answer::Always);
+            }
+            assert_eq!(format!("{:?}", asked.await.unwrap()), expected);
+        }
+        assert!(mgr.questions.is_empty());
     }
 }

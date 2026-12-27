@@ -6,7 +6,7 @@
 
 use std::{
     cmp::Ordering,
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
     time::Duration,
 };
@@ -45,6 +45,8 @@ pub const COMMANDS: &str = "commands";
 const GRANT_FAILED: &str = "허락한 권한을 저장하지 못했어요.";
 /// How often enabled dev extensions are checked for saved changes.
 pub const DEV_POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// When to look whether the backend has saved an address that was just always allowed; it doesn't tell.
+const ORIGIN_SAVED: [Duration; 3] = [Duration::from_millis(200), Duration::from_secs(1), Duration::from_secs(4)];
 
 /// What the extensions need from the backend; faked in the tests.
 pub trait ExtensionsApi {
@@ -57,6 +59,8 @@ pub trait ExtensionsApi {
     fn enable(&self, id: String, enabled: bool) -> Reply<Result<(), String>>;
     /// Saves all that the user allows the extension, instead of what was allowed before.
     fn grant(&self, id: String, granted: Permissions) -> Reply<Result<(), String>>;
+    /// Takes back that requests to `origin` are always allowed.
+    fn forget_origin(&self, id: String, origin: String) -> Reply<Result<(), String>>;
     fn installed(&self) -> Reply<Result<Vec<InstalledExtension>, String>>;
     fn read_file(&self, id: String, path: String) -> Reply<Result<String, String>>;
     fn servers(&self) -> Reply<Result<Vec<ServerStatus>, String>>;
@@ -88,6 +92,9 @@ impl ExtensionsApi for Admin {
     }
     fn grant(&self, id: String, granted: Permissions) -> Reply<Result<(), String>> {
         Box::pin(self.grant_extension(id, &granted))
+    }
+    fn forget_origin(&self, id: String, origin: String) -> Reply<Result<(), String>> {
+        Box::pin(Admin::forget_origin(self, id, origin))
     }
     fn installed(&self) -> Reply<Result<Vec<InstalledExtension>, String>> {
         Box::pin(self.installed_extensions())
@@ -676,6 +683,34 @@ impl ExtensionsStore {
         self.change(id, Busy::Toggle, "권한을 바꾸지 못했어요", work, cx);
     }
 
+    /// The addresses an installed extension may always send requests to; `true`: also in the user's own network.
+    pub fn origins(&self, id: &str, cx: &App) -> BTreeMap<String, bool> {
+        find_installed(id, cx).map(|one| one.origins.clone()).unwrap_or_default()
+    }
+
+    /// Asks again from now on. `ExtHost` starts one that runs again, once the list is read.
+    pub fn forget_origin(&mut self, id: &str, origin: &str, cx: &mut Context<Self>) {
+        let (extension, origin) = (id.to_owned(), origin.to_owned());
+        let work = async move |api: Rc<dyn ExtensionsApi>| api.forget_origin(extension, origin).await;
+        self.change(id, Busy::Toggle, "허락한 주소를 지우지 못했어요", work, cx);
+    }
+
+    /// Reads the list again to show an address that the user has just always allowed.
+    pub fn origin_allowed(&mut self, id: String, origin: String, private: bool, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            for wait in ORIGIN_SAVED {
+                cx.background_executor().timer(wait).await;
+                let Ok(reload) = this.update(cx, |this, cx| this.reload(cx)) else { return };
+                let _ = reload.await;
+                let saved = this.update(cx, |this, cx| this.origins(&id, cx).get(&origin).copied());
+                if !matches!(saved, Ok(saved) if saved.is_none_or(|saved| private && !saved)) {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
     /// Enabled dev extensions that should be polled for saved changes.
     pub fn enabled_dev_ids(&self, cx: &App) -> Vec<String> {
         themes::installed(cx)
@@ -901,6 +936,7 @@ impl ExtensionsStore {
                 title: format!("‘{}’ 확장이 다음을 할 수 있게 허락할까요?", one.name),
                 lines: same.map(|_| "이번 업데이트에서 새로 필요해요.".to_owned()).into_iter().collect(),
                 wanted: new.clone(),
+                has: granted.with(&agreed),
                 ok: if update { "허락하고 업데이트" } else { "허락하고 설치" },
             };
             let agreed = agreed.with(&new);

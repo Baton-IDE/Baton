@@ -3,6 +3,7 @@
 
 pub mod host;
 pub mod manifest;
+pub mod origin;
 pub mod page;
 pub mod permissions;
 pub mod protocol;

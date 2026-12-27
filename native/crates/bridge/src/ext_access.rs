@@ -79,6 +79,9 @@ impl Access {
             "git.read" => self.allowed.git_read,
             "history.read" => self.allowed.history_read,
             "editor.active" => self.allowed.editor_active,
+            "http" => !self.allowed.http.is_empty(),
+            "secrets" => self.allowed.secrets || self.allowed.secrets_read,
+            "secrets.read" => self.allowed.secrets_read,
             _ => false,
         };
         if has { Ok(()) } else { Err(format!("{permission} 권한이 필요해요. extension.json에 적고 사용자가 허락해야 해요.")) }

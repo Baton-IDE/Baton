@@ -340,9 +340,9 @@ fn dev_load_inner(root: &Path, data_dir: &Path, app_version: &str, folder: &str)
 
     let _installing = install_lock();
     place_files(root, &manifest.id, &files)?;
-    let StateEntry { enabled, installed_at, source, granted } = record_install(root, &manifest.id, &source)?;
+    let StateEntry { enabled, installed_at, source, granted, origins } = record_install(root, &manifest.id, &source)?;
     cache_set(root, &manifest.id, CacheEntry { folder, installed_at, fingerprint: scan.fingerprint, outcome: Ok(()) });
-    Ok(InstalledExtension { manifest, enabled, installed_at, source, granted })
+    Ok(InstalledExtension { manifest, enabled, installed_at, source, granted, origins })
 }
 
 fn dev_sync_inner(

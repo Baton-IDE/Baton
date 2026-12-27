@@ -403,7 +403,7 @@ fn ask_and_load(frame: &Entity<Frame>, folder: String, found: Option<Found>, win
     if lines.is_empty() && wanted.is_empty() {
         return load(frame, folder, grant, window, cx);
     }
-    let question = Question { title: "이 폴더의 확장을 불러올까요?".to_owned(), lines, wanted, ok: "불러오기" };
+    let question = Question { title: "이 폴더의 확장을 불러올까요?".to_owned(), lines, wanted, has: granted, ok: "불러오기" };
     let frame = frame.clone();
     question.ask(
         move |window, cx| {

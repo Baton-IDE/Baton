@@ -1,6 +1,6 @@
 # 코드 확장 설계 (제안)
 
-상태: **만드는 중(4단계 끝, 다음은 5단계).** 외부에 공개하기 전까지 형식이 바뀔 수 있어요.
+상태: **만드는 중(4단계 끝, 5단계 중 웹 요청과 비밀번호 끝, 다음은 소켓).** 외부에 공개하기 전까지 형식이 바뀔 수 있어요.
 지금 동작하는 확장(테마, 아이콘, 언어 서버)은 [README.md](README.md)에 있어요.
 
 ## 목표
@@ -182,6 +182,45 @@ baton.commands.on("refresh", () => baton.views.refresh("todos"));
 - 권한이 있어도 **절대 못 하는 것**: 컴퓨터의 프로그램 실행, 계정과 토큰, 대화 내용 읽기, 에이전트에게 메시지 보내기, 권한 요청 대신 승인하기,
   터미널에 입력하기, 다른 확장의 데이터 보기.
 
+### 5단계의 형식 (api 1): 웹 요청과 비밀번호
+**권한.** `http`는 요청을 보낼 주소의 목록이에요. 주소는 `https://api.github.com`, `https://*.example.com`(아래 이름 모두), `http://localhost:*`(모든 포트)
+처럼 적고 경로는 적지 않아요(`baton_ext::origin`). `"ask"`를 넣으면 목록에 없는 주소로도 보낼 수 있고, 새 주소마다 Baton이 물어봐요(이번만, 항상 허락, 거절).
+"항상 허락"한 주소는 `state.json`의 `origins`에 저장하고 확장 페이지에서 지울 수 있어요. `secrets`는 비밀번호 보관, `secrets.read`는 그 값을 읽기예요.
+
+| 함수 | 권한 | 결과 |
+| --- | --- | --- |
+| `fetch(url, { method?, headers?, body?, signal?, redirect?, timeout? })` | `http` | 웹 표준의 `Response`. `timeout`(ms, 기본 30초, 최대 120초)만 Baton이 더한 것 |
+| `secrets.ask({ name, title?, origin? })` | `secrets` | 사용자가 Baton의 창에 입력. 저장하면 `true`, 취소하면 `false`. **값은 확장에 주지 않음** |
+| `secrets.set(name, value, { origin? })` | `secrets` | 확장이 이미 아는 값(받아 온 토큰 등)을 보관 |
+| `secrets.has(name)`, `secrets.delete(name)`, `secrets.keys()` | `secrets` | 있는지, 지우기, 이름 목록 |
+| `secrets.get(name)` | `secrets.read` | 값, 없으면 `null` |
+
+- 요청 헤더에 `{{secret:이름}}`이라고 적으면 Baton이 보낼 때 값으로 바꿔요: `headers: { Authorization: "Bearer {{secret:token}}" }`.
+  `origin`을 정해 보관한 것만, 그 주소로 보낼 때만 바꿔요. 다른 주소면 요청이 오류로 끝나요.
+- 표준 이름도 있어요: `Headers`, `Request`, `Response`, `AbortController`, `AbortSignal`, `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`, `atob`, `btoa`.
+  스트리밍, `FormData`, `Blob`, 쿠키 보관은 아직 없어요.
+- 보내는 내용과 받는 내용은 5 MB까지, 한 번에 6개까지 보내고 나머지는 도우미가 줄을 세워요.
+- 이름이 가리키는 실제 주소를 확인하고 그 주소로만 연결해요. 인터넷 주소로 허락한 이름이 이 컴퓨터나 내부망을 가리키면 거절해요. 리디렉션은 한 번마다
+  처음부터 다시 확인하고, 다른 주소로 넘어가면 `Authorization`, `Cookie`와 비밀번호가 든 헤더를 빼요. Baton 자신의 포트에는 연결하지 못해요.
+- 비밀번호는 `<data>/extension-storage/<확장>/secrets.json`에 암호로 바꿔 저장하고, 그 열쇠 하나를 운영체제의 키 저장소에 둬요. 키 저장소를 못 쓰면 저장하지 않아요.
+  확장을 지우거나 다른 곳에서 받은 같은 이름의 확장으로 바꾸면 쓸 수 없어요.
+
+**도우미와 주고받는 요청** (`ToApp::Request`)
+
+| 요청 | 내용 | 답 |
+| --- | --- | --- |
+| `http.fetch` | `{ id, url, method, headers: [[이름, 값]], body: null \| { text } \| { base64 }, redirect: "follow" \| "error" \| "manual", timeout }`. `id`는 취소할 때 쓰는 번호 | `{ url, status, statusText, headers: [[이름, 값]], redirected, body: { text } \| { base64 } }`. UTF-8이면 `text` |
+| `http.abort` | `{ id }` | `null`. 그 요청은 오류로 끝남 |
+| `secrets.ask` | `{ name, title, origin }`(없으면 `null`) | `true`, `false` |
+| `secrets.set` | `{ name, value, origin }` | `null` |
+| `secrets.has`, `secrets.delete`, `secrets.get` | `{ name }` | `true`/`false`, `null`, 값이나 `null` |
+| `secrets.keys` | `{}` | 이름 목록 |
+
+알아 둘 점: 시스템 프록시를 쓰면 이름을 프록시가 다시 찾아서 "확인한 주소로만 연결"을 보장하지 못해요. 모든 이름에 `198.18.x.x` 같은 가짜 주소를 주는
+VPN에서는 인터넷 주소도 내부망으로 보여서, 목록에 적은 주소가 거절돼요.
+
+Baton이 창에 직접 묻는 것(주소 허락, 비밀번호 입력, 열쇠)은 `ExtEvent::Ask`(`crates/bridge/src/ext_ask.rs`)예요.
+
 ## 예로 확인하기
 Baton이 만들 확장이 아니라, 일반 도구만으로 만들 수 있는지 확인하는 기준이에요.
 
@@ -215,11 +254,12 @@ Baton이 만들 확장이 아니라, 일반 도구만으로 만들 수 있는지
 2. **만드는 환경(끝)**: 폴더에서 확장 불러오기와 자동 다시 불러오기, 기록, TypeScript 타입, 시작용 예제, 개발 가이드.
 3. **권한**: 설치 화면, `files.read`, `files.write`, `editor.active`, `git.read`, `history.read`.
 4. **화면**: `form`, `code`, `table`, `split`, `markdown`.
-5. **연결**: `http`, `secrets`, `socket`, `server`, `ipc`, `background`.
+5. **연결**: `http`, `secrets`(끝), 이어서 `socket`, `server`, `ipc`, `background`.
    npm 패키지를 덜 고치고 쓰도록 웹 표준 `fetch`와 Node `net`/`tls`를 흉내 내는 호환 모듈도 검토해요(어떤 패키지까지 되는지 시험).
 6. **공개**: 예로 든 네 가지를 작은 예제로 만들어 부족한 점을 고친 뒤, 형식을 고정하고 외부 확장을 받아요.
 
 ## 정한 것과 정해야 할 것
 - **정함(2026-12-27):** 확장은 컴퓨터의 프로그램을 실행할 수 없어요. 그래서 실행 방식은 QuickJS예요. Node를 쓰면 이것을 막을 수 없어요.
+- **정함(2026-12-27):** QuickJS로 계속 만들고, 막히는 일이 생기면 그때 Node.js로 바꾸는 것을 다시 살펴봐요. Node를 넣으면 앱이 약 100 MB 커지고 위의 결정도 다시 정해야 해요.
 - **정함(2026-12-27):** Baton은 확장을 만드는 환경을 제공하고, 기능은 사용자가 확장으로 만들어요.
 - **공개 전에 정함, 목록 등록:** 처음에는 사람이 검토하기(제안).

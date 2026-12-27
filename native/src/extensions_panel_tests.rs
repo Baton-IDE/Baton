@@ -2,6 +2,7 @@
 
 use std::{cell::RefCell, prelude::v1::test, rc::Rc};
 
+use baton_bridge::{Ask, ExtEvent, Work};
 use baton_core::{
     extensions::{InstalledExtension, Registry, RegistryEntry},
     lang_servers::{ServerSource, ServerSpec, ServerStatus},
@@ -14,6 +15,7 @@ use serde_json::json;
 use super::*;
 use crate::{
     code::tests::TempFolder,
+    ext_host::tests::FakeExtApi,
     extensions_store::{DEFAULT_REGISTRY, ExtensionsApi, REGISTRY, ServersChanged},
     panes::Zone,
     prefs::Prefs,
@@ -93,6 +95,9 @@ impl ExtensionsApi for FakeApi {
     fn grant(&self, id: String, granted: Permissions) -> Reply<Result<(), String>> {
         self.change(format!("grant {id} {}", serde_json::Value::Object(granted.to_map())))
     }
+    fn forget_origin(&self, id: String, origin: String) -> Reply<Result<(), String>> {
+        self.change(format!("forget {id} {origin}"))
+    }
     fn installed(&self) -> Reply<Result<Vec<InstalledExtension>, String>> {
         let list = self.installed.borrow().clone();
         Box::pin(async move { Ok(list) })
@@ -131,7 +136,7 @@ fn rust() -> InstalledExtension {
         "homepage": "https://rust-analyzer.github.io",
         "contributes": { "languageServers": [spec()] }
     });
-    InstalledExtension { manifest: serde_json::from_value(manifest).unwrap(), enabled: true, installed_at: 1, source: String::new(), granted: Default::default() }
+    InstalledExtension { manifest: serde_json::from_value(manifest).unwrap(), enabled: true, installed_at: 1, source: String::new(), granted: Default::default(), origins: Default::default() }
 }
 
 fn server(source: ServerSource) -> ServerStatus {
@@ -634,6 +639,7 @@ fn code_extension(version: &str, requested: serde_json::Value, granted: serde_js
         installed_at: 1,
         source: DEFAULT_REGISTRY.into(),
         granted: granted.as_object().unwrap().clone(),
+        origins: Default::default(),
     }
 }
 
@@ -779,4 +785,204 @@ fn permissions_are_switched_on_the_page(cx: &mut TestAppContext) {
     assert_eq!(app.api.take_calls(), [format!("grant todo {}", json!({ "git.read": true }))]);
     app.finish(Err("디스크".into()));
     assert!(app.shown("page-problem-todo") && !app.shown("page-not-allowed"), "it is as it was");
+}
+
+fn is_open_with(app: &mut App, id: u64) -> bool {
+    app.frame.read_with(app.cx, |frame, cx| frame.ext_host.read(cx).is_asking(id))
+}
+
+/// The extension `todo`, running, in the whole window.
+fn open_running<'a>(name: &str, requested: serde_json::Value, cx: &'a mut TestAppContext) -> (App<'a>, Rc<FakeExtApi>) {
+    let one = code_extension("1.0.0", requested.clone(), requested.clone());
+    let app = open_code(name, vec![one], code_list("1.0.0", requested), cx);
+    let api = Rc::new(FakeExtApi::default());
+    let host = app.frame.read_with(app.cx, |frame, _| frame.ext_host.clone());
+    host.update(app.cx, |host, cx| {
+        host.connect_fake(api.clone(), Work::inline());
+        host.restart("todo", cx);
+        host.on_event(ExtEvent::Started { ext: "todo".into() }, cx);
+    });
+    app.cx.run_until_parked();
+    (app, api)
+}
+
+impl App<'_> {
+    fn host_event(&mut self, event: ExtEvent) {
+        let host = self.frame.read_with(self.cx, |frame, _| frame.ext_host.clone());
+        host.update(self.cx, |host, cx| host.on_event(event, cx));
+        self.settle();
+    }
+
+    fn ask(&mut self, id: u64, ask: Ask) {
+        self.host_event(ExtEvent::Ask { id, ext: "todo".into(), ask });
+    }
+
+    /// Dialogs come and go with a transition.
+    fn settle(&mut self) {
+        self.cx.run_until_parked();
+        self.cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        self.cx.update(|window, _| window.refresh());
+        self.cx.run_until_parked();
+    }
+}
+
+fn ask_origin(private: bool) -> Ask {
+    Ask::Origin { origin: "https://api.github.com".into(), private }
+}
+
+#[gpui::test]
+fn an_address_is_only_allowed_by_its_buttons(cx: &mut TestAppContext) {
+    let (mut app, api) = open_running("ask-origin", json!({ "http": ["ask"] }), cx);
+    app.ask(1, ask_origin(true));
+    assert!(app.dialog() && app.shown("origin-address") && app.shown("origin-private"));
+    // By accident: the focus is on "거절".
+    crate::dialog_keys::press_enter(app.cx);
+    app.settle();
+    assert!(!app.dialog());
+    app.ask(2, ask_origin(false));
+    assert!(!app.shown("origin-private"));
+    app.keys("escape");
+    app.settle();
+    app.ask(3, ask_origin(false));
+    app.click("origin-deny");
+    app.settle();
+    app.ask(4, ask_origin(false));
+    // One that comes meanwhile is shown after it.
+    app.ask(5, ask_origin(false));
+    app.click("origin-once");
+    app.settle();
+    assert!(app.dialog() && is_open_with(&mut app, 5));
+    app.keys("tab tab");
+    crate::dialog_keys::press_enter(app.cx);
+    app.settle();
+    assert!(!app.dialog());
+    // Enter when nothing in the dialog has the focus.
+    app.ask(6, ask_origin(false));
+    app.cx.dispatch_action(gpui_component::dialog::Confirm { secondary: false });
+    app.settle();
+    let answers = api.answers();
+    let words: Vec<_> = answers.iter().map(|(id, answer)| (*id, answer.as_str())).collect();
+    assert_eq!(words, [(1, "Deny"), (2, "Deny"), (3, "Deny"), (4, "Once"), (5, "Always"), (6, "Deny")]);
+    assert!(!app.dialog());
+}
+
+#[gpui::test]
+fn a_long_address_is_shown_in_full_and_the_buttons_stay_there(cx: &mut TestAppContext) {
+    let (mut app, _) = open_running("ask-long", json!({ "http": ["ask"] }), cx);
+    app.cx.simulate_resize(size(px(800.), px(600.)));
+    app.ask(1, Ask::Origin { origin: "https://a.b".into(), private: true });
+    let short = app.cx.debug_bounds("origin-address").unwrap();
+    app.keys("escape");
+    app.settle();
+    app.ask(2, Ask::Origin { origin: format!("https://{}.example.com", "a".repeat(200)), private: true });
+    let long = app.cx.debug_bounds("origin-address").unwrap();
+    assert!(long.size.height > short.size.height * 2. && long.size.width == short.size.width, "it wraps");
+    app.keys("escape");
+    app.settle();
+    app.ask(3, Ask::Origin { origin: format!("https://{}.example.com", "a".repeat(20_000)), private: true });
+    assert!(app.cx.debug_bounds("origin-deny").unwrap().bottom() < px(600.));
+}
+
+#[gpui::test]
+fn a_password_goes_only_into_the_answer(cx: &mut TestAppContext) {
+    let (mut app, api) = open_running("ask-secret", json!({ "secrets": true }), cx);
+    let secret = || Ask::Secret { name: "token".into(), title: "GitHub 토큰".into(), origin: Some("https://api.github.com".into()) };
+    app.ask(1, secret());
+    assert!(app.dialog() && app.shown("secret-question"));
+    // Nothing typed, nothing saved.
+    app.keys("enter");
+    app.click("secret-save");
+    assert!(app.dialog() && api.answers().is_empty());
+    app.cx.simulate_input("hunter2");
+    app.keys("enter");
+    app.settle();
+    assert!(!app.dialog());
+    app.ask(2, secret());
+    app.cx.simulate_input("pass word");
+    app.settle();
+    app.click("secret-save");
+    app.settle();
+    app.ask(3, secret());
+    app.cx.simulate_input("typed");
+    app.keys("escape");
+    app.settle();
+    app.ask(4, secret());
+    app.cx.simulate_input("typed");
+    app.click("secret-cancel");
+    app.settle();
+    assert!(!app.dialog());
+    // The extension stops while it is open.
+    app.ask(5, secret());
+    app.cx.simulate_input("typed");
+    app.host_event(ExtEvent::Stopped { ext: "todo".into(), error: "boom".into() });
+    assert!(!app.dialog());
+    let answers = api.answers();
+    let words: Vec<_> = answers.iter().map(|(id, answer)| (*id, answer.as_str())).collect();
+    assert_eq!(words, [(1, "Secret hunter2"), (2, "Secret pass word"), (3, "Deny"), (4, "Deny"), (5, "Deny")]);
+}
+
+#[gpui::test]
+fn a_question_that_is_dropped_at_once_never_opens(cx: &mut TestAppContext) {
+    let (mut app, api) = open_running("ask-dropped", json!({ "http": ["ask"] }), cx);
+    let host = app.frame.read_with(app.cx, |frame, _| frame.ext_host.clone());
+    host.update(app.cx, |host, cx| {
+        host.on_event(ExtEvent::Ask { id: 1, ext: "todo".into(), ask: ask_origin(false) }, cx);
+        host.on_event(ExtEvent::Stopped { ext: "todo".into(), error: "boom".into() }, cx);
+    });
+    app.settle();
+    assert!(!app.dialog());
+    assert_eq!(api.answers(), [(1, "Deny".to_owned())]);
+}
+
+#[gpui::test]
+fn allowed_addresses_are_listed_and_forgetting_one_restarts(cx: &mut TestAppContext) {
+    let requested = json!({ "http": ["ask"] });
+    let (mut app, api) = open_running("origins", requested.clone(), cx);
+    app.click("installed-todo");
+    assert!(app.shown("page-permission-http") && app.shown("page-asks-http") && !app.shown("page-origins"));
+    assert!(!app.shown("page-leaks"));
+
+    app.ask(1, ask_origin(false));
+    app.click("origin-always");
+    // The backend takes a moment to save it.
+    app.settle();
+    assert!(!app.shown("page-origins"));
+    let mut allowed = code_extension("1.0.0", requested.clone(), requested);
+    allowed.origins = [("https://api.github.com".to_owned(), false)].into();
+    let forgotten = InstalledExtension { origins: Default::default(), ..allowed.clone() };
+    *app.api.installed.borrow_mut() = vec![allowed];
+    app.cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    app.settle();
+    assert!(app.shown("page-origins") && app.shown("page-origin-https://api.github.com"));
+    assert_eq!((api.starts(), api.stops()), (1, 0), "it goes on");
+
+    app.api.take_calls();
+    app.click("page-forget-https://api.github.com");
+    assert_eq!(app.api.take_calls(), ["forget todo https://api.github.com"]);
+    app.finish(Err("디스크".into()));
+    assert!(app.shown("page-origins") && app.shown("page-problem-todo") && api.stops() == 0);
+    app.click("page-forget-https://api.github.com");
+    *app.api.installed.borrow_mut() = vec![forgotten];
+    app.finish(Ok(()));
+    assert!(!app.shown("page-origins"));
+    assert_eq!((api.starts(), api.stops()), (2, 1));
+}
+
+#[gpui::test]
+fn reading_files_and_sending_requests_together_is_warned_about(cx: &mut TestAppContext) {
+    let requested = json!({ "git.read": true, "http": ["https://api.github.com"] });
+    let mut app = open_code("leaks", Vec::new(), code_list("1.0.0", requested.clone()), cx);
+    app.click("browse-todo");
+    assert!(app.shown("page-leaks") && !app.shown("page-asks-http"));
+    app.click("install-todo");
+    assert!(app.shown("ask-leaks"));
+    app.keys("escape");
+
+    // An update that only adds the other half.
+    let git = json!({ "git.read": true });
+    *app.api.installed.borrow_mut() = vec![code_extension("0.9.0", git.clone(), git)];
+    app.click("extensions-refresh");
+    app.answer_list(Ok(code_list("1.0.0", requested)));
+    app.click("update-todo");
+    assert!(app.shown("ask-permission-http") && !app.shown("ask-permission-git.read") && app.shown("ask-leaks"));
 }

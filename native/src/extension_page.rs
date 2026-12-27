@@ -254,12 +254,62 @@ impl ExtensionPage {
                     .accessibility_label(row.words.clone())
                     .on_click(move |on: &bool, _, cx| store.update(cx, |store, cx| store.allow(&id, &part, *on, cx)));
                 let switch = div().debug_selector(move || selector.clone()).child(switch).into_any_element();
-                ext_permissions::row_view("page-", row, partly.then_some("일부 경로만 허락했어요."), Some(switch), cx)
+                let some = if row.id == "http" { "일부 주소만 허락했어요." } else { "일부 경로만 허락했어요." };
+                ext_permissions::row_view("page-", row, partly.then_some(some), Some(switch), cx)
             }))
         } else {
             card.child(ext_permissions::list("page-", &requested, cx))
         };
-        Some(section.child(card).child(div().text_size(text(12.)).text_color(t.muted).child(ext_permissions::EVERYWHERE)))
+        let everywhere = ext_permissions::everywhere(&requested).map(|words| div().text_size(text(12.)).text_color(t.muted).child(words));
+        Some(section.child(card.children(ext_permissions::warning("page-", &requested, cx))).children(everywhere))
+    }
+
+    /// The addresses the user always allows it to send requests to, to take that back.
+    fn origins(&self, one: &Extension, cx: &App) -> Option<Div> {
+        let state = self.store.read(cx);
+        let origins = state.origins(&one.id, cx);
+        if origins.is_empty() {
+            return None;
+        }
+        let t = tokens(cx);
+        let busy = state.busy(&one.id).is_some();
+        let rows = origins.into_iter().map(|(origin, private)| {
+            let name = format!("page-forget-{origin}");
+            let (selector, store, id, forgotten) = (name.clone(), self.store.clone(), one.id.clone(), origin.clone());
+            let forget = Button::new(SharedString::from(name))
+                .debug_selector(move || selector.clone())
+                .xsmall()
+                .label("지우기")
+                .accessibility_label(format!("{origin} 지우기"))
+                .disabled(busy)
+                .on_click(move |_, _, cx| store.update(cx, |store, cx| store.forget_origin(&id, &forgotten, cx)));
+            let selector = format!("page-origin-{origin}");
+            div()
+                .debug_selector(move || selector.clone())
+                .flex()
+                .items_start()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .text_size(text(12.))
+                        .child(div().font_family(MONO_FONT).child(origin))
+                        .when(private, |origin| origin.child(div().text_color(t.warn).child("이 컴퓨터나 내부망에 있어도 허락해요."))),
+                )
+                .child(div().flex_none().child(forget))
+        });
+        let card = div().flex().flex_col().gap(px(10.)).p(px(10.)).border_1().border_color(t.border).rounded(px(8.));
+        let note = "지우면 다음에 요청을 보낼 때 다시 물어봐요. 실행 중인 확장은 다시 시작해요.";
+        Some(
+            section("항상 허락한 주소", cx)
+                .debug_selector(|| "page-origins".into())
+                .child(card.children(rows))
+                .child(div().text_size(text(12.)).text_color(t.muted).child(note)),
+        )
     }
 
     fn server(&self, server: &ServerStatus, cx: &App) -> Div {
@@ -795,6 +845,7 @@ impl Render for ExtensionPage {
             .children(one.description.clone().map(|words| div().text_size(text(13.5)).child(words)))
             .children(self.dev_folder(&one, cx))
             .children(self.permissions(&one, cx))
+            .children(self.origins(&one, cx))
             .children(self.code_section(&one, cx))
             .children(self.themes(&one, cx))
             .children(self.file_icons(&one, cx))

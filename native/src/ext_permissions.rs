@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use baton_ext::permissions::Permissions;
+use baton_ext::{origin, permissions::Permissions};
 use gpui::{prelude::*, *};
 use gpui_component::{Icon, WindowExt as _};
 use gpui_kit_assets::IconName;
@@ -32,11 +32,18 @@ const KINDS: &[Kind] = &[
     Kind { id: "git.read", icon: IconName::GitBranch, words: "Git 상태와 기록, 변경 내용을 읽어요", risky: false },
     Kind { id: "history.read", icon: IconName::Clock, words: "파일 수정 기록을 읽어요", risky: false },
     Kind { id: "editor.active", icon: IconName::Eye, words: "지금 보는 파일의 이름을 알아요", risky: false },
+    Kind { id: "http", icon: IconName::Globe, words: "인터넷으로 요청을 보내요", risky: true },
+    Kind { id: "secrets", icon: IconName::Key, words: "비밀번호를 보관하고 요청에 넣어요", risky: false },
+    Kind { id: "secrets.read", icon: IconName::KeyRound, words: "보관한 비밀번호의 내용을 읽어요", risky: true },
 ];
 
 const ALL_FILES: &str = "모든 파일";
+/// For `ask` among the addresses of `http`.
+const ASKS: &str = "입력한 주소: 새 주소마다 물어봐요";
+/// Said where something of the folder can be read and requests can be sent.
+const LEAKS: &str = "파일 내용을 밖으로 보낼 수 있어요.";
 /// What "이 폴더" in the rows means. Said once wherever they are shown.
-pub const EVERYWHERE: &str = "Baton에서 여는 모든 폴더에 적용돼요. 비밀번호 파일(.env 등)은 읽지 못해요.";
+const EVERYWHERE: &str = "Baton에서 여는 모든 폴더에 적용돼요. 비밀번호 파일(.env 등)은 읽지 못해요.";
 const LATER: &str = "나중에 확장 페이지에서 바꿀 수 있어요.";
 /// How many paths a row shows, and how many letters of them; at least one path is shown in full.
 const MAX_PATHS: usize = 4;
@@ -48,7 +55,10 @@ pub struct Row {
     icon: IconName,
     pub words: SharedString,
     pub risky: bool,
+    /// Paths, or addresses.
     paths: Vec<String>,
+    /// Whether the user is asked about other addresses.
+    asks: bool,
     /// The request with nothing but this in it.
     pub part: Permissions,
 }
@@ -59,13 +69,47 @@ pub fn rows(permissions: &Permissions) -> Vec<Row> {
     // One without a line above is still shown: nothing is agreed to unseen.
     let unknown = map.into_iter().map(|(id, value)| (id, None, value));
     let row = |(id, kind, value): (String, Option<&Kind>, Value)| {
-        let paths = value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        let mut paths: Vec<_> = value.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        let asks = id == "http" && paths.iter().any(|path| path == origin::ASK);
+        paths.retain(|path| !(asks && path == origin::ASK));
         let part = Permissions::read_granted(&Map::from_iter([(id.clone(), value)]));
         let (icon, risky) = kind.map_or((IconName::TriangleAlert, true), |kind| (kind.icon, kind.risky));
         let words = kind.map_or_else(|| id.clone().into(), |kind| kind.words.into());
-        Row { id, icon, words, risky, paths, part }
+        Row { id, icon, words, risky, paths, asks, part }
     };
     known.into_iter().chain(unknown).map(row).collect()
+}
+
+/// Whether something of the folder can be read.
+fn reads(permissions: &Permissions) -> bool {
+    !permissions.files_read.is_empty() || permissions.git_read || permissions.history_read
+}
+
+/// Whether what is in the files can be sent somewhere.
+fn leaks(permissions: &Permissions) -> bool {
+    reads(permissions) && !permissions.http.is_empty()
+}
+
+/// That what is in the files can be sent somewhere, if it can.
+pub fn warning(prefix: &str, permissions: &Permissions, cx: &App) -> Option<Div> {
+    let selector = format!("{prefix}leaks");
+    leaks(permissions).then(|| {
+        let icon = Icon::new(IconName::TriangleAlert).size(px(14.));
+        div()
+            .debug_selector(move || selector.clone())
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(text(12.5))
+            .text_color(tokens(cx).warn)
+            .child(div().flex_none().child(icon))
+            .child(div().flex_1().min_w_0().child(LEAKS))
+    })
+}
+
+/// What "이 폴더" means, if one of the rows says it or means it.
+pub fn everywhere(permissions: &Permissions) -> Option<&'static str> {
+    (reads(permissions) || !permissions.files_write.is_empty()).then_some(EVERYWHERE)
 }
 
 /// `**`, also when it is written in another way.
@@ -120,6 +164,10 @@ pub fn row_view(prefix: &str, row: &Row, note: Option<&'static str>, end: Option
             Some(line.into_any_element())
         }
     };
+    let asks = row.asks.then(|| {
+        let selector = format!("{prefix}asks-{}", row.id);
+        small().debug_selector(move || selector.clone()).child(ASKS)
+    });
     let selector = format!("{prefix}permission-{}", row.id);
     div()
         .debug_selector(move || selector.clone())
@@ -136,6 +184,7 @@ pub fn row_view(prefix: &str, row: &Row, note: Option<&'static str>, end: Option
                 .gap(px(2.))
                 .child(div().text_size(text(13.)).line_height(text(18.)).text_color(color).child(row.words.clone()))
                 .children(paths)
+                .children(asks)
                 .children(note.map(|note| small().text_color(t.warn).child(note))),
         )
         .children(end.map(|end| div().flex_none().child(end)))
@@ -160,16 +209,20 @@ pub struct Question {
     /// Said above the list.
     pub lines: Vec<String>,
     pub wanted: Permissions,
+    /// What it is allowed already, which isn't listed.
+    pub has: Permissions,
     pub ok: &'static str,
 }
 
 impl Question {
     /// Opens it. Nothing happens unless the user agrees.
     pub fn ask(self, on_ok: impl Fn(&mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
-        let Self { title, mut lines, wanted, ok } = self;
+        let Self { title, mut lines, wanted, has, ok } = self;
         if !wanted.is_empty() {
-            lines.extend([EVERYWHERE.to_owned(), LATER.to_owned()]);
+            lines.extend(everywhere(&wanted).into_iter().chain([LATER]).map(str::to_owned));
         }
+        // Not again for one that could do it before.
+        let all = if leaks(&has) { Permissions::default() } else { has.with(&wanted) };
         let (title, words) = (SharedString::from(title), SharedString::from(lines.join("\n")));
         let on_ok = Rc::new(on_ok);
         // The caller may be inside something that draws the window's root.
@@ -180,7 +233,7 @@ impl Question {
                     .centered()
                     .title(title.clone())
                     .description(words.clone())
-                    .when(!wanted.is_empty(), |dialog| dialog.child(list("ask-", &wanted, cx)))
+                    .when(!wanted.is_empty(), |dialog| dialog.child(list("ask-", &wanted, cx).children(warning("ask-", &all, cx))))
                     .confirm()
                     .ok_text(ok)
                     .cancel_text("취소")
@@ -211,6 +264,17 @@ mod tests {
             git_read: true,
             history_read: true,
             editor_active: true,
+            http: list(&["https://api.github.com", "ask"]),
+            secrets: true,
+            secrets_read: true,
+        }
+    }
+
+    #[test]
+    fn every_icon_is_shipped() {
+        for kind in KINDS {
+            let path = kind.icon.path();
+            assert!(crate::shell_menu::ShellAssets.load(&path).unwrap().is_some(), "{path}");
         }
     }
 
@@ -218,7 +282,7 @@ mod tests {
     fn every_permission_has_words_and_the_rows_make_up_the_request() {
         let rows = rows(&every());
         assert_eq!(rows.iter().map(|row| &row.id[..]).collect::<Vec<_>>(), KINDS.iter().map(|kind| kind.id).collect::<Vec<_>>());
-        assert_eq!(rows.iter().filter(|row| row.risky).map(|row| &row.id[..]).collect::<Vec<_>>(), ["files.write"]);
+        assert_eq!(rows.iter().filter(|row| row.risky).map(|row| &row.id[..]).collect::<Vec<_>>(), ["files.write", "http", "secrets.read"]);
         assert_eq!(rows.iter().fold(Permissions::default(), |all, row| all.with(&row.part)), every());
         assert!(super::rows(&Permissions::default()).is_empty());
     }
@@ -243,5 +307,36 @@ mod tests {
         assert_eq!(on, Permissions { files_read: list(&["*.rs", "*.md"]), ..Permissions::default() });
         assert!(switched(&requested, &granted, files, false).is_empty());
         assert_eq!(switched(&requested, &granted, &requested, true), requested);
+    }
+
+    #[test]
+    fn addresses_are_listed_and_being_asked_is_said_in_words() {
+        let http = |list_of: &[&str]| Permissions { http: list(list_of), ..Permissions::default() };
+        let row = |permissions: &Permissions| rows(permissions).remove(0);
+        let both = row(&http(&["https://*.x.y", "ask", "http://localhost:*"]));
+        assert!(both.asks);
+        assert_eq!(paths(&both.paths), Paths::Some { shown: "https://*.x.y, http://localhost:*".into(), more: 0 });
+        assert_eq!(both.part, http(&["https://*.x.y", "ask", "http://localhost:*"]), "it is still a part of the request");
+        let only = row(&http(&["ask"]));
+        assert!(only.asks && paths(&only.paths) == Paths::None);
+        assert!(!row(&http(&["https://a.b"])).asks);
+        // A file of that name is a file.
+        let file = row(&Permissions { files_read: list(&["ask"]), ..Permissions::default() });
+        assert!(!file.asks && file.paths == ["ask"]);
+    }
+
+    #[test]
+    fn what_can_be_read_and_sent_is_told_apart() {
+        let http = Permissions { http: list(&["ask"]), ..Permissions::default() };
+        let git = Permissions { git_read: true, ..Permissions::default() };
+        let history = Permissions { history_read: true, ..Permissions::default() };
+        let read = Permissions { files_read: list(&["a"]), ..Permissions::default() };
+        let write = Permissions { files_write: list(&["a"]), ..Permissions::default() };
+        for reads in [&git, &history, &read] {
+            assert!(!leaks(reads) && leaks(&reads.with(&http)) && everywhere(reads).is_some());
+        }
+        assert!(!leaks(&write.with(&http)) && everywhere(&write).is_some());
+        let others = Permissions { editor_active: true, secrets: true, secrets_read: true, ..http };
+        assert!(!leaks(&others) && everywhere(&others).is_none());
     }
 }

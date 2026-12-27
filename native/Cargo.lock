@@ -651,6 +651,7 @@ name = "baton-bridge"
 version = "0.0.0"
 dependencies = [
  "async-channel",
+ "base64 0.22.1",
  "baton-core",
  "baton-ext",
  "cargo-packager-updater",
@@ -661,9 +662,13 @@ dependencies = [
  "libc",
  "lsp-types",
  "notify",
+ "reqwest 0.13.5",
+ "ring",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -693,9 +698,11 @@ dependencies = [
 name = "baton-ext"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "rquickjs",
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]

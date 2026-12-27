@@ -156,9 +156,32 @@ fn declared_paths(path: &str, interface: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+/// The members of each `declare class`: `URL.parse()` of the class itself, `URL#href` and `URL#toJSON()` of what it makes.
+fn declared_classes(out: &mut BTreeSet<String>) {
+    let mut class = None;
+    for line in template::TYPES.lines() {
+        if let Some(rest) = line.strip_prefix("declare class ") {
+            let name = &rest[..rest.find(' ').unwrap()];
+            out.insert(format!("{name}()"));
+            class = Some(name);
+        } else if line == "}" {
+            class = None;
+        } else if let (Some(class), Some(member)) = (class, line.strip_prefix("  "))
+            && member.starts_with(|c: char| c.is_ascii_alphabetic())
+            && !member.contains("constructor(")
+        {
+            let (readonly, member) = member.strip_prefix("readonly ").map_or(("", member), |rest| ("readonly ", rest));
+            let (dot, member) = member.strip_prefix("static ").map_or(("#", member), |rest| (".", rest));
+            let (name, rest) = member.split_at(member.find(|c: char| !c.is_ascii_alphanumeric()).unwrap());
+            out.insert(format!("{readonly}{class}{dot}{name}{}", if rest.starts_with('(') { "()" } else { "" }));
+        }
+    }
+}
+
 #[test]
 fn the_types_declare_just_what_scripts_are_given() {
     let mut declared = BTreeSet::new();
+    declared_classes(&mut declared);
     for line in template::TYPES.lines() {
         if let Some(rest) = line.strip_prefix("declare function ") {
             declared.insert(format!("{}()", &rest[..rest.find(['(', '<']).unwrap()]));
@@ -172,7 +195,13 @@ fn the_types_declare_just_what_scripts_are_given() {
         r#"
         const paths = [];
         const walk = (path, value) => {
-          if (typeof value === "function") paths.push(path + "()");
+          if (typeof value === "function") {
+            paths.push(path + "()");
+            for (const key of Object.getOwnPropertyNames(value))
+              if (!["length", "name", "prototype"].includes(key)) paths.push(`${path}.${key}()`);
+            for (const [key, { get, set }] of Object.entries(Object.getOwnPropertyDescriptors(value.prototype ?? {})))
+              if (key !== "constructor") paths.push(`${get && !set ? "readonly " : ""}${path}#${key}${get ? "" : "()"}`);
+          }
           else if (value !== null && typeof value === "object")
             for (const key of Object.getOwnPropertyNames(value)) walk(`${path}.${key}`, value[key]);
           else paths.push(path);
@@ -186,6 +215,7 @@ fn the_types_declare_just_what_scripts_are_given() {
     let given: BTreeSet<String> = serde_json::from_value(given).unwrap();
     assert_eq!(declared, given);
     assert!(given.contains("baton.storage.workspace.get()") && given.contains("setTimeout()"));
+    assert!(given.contains("URL.parse()") && given.contains("URL#href") && given.contains("readonly Response#ok"));
 }
 
 /// The names of a type's fields. Leaving one out doesn't compile.

@@ -13,7 +13,7 @@ use crate::theme::{terminal_colours, tokens};
 pub fn extension(id: &str) -> InstalledExtension {
     let path = format!("{}/../extensions/{id}/extension.json", env!("CARGO_MANIFEST_DIR"));
     let manifest: ExtensionManifest = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    InstalledExtension { manifest, enabled: true, installed_at: 1, source: String::new(), granted: Default::default() }
+    InstalledExtension { manifest, enabled: true, installed_at: 1, source: String::new(), granted: Default::default(), origins: Default::default() }
 }
 
 fn theme(extension_id: &str, at: usize) -> ThemeData {

@@ -1,0 +1,238 @@
+//! The questions Baton itself asks for an extension (`ExtEvent::Ask`): whether it may send requests to an address, and
+//! for a password. They take their turn with the extension's own dialogs in [`ExtHost`].
+
+use baton_bridge::{Answer, Secret};
+use gpui::{prelude::*, *};
+use gpui_component::{
+    Disableable as _, Icon, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    dialog::{DialogFooter, DialogId},
+    input::{Input, InputState},
+};
+use gpui_kit_assets::IconName;
+
+use crate::{
+    ext_host::{ExtHost, ExtHostEvent},
+    theme::{MONO_FONT, text, tokens},
+};
+
+/// Closes the dialog on top, which is the one with the button that was pressed, and answers.
+fn close_with(host: &Entity<ExtHost>, id: u64, answer: Answer, window: &mut Window, cx: &mut App) {
+    window.close_dialog(cx);
+    host.update(cx, |host, cx| host.answer_question(id, answer, cx));
+}
+
+fn button(name: &'static str, label: &'static str) -> Button {
+    Button::new(name).debug_selector(move || name.into()).label(label)
+}
+
+/// An address in full, however long it is: what is left out could be what matters.
+fn address(id: &'static str, origin: SharedString, cx: &App) -> impl IntoElement {
+    let t = tokens(cx);
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .w_full()
+        .max_h(text(170.))
+        .overflow_y_scroll()
+        .px(px(10.))
+        .py(px(8.))
+        .border_1()
+        .border_color(t.border)
+        .rounded(px(8.))
+        .bg(t.surface_2)
+        .font_family(MONO_FONT)
+        .text_size(text(12.5))
+        .text_color(t.text)
+        .child(origin)
+}
+
+/// Whether the extension may send requests to `origin`. Whatever closes it without one of the two buttons that allow
+/// it denies, Enter too.
+pub fn open_origin(
+    host: Entity<ExtHost>,
+    id: u64,
+    name: &str,
+    origin: String,
+    private: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> DialogId {
+    let title = SharedString::from(format!("‘{name}’ 확장이 이 주소로 요청을 보내려고 해요"));
+    let origin = SharedString::from(origin);
+    window.open_alert_dialog(cx, move |dialog, _, cx| {
+        let t = tokens(cx);
+        let answer = |name, label, answer: fn() -> Answer| {
+            let host = host.clone();
+            button(name, label).on_click(move |_, window, cx| close_with(&host, id, answer(), window, cx))
+        };
+        // The focus starts on the first one.
+        let footer = DialogFooter::new()
+            .child(answer("origin-deny", "거절", || Answer::Deny))
+            .child(answer("origin-once", "이번만", || Answer::Once))
+            .child(answer("origin-always", "항상 허락", || Answer::Always));
+        let warning = private.then(|| {
+            div()
+                .debug_selector(|| "origin-private".into())
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .text_color(t.warn)
+                .child(div().flex_none().h(text(18.)).flex().items_center().child(Icon::new(IconName::TriangleAlert).size(px(14.))))
+                .child(div().flex_1().min_w_0().line_height(text(18.)).child(
+                    "인터넷이 아니라 이 컴퓨터나 내부망(집, 회사)의 주소예요. 무엇인지 모르는 주소라면 거절해 주세요.",
+                ))
+        });
+        let more = "‘이번만’은 확장이 멈출 때까지 허락해요. 항상 허락한 주소는 확장 페이지에서 지울 수 있어요.";
+        let (denied, closed) = (host.clone(), host.clone());
+        dialog
+            .centered()
+            .title(title.clone())
+            .child(
+                div()
+                    .debug_selector(|| "origin-question".into())
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .text_size(text(12.5))
+                    .child(address("origin-address", origin.clone(), cx))
+                    .children(warning)
+                    .child(div().text_color(t.text_2).child(more)),
+            )
+            .footer(footer)
+            .on_ok(move |_, _, cx| {
+                denied.update(cx, |host, cx| host.answer_question(id, Answer::Deny, cx));
+                true
+            })
+            .on_close(move |_, _, cx| closed.update(cx, |host, cx| host.answer_question(id, Answer::Deny, cx)))
+    })
+}
+
+/// What becomes of a password. `readable`: the extension is allowed to read what it saves.
+fn secret_note(origin: Option<&str>, readable: bool) -> (String, bool) {
+    let words = match (origin, readable) {
+        (Some(origin), false) => format!("이 값은 {origin}에만 보내요. 확장은 값을 볼 수 없어요."),
+        (Some(origin), true) => {
+            format!("이 값은 {origin}에 보내는 요청에 넣어요. 이 확장은 비밀번호를 읽는 권한이 있어서 값을 볼 수도 있어요.")
+        }
+        (None, true) => "이 확장은 비밀번호를 읽는 권한이 있어서 값을 보고 쓸 수 있어요.".to_owned(),
+        (None, false) => "보낼 주소가 정해지지 않은 값이에요. 비밀번호를 읽는 권한을 허락하지 않으면 확장은 값을 볼 수 없어요.".to_owned(),
+    };
+    (words, readable)
+}
+
+/// Asks for the password that the extension calls `title`. What is typed is only in the input, which is emptied
+/// however the dialog closes, and in the answer.
+#[expect(clippy::too_many_arguments)]
+pub fn open_secret(
+    host: Entity<ExtHost>,
+    id: u64,
+    name: &str,
+    title: String,
+    origin: Option<String>,
+    readable: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> DialogId {
+    let input = cx.new(|cx| InputState::new(window, cx).masked(true));
+    let focused = input.clone();
+    window.defer(cx, move |window, cx| focused.update(cx, |input, cx| input.focus(window, cx)));
+    // When the extension stops, the dialog is closed from outside.
+    let emptied = input.clone();
+    let stopped = window.subscribe(&host, cx, move |_, event, window, cx| {
+        if matches!(event, ExtHostEvent::CloseDialog { request_id } if *request_id == id) {
+            emptied.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+    });
+    let heading = SharedString::from(format!("‘{name}’ 확장이 쓸 비밀번호를 입력해 주세요"));
+    let title = SharedString::from(title);
+    let (note, warn) = secret_note(origin.as_deref(), readable);
+    let note = SharedString::from(note);
+    window.open_alert_dialog(cx, move |dialog, _, cx| {
+        let _ = &stopped;
+        let t = tokens(cx);
+        let save = {
+            let (host, input) = (host.clone(), input.clone());
+            move |window: &mut Window, cx: &mut App| {
+                let value = input.read(cx).value().to_string();
+                if value.is_empty() || input.read(cx).is_composing() {
+                    return false;
+                }
+                input.update(cx, |input, cx| input.set_value("", window, cx));
+                host.update(cx, |host, cx| host.answer_question(id, Answer::Secret(Secret(value)), cx));
+                true
+            }
+        };
+        let cancel = {
+            let (host, input) = (host.clone(), input.clone());
+            move |window: &mut Window, cx: &mut App| {
+                input.update(cx, |input, cx| input.set_value("", window, cx));
+                host.update(cx, |host, cx| host.answer_question(id, Answer::Deny, cx));
+            }
+        };
+        let (saved, cancelled) = (save.clone(), cancel.clone());
+        let footer = DialogFooter::new()
+            .child(button("secret-cancel", "취소").on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                cancelled(window, cx);
+            }))
+            .child(
+                button("secret-save", "저장").primary().disabled(input.read(cx).value().is_empty()).on_click(
+                    move |_, window, cx| {
+                        if saved(window, cx) {
+                            window.close_dialog(cx);
+                        }
+                    },
+                ),
+            );
+        dialog
+            .centered()
+            .title(heading.clone())
+            .child(
+                div()
+                    .debug_selector(|| "secret-question".into())
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .text_size(text(12.5))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().text_size(text(11.5)).text_color(t.muted).child("확장이 적은 설명"))
+                            .child(div().text_color(t.text).child(title.clone())),
+                    )
+                    .child(Input::new(&input).focus_bordered(false).aria_label("비밀번호"))
+                    .child(
+                        div()
+                            .id("secret-note")
+                            .max_h(text(170.))
+                            .overflow_y_scroll()
+                            .text_color(if warn { t.warn } else { t.text_2 })
+                            .child(note.clone()),
+                    ),
+            )
+            .footer(footer)
+            .on_ok(move |_, window, cx| save(window, cx))
+            .on_close(move |_, window, cx| cancel(window, cx))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn what_becomes_of_a_password_goes_by_the_address_and_the_permission() {
+        let origin = Some("https://api.github.com");
+        assert_eq!(secret_note(origin, false), ("이 값은 https://api.github.com에만 보내요. 확장은 값을 볼 수 없어요.".into(), false));
+        for origin in [origin, None] {
+            let (words, warn) = secret_note(origin, true);
+            assert!(warn && !words.contains("볼 수 없어요"), "{words}");
+        }
+        assert!(!secret_note(None, false).1);
+    }
+}

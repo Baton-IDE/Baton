@@ -31,6 +31,7 @@ fn dev(id: &str, folder: &str) -> InstalledExtension {
         installed_at: 1,
         source: format!("dev:{folder}"),
         granted: Default::default(),
+        origins: Default::default(),
     }
 }
 

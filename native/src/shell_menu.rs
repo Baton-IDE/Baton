@@ -65,6 +65,8 @@ icon_assets!(
         GitBranch,
         GitCommitHorizontal,
         Image,
+        Key,
+        KeyRound,
         Layers,
         ListChecks,
         LoaderCircle,

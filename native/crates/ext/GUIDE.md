@@ -11,7 +11,7 @@
 - **탭 화면**: 파일처럼 본문에 열려요. 같은 화면을 여러 탭으로 열 수 있어요.
 - **명령**: 버튼, 행, 메뉴, 명령 팔레트에서 실행해요.
 - 그 안에서 값 저장하기, 알림과 대화 상자 띄우기, 폴더의 파일을 편집기로 열기를 할 수 있어요.
-- 사용자가 [허락](#권한)하면 폴더의 파일을 읽고 바꾸기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기도 할 수 있어요.
+- 사용자가 [허락](#권한)하면 폴더의 파일을 읽고 바꾸기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기, [웹 요청 보내기](#웹-요청과-비밀번호)도 할 수 있어요.
 
 확장은 **무엇을 보여줄지만 데이터로** 돌려주고, 그리는 일은 Baton이 해요. 그래서 HTML이나 CSS는 없고, 어떤 테마에서도 Baton과 어울려요.
 
@@ -545,6 +545,9 @@ baton.commands.on("save", (args, { values }) => console.log(args, values.name ??
 | `git.read` | `true` | Git 상태, 커밋 목록, 변경 내용 보기 |
 | `history.read` | `true` | 히스토리 탭의 수정 기록 보기 |
 | `editor.active` | `true` | 지금 앞에 보이는 파일의 경로와 언어 알기(내용은 아니에요) |
+| `http` | 주소 목록 | 그 주소로 웹 요청 보내기([적는 방법](#웹-요청과-비밀번호)) |
+| `secrets` | `true` | 비밀번호와 토큰을 보관하고, 값을 보지 않고 요청에 넣기 |
+| `secrets.read` | `true` | 보관한 비밀번호의 값 읽기 |
 
 - 경로 패턴은 열린 폴더부터 `/`로 나눠 적어요. `**`는 모든 파일이에요. 목록 하나에 50개까지, 하나에 200자까지예요.
 - `"files.read": ["**"]`처럼 전부 요청하지 말고 **필요한 파일만** 적으세요. 사용자는 적힌 그대로를 보고 허락할지 정해요.
@@ -676,8 +679,123 @@ baton.commands.on("count", async () => {
 - `get`, `set`, `delete`, `keys`가 있어요. 저장소 하나(공용, 또는 폴더 하나)에 모두 합쳐 5 MB까지예요.
 - 값은 프로젝트 폴더가 아니라 Baton의 데이터 폴더에 있어요. 폴더별 값은 폴더의 경로로 찾으니, 폴더를 옮기면 새로 시작해요.
 - 확장을 지워도 저장한 값은 남아 있어요.
-- 암호화하지 않아요. 비밀번호나 토큰을 저장하지 마세요.
+- 암호화하지 않아요. 비밀번호나 토큰은 여기 말고 [`baton.secrets`](#비밀번호-보관하기)에 보관하세요.
 - 읽고 고쳐서 다시 쓰는 사이에 오래 기다리지 마세요. 대화 상자의 답을 먼저 받고 나서 읽으세요. 그렇지 않으면 그사이에 바뀐 값을 덮어써요.
+
+## 웹 요청과 비밀번호
+
+`http` 권한에 요청을 보낼 주소를 적으면 브라우저와 같은 `fetch`를 쓸 수 있어요. 비밀번호와 토큰은 `secrets` 권한으로 Baton에 맡겨요.
+
+```json
+{
+  "id": "my-issues",
+  "name": "내 이슈",
+  "version": "0.1.0",
+  "contributes": {
+    "code": {
+      "api": 1,
+      "main": "main.js",
+      "permissions": {
+        "http": ["https://api.github.com"],
+        "secrets": true
+      }
+    },
+    "views": [{ "id": "issues", "title": "이슈", "icon": "list-checks" }],
+    "commands": [{ "id": "login", "title": "GitHub 토큰 입력" }]
+  }
+}
+```
+
+- 주소는 `https://api.github.com`처럼 경로 없이, 끝에 `/`도 없이 적어요. `https://*.example.com`은 그 아래 이름 모두(`example.com`은 빼고),
+  `http://localhost:*`는 모든 포트예요.
+- 사용자가 주소를 직접 적는 확장이라면 `"ask"`를 넣으세요. 목록에 없는 주소로 처음 보낼 때마다 Baton이 사용자에게 물어봐요.
+  정해진 주소로만 보내면 `"ask"` 없이 그 주소만 적으세요.
+- 인터넷 주소로 허락받은 이름이 이 컴퓨터나 내부망을 가리키면 거절해요. Baton 자신의 포트에도 연결하지 못해요.
+
+### 요청 보내기
+
+```js
+baton.commands.on("find", async () => {
+  try {
+    const url = new URL("https://api.github.com/search/repositories");
+    url.searchParams.set("q", "language:rust");
+    const response = await fetch(url, { headers: { Accept: "application/json" } });
+    if (!response.ok) throw new Error(`서버가 ${response.status}(으)로 답했어요.`);
+    const found = await response.json();
+    await baton.ui.toast(`저장소 ${found.total_count}개를 찾았어요.`);
+  } catch (error) {
+    console.warn(error);
+    await baton.ui.toast("찾지 못했어요. 이유는 기록에 있어요.", { tone: "danger" });
+  }
+});
+```
+
+- 404나 500 같은 답은 오류가 아니에요. `response.ok`나 `response.status`를 확인하세요. 허락받지 않았거나 연결하지 못하면 이유가 적힌 `TypeError`를 던져요.
+- 본문은 글, `URLSearchParams`, `ArrayBuffer`, `Uint8Array` 같은 바이트 배열로 보내요. JSON은 `JSON.stringify`로 바꾸고 `Content-Type`을 직접 적으세요.
+- 다른 주소로 넘기는 답(리디렉션)은 따라가요. 넘어간 주소도 허락받은 곳이어야 해요. `redirect: "manual"`이면 그 답을 그대로 받고, `"error"`면 오류가 나요.
+- 한 번에 6개까지 보내고 나머지는 순서대로 기다려요. 몇 개를 부르든 직접 줄을 세우지 않아도 돼요.
+
+### 취소하기와 시간 제한
+
+`AbortController`로 취소하면 `fetch`가 곧바로 `AbortError`를 던져요. 새로 찾기 시작할 때 전의 요청을 취소하는 데 좋아요.
+
+```js
+let last = new AbortController();
+baton.commands.on("search", async (text) => {
+  last.abort();
+  const { signal } = (last = new AbortController());
+  try {
+    const url = `https://api.github.com/search/issues?${new URLSearchParams({ q: String(text) })}`;
+    const response = await fetch(url, { signal, timeout: 10_000 });
+    return await response.json();
+  } catch (error) {
+    if (!signal.aborted) throw error; // 우리가 취소한 것이면 조용히 끝내요.
+  }
+});
+```
+
+- `timeout`은 표준에 없는, Baton이 더한 설정이에요. 밀리초로 적고 기본 30초, 최대 120초예요. 요청을 보낸 때부터 세요.
+- `signal: AbortSignal.timeout(10_000)`도 쓸 수 있어요. 이때는 줄에서 기다리는 시간도 세고, `TimeoutError`를 던져요.
+
+### 비밀번호 보관하기
+
+사용자에게 토큰을 받을 때는 `baton.ui.input`이나 양식을 쓰지 말고 `baton.secrets.ask`를 쓰세요. 사용자가 Baton의 창에 입력하고, **값은 확장에 오지 않아요**.
+요청 헤더에 `{{secret:이름}}`이라고 적으면 Baton이 보낼 때 값으로 바꿔요.
+
+```js
+const origin = "https://api.github.com";
+
+baton.commands.on("login", async () => {
+  const saved = await baton.secrets.ask({ name: "token", title: "GitHub 토큰", origin });
+  if (saved) await baton.views.refresh("issues");
+});
+
+baton.views.provide("issues", async () => {
+  if (!(await baton.secrets.has("token"))) {
+    return { body: { type: "message", text: "GitHub 토큰이 필요해요.", button: { label: "토큰 입력", command: "login" } } };
+  }
+  const response = await fetch(`${origin}/issues`, { headers: { Authorization: "Bearer {{secret:token}}" } });
+  if (!response.ok) return { body: { type: "message", text: `GitHub가 ${response.status}(으)로 답했어요.`, tone: "warn" } };
+  /** @type {{ id: number, title: string }[]} */
+  const issues = await response.json();
+  return { body: { type: "list", rows: issues.map((issue) => ({ id: String(issue.id), title: issue.title })) } };
+});
+```
+
+- `origin`은 그 비밀번호를 보낼 수 있는 단 하나의 주소예요. 정하지 않은 비밀번호는 `{{secret:이름}}`으로 쓸 수 없고, 다른 주소로 보내려고 하면 요청이 실패해요.
+- `{{secret:이름}}`은 요청 헤더에서만 바뀌어요. 주소와 본문에서는 바뀌지 않아요.
+- `ask`는 저장하면 `true`, 취소하면 `false`예요. `has(name)`, `delete(name)`, `keys()`도 있어요.
+- 로그인하고 받은 토큰처럼 확장이 이미 아는 값은 `baton.secrets.set(name, value, { origin })`으로 보관하세요.
+- 값을 읽는 `baton.secrets.get(name)`은 `secrets.read` 권한이 따로 필요해요. 값으로 서명을 계산하는 것처럼 **꼭 필요할 때만** 요청하세요. 대부분은 `{{secret:이름}}`으로 충분해요.
+- 비밀번호는 암호로 바꿔 저장하고, 그 열쇠는 운영체제의 키 저장소에 둬요. 키 저장소를 쓸 수 없으면 저장이 실패해요.
+- 비밀번호를 `console.log`로 남기거나 `baton.storage`에 저장하지 마세요.
+
+### 있는 것과 없는 것
+
+- 있어요: `fetch`, `Headers`, `Request`, `Response`, `AbortController`, `AbortSignal`, `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`(UTF-8만), `atob`, `btoa`.
+- 스트리밍이 없어요. 답은 모두 받은 뒤에 오고 `response.body`는 항상 `null`이에요. `text()`, `json()`, `bytes()`, `arrayBuffer()`로 읽으세요.
+- `FormData`, `Blob`, `WebSocket`, `XMLHttpRequest`가 없어요. 쿠키도 보관하지 않아서, 필요하면 `response.headers.getSetCookie()`로 직접 읽어야 해요.
+- `http`, `https` 같은 Node 모듈이 없어요. 이것을 쓰는 npm 패키지 대신 `fetch`를 쓰는 패키지를 고르세요.
 
 ## 알림과 대화 상자
 
@@ -773,6 +891,9 @@ const stop = baton.workspace.onChange((name) => {
 | 탭의 `key` / 되살릴 `params` | 256바이트 / 64 KB | 열지 못해요 / 탭이 되살아나지 않아요 |
 | 타이머 | 한꺼번에 1,024개 | `setTimeout`이 오류를 던져요 |
 | `files.read` / `files.write`의 파일 하나 | 1 MB | 요청이 실패해요 |
+| `fetch`의 보내는 본문 / 받는 본문 | 5 MB / 5 MB | 요청이 실패해요 |
+| 동시에 보내는 `fetch` | 6개 | 순서대로 기다려요 |
+| `fetch`의 `timeout` | 기본 30초, 최대 120초 | 요청이 실패해요 |
 | `files.list` | 기본 5,000개, 최대 20,000개 | 나머지가 빠져요 |
 | `files.search` | 기본 200곳, 최대 2,000곳 | 나머지가 빠져요 |
 | `files.search`의 줄 하나 | 500자 | 잘려요 |
@@ -818,7 +939,7 @@ Baton은 시작 파일 하나만 실행하고, `import`와 `require`로 다른 �
 - `--minify`는 쓰지 마세요. 기록의 줄 번호를 알아볼 수 없고, 다른 사람이 코드를 확인하기도 어려워요.
 - 한글이 `\uD55C`처럼 바뀌는 것이 싫으면 `--charset=utf8`을 더하세요.
 - `fs`, `net`, `child_process`처럼 Node에 든 기능을 쓰는 패키지는 쓸 수 없어요. 묶을 때 "Could not resolve"가 나와요.
-- 브라우저에만 있는 `fetch`, `URL`, `TextEncoder`, `crypto`, `structuredClone`도 없어요.
+- 브라우저에 있는 것 가운데 `fetch`, `URL`, `TextEncoder` 등은 [있고](#있는-것과-없는-것), `FormData`, `Blob`, `crypto`, `structuredClone`은 없어요.
 - `Intl`이 없어서 `toLocaleString("ko-KR")`이 한국어 형식으로 나오지 않아요. 날짜와 숫자는 직접 꾸미세요.
 - 파일 맨 바깥에서는 `await`를 쓸 수 없어요. 함수 안에서 쓰세요.
 
@@ -828,8 +949,7 @@ Baton은 시작 파일 하나만 실행하고, `import`와 `require`로 다른 �
 
 - **앞으로도 못 해요**: 컴퓨터의 프로그램 실행, 계정과 토큰 보기, 대화 내용 읽기, 에이전트에게 메시지 보내기, 권한 요청에 대신 답하기,
   터미널에 입력하기, 다른 확장의 데이터 보기, HTML로 직접 그리기.
-- **사용자의 [허락](#권한)을 받아야 해요**: 파일 읽기와 쓰기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기.
-- **나중에 사용자의 허락을 받아 할 수 있게 할 계획이에요**: 네트워크 연결, 비밀번호 보관.
+- **사용자의 [허락](#권한)을 받아야 해요**: 파일 읽기와 쓰기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기, 웹 요청 보내기, 비밀번호 보관.
 - **나중에 더할 계획이에요**: 목록의 검색 칸과 배지, 펼칠 때 불러오는 하위 행.
 
 계획은 [DESIGN.md](../../../extensions/DESIGN.md)에 있고 바뀔 수 있어요.

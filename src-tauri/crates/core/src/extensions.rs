@@ -112,6 +112,10 @@ pub struct InstalledExtension {
     /// What the user allows it to do, of what its manifest requests (`contributes.code.permissions`).
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub granted: Map<String, Value>,
+    /// Addresses the user always allows it to send requests to, when asked (`http: ["ask"]`): origin → whether it may
+    /// also be a computer of the user's own network.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub origins: BTreeMap<String, bool>,
 }
 
 /// Before the folder's path in [`InstalledExtension::source`]: an extension its author is working on.
@@ -132,6 +136,8 @@ struct StateEntry {
     source: String,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     granted: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    origins: BTreeMap<String, bool>,
 }
 
 type State = BTreeMap<String, StateEntry>;
@@ -287,11 +293,16 @@ fn parse_source(url: &str) -> Result<Source, FsError> {
     }
 }
 
-pub(crate) fn http_client() -> Result<reqwest::Client, FsError> {
-    // reqwest is built without a bundled TLS provider (same as the updater plugin): install ring once.
+/// reqwest is built without a bundled TLS provider (same as the updater plugin): installs ring once. Call it before
+/// building a `reqwest::Client`.
+pub fn install_tls_provider() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
+}
+
+pub(crate) fn http_client() -> Result<reqwest::Client, FsError> {
+    install_tls_provider();
     let policy = reqwest::redirect::Policy::custom(|attempt| {
         let ok = attempt.previous().len() < 5
             && (attempt.url().scheme() == "https"
@@ -461,11 +472,13 @@ fn place_files(root: &Path, id: &str, files: &[(String, Vec<u8>)]) -> Result<(),
 fn record_install(root: &Path, id: &str, source: &str) -> Result<StateEntry, FsError> {
     with_state(root, |state| {
         let last = state.remove(id);
+        let same = last.as_ref().filter(|s| s.source == source);
         let entry = StateEntry {
             enabled: last.as_ref().is_none_or(|s| s.enabled),
             installed_at: now_ms().max(last.as_ref().map_or(0, |s| s.installed_at.saturating_add(1))),
             source: source.to_owned(),
-            granted: last.filter(|s| s.source == source).map(|s| s.granted).unwrap_or_default(),
+            granted: same.map(|s| s.granted.clone()).unwrap_or_default(),
+            origins: same.map(|s| s.origins.clone()).unwrap_or_default(),
         };
         state.insert(id.to_owned(), entry.clone());
         entry
@@ -500,9 +513,9 @@ async fn install_inner(root: PathBuf, app_version: String, url: String, id: Stri
     tokio::task::spawn_blocking(move || {
         let _installing = install_lock();
         place_files(&root, &entry.id, &files)?;
-        let StateEntry { enabled, installed_at, source, granted } = record_install(&root, &entry.id, &url)?;
+        let StateEntry { enabled, installed_at, source, granted, origins } = record_install(&root, &entry.id, &url)?;
         dev::clear_sync_cache(&root, &entry.id);
-        Ok(InstalledExtension { manifest, enabled, installed_at, source, granted })
+        Ok(InstalledExtension { manifest, enabled, installed_at, source, granted, origins })
     })
     .await
     .map_err(|e| FsError::io(e.to_string()))?
@@ -530,6 +543,7 @@ pub(crate) fn list_inner(root: &Path) -> Vec<InstalledExtension> {
                     installed_at: s.map(|s| s.installed_at).unwrap_or(0),
                     source: s.map(|s| s.source.clone()).unwrap_or_default(),
                     granted: s.map(|s| s.granted.clone()).unwrap_or_default(),
+                    origins: s.map(|s| s.origins.clone()).unwrap_or_default(),
                 });
             }
             Ok(_) => eprintln!("확장 {name}: id가 폴더 이름과 달라 건너뛰어요."),
@@ -572,6 +586,17 @@ fn set_granted_inner(root: &Path, id: &str, granted: Map<String, Value>) -> Resu
     found.ok_or_else(|| FsError::not_found("설치된 확장을 찾을 수 없어요."))
 }
 
+fn set_origin_inner(root: &Path, id: &str, origin: &str, private: Option<bool>) -> Result<(), FsError> {
+    check_id(id)?;
+    let found = with_state(root, |state| {
+        state.get_mut(id).map(|entry| match private {
+            Some(private) => entry.origins.insert(origin.to_owned(), private),
+            None => entry.origins.remove(origin),
+        })
+    })?;
+    found.map(|_| ()).ok_or_else(|| FsError::not_found("설치된 확장을 찾을 수 없어요."))
+}
+
 fn set_enabled_inner(root: &Path, id: &str, enabled: bool) -> Result<(), FsError> {
     check_id(id)?;
     if !root.join(id).is_dir() {
@@ -580,7 +605,7 @@ fn set_enabled_inner(root: &Path, id: &str, enabled: bool) -> Result<(), FsError
     with_state(root, |s| {
         let now = now_ms();
         s.entry(id.to_string())
-            .or_insert(StateEntry { enabled, installed_at: now, source: String::new(), granted: Map::new() })
+            .or_insert(StateEntry { enabled, installed_at: now, source: String::new(), granted: Map::new(), origins: BTreeMap::new() })
             .enabled = enabled;
     })
 }
@@ -610,6 +635,8 @@ pub async fn ext_uninstall(core: &Core, id: String) -> Result<(), FsError> {
     blocking(move || {
         uninstall_inner(&root, &id)?;
         crate::lang_servers::remove_extension_servers(&data_dir, &id);
+        // What it saved stays for the next install, but no passwords.
+        let _ = std::fs::remove_file(data_dir.join("extension-storage").join(&id).join("secrets.json"));
         Ok(())
     })
     .await
@@ -624,6 +651,12 @@ pub async fn ext_set_enabled(core: &Core, id: String, enabled: bool) -> Result<(
 pub async fn ext_set_granted(core: &Core, id: String, granted: Map<String, Value>) -> Result<(), FsError> {
     let root = extensions_root(core);
     blocking(move || set_granted_inner(&root, &id, granted)).await
+}
+
+/// Always allows requests to `origin` (`private`: also when it is in the user's own network), or no longer with `None`.
+pub async fn ext_set_origin(core: &Core, id: String, origin: String, private: Option<bool>) -> Result<(), FsError> {
+    let root = extensions_root(core);
+    blocking(move || set_origin_inner(&root, &id, &origin, private)).await
 }
 
 pub async fn ext_list_installed(core: &Core) -> Result<Vec<InstalledExtension>, FsError> {

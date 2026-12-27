@@ -448,6 +448,10 @@ impl Frame {
                     self.code.update(cx, |code, cx| code.open(Doc::file(path.clone()), place, cx));
                 }
             }
+            ExtHostEvent::OriginAllowed { ext, origin, private } => {
+                let (ext, origin, private) = (ext.clone(), origin.clone(), *private);
+                self.extensions.update(cx, |store, cx| store.origin_allowed(ext, origin, private, cx));
+            }
             ExtHostEvent::Toast { .. } | ExtHostEvent::ShowDialog(_) | ExtHostEvent::CloseDialog { .. } => {}
         }
     }

@@ -331,6 +331,11 @@ pub struct Orchestra {
 }
 
 impl Orchestra {
+    /// Where the MCP endpoint listens on this computer.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     /// Bind the MCP endpoint and start serving it.
     pub fn start(app: Core) -> std::io::Result<Self> {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;

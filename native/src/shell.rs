@@ -25,6 +25,7 @@ use crate::{
     code_view::{CodeView, DocPane},
     edition,
     ext_host::{ExtDialogKind, ExtDialogRequest, ExtHostEvent, PageKey},
+    ext_questions,
     ext_view::{self, ExtView},
     extension_page::ExtensionPage,
     extensions_panel::{self, ExtensionsView},
@@ -377,7 +378,17 @@ impl Shell {
         let ext_host = self.frame.read(cx).ext_host.clone();
         let shell = cx.weak_entity();
         window.defer(cx, move |window, cx| {
+            // The extension may have stopped since.
+            if !ext_host.read(cx).is_asking(request_id) {
+                return;
+            }
             let dialog_id = match req.kind {
+                ExtDialogKind::Origin { origin, private } => {
+                    ext_questions::open_origin(ext_host, request_id, &req.ext_name, origin, private, window, cx)
+                }
+                ExtDialogKind::Secret { title, origin, readable } => {
+                    ext_questions::open_secret(ext_host, request_id, &req.ext_name, title, origin, readable, window, cx)
+                }
                 ExtDialogKind::Confirm { title, text, ok, danger } => {
                     let full_title = format!("{} · {title}", req.ext_name);
                     let ok_label = ok.unwrap_or_else(|| "확인".into());

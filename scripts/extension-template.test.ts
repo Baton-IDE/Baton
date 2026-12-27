@@ -54,7 +54,8 @@ describe("the starter example of an extension", () => {
       "method.js": changed("baton.ui.toast", "baton.ui.tost"),
       "node.js": 'require("fs");',
       "dom.js": "document.title;",
-      "fetch.js": 'fetch("https://example.com");',
+      "blob.js": "new Blob([]);",
+      "fetch.js": 'fetch("https://example.com", { methd: "POST" });',
     };
     const errors = check("wrong", Object.fromEntries(Object.entries(wrong).map(([file, text]) => [file, `${text}\nexport {};\n`])));
     for (const file of Object.keys(wrong)) expect(errors.filter((line) => line.startsWith(file)), file).not.toEqual([]);
