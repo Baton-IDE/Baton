@@ -16,13 +16,14 @@ use baton_core::extensions::InstalledExtension;
 use baton_ext::{
     manifest::{CommandSpec, Contributions, Place, ViewSpec},
     page::{MAX_TEXT, OpenView, Page, Tone},
+    permissions::Permissions,
     protocol::{Call, Level},
 };
 use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::{extensions_store::ExtensionsStore, store_api::Reply, themes};
+use crate::{code_text, extensions_store::ExtensionsStore, store_api::Reply, themes};
 
 /// Single-value async signal without an extra crate dependency.
 #[derive(Clone)]
@@ -90,6 +91,8 @@ pub trait ExtHostApi {
     fn set_folder(&self, folder: Option<String>);
     fn call(&self, ext: &str, call: Call) -> Reply<Result<Value, String>>;
     fn reply(&self, id: u64, result: Result<Value, String>);
+    /// Tells the running extensions that may know of it; the backend checks that.
+    fn event(&self, name: &str, data: Value);
 }
 
 impl ExtHostApi for ExtBackend {
@@ -111,6 +114,10 @@ impl ExtHostApi for ExtBackend {
 
     fn reply(&self, id: u64, result: Result<Value, String>) {
         ExtBackend::reply(self, id, result);
+    }
+
+    fn event(&self, name: &str, data: Value) {
+        ExtBackend::event(self, name, data);
     }
 }
 
@@ -227,6 +234,15 @@ struct ExtSig {
     version: String,
     main: String,
     installed_at: u64,
+    /// What it requests and was granted. The backend goes by what it was when the extension started.
+    allowed: Permissions,
+}
+
+impl ExtSig {
+    /// Whether it is the same copy, so that only what it is allowed can differ.
+    fn same_copy(&self, other: &Self) -> bool {
+        (&self.version, &self.main, self.installed_at) == (&other.version, &other.main, other.installed_at)
+    }
 }
 
 struct PendingCommand {
@@ -289,6 +305,8 @@ pub struct ExtHost {
     work: Work,
     folder: Option<String>,
     folder_gen: u64,
+    /// The file in front with its folder, as `editor.active` tells it.
+    active_file: Option<(String, String)>,
     /// Whether `ExtensionsStore` has completed at least one read of installed extensions.
     loaded: bool,
     /// Enabled code extensions with valid manifests.
@@ -326,6 +344,7 @@ impl Default for ExtHost {
             work: Work::default(),
             folder: None,
             folder_gen: 0,
+            active_file: None,
             loaded: false,
             exts: HashMap::new(),
             ext_order: Vec::new(),
@@ -425,6 +444,7 @@ impl ExtHost {
                             version: one.manifest.version.clone(),
                             main: contrib.code.main.clone(),
                             installed_at: one.installed_at,
+                            allowed: contrib.code.permissions.allowed_by(&Permissions::read_granted(&one.granted)),
                         };
                         next_order.push(id.clone());
                         next_enabled.insert(id, (one.manifest.name.clone(), sig, contrib, is_dev));
@@ -459,8 +479,13 @@ impl ExtHost {
         let mut restarts = Vec::new();
         let mut run_gens = HashMap::new();
         for id in &updated {
-            let was_active = self.exts.get(id).is_some_and(|cur| !matches!(cur.state, ExtState::Idle));
-            let is_dev = next_enabled.get(id).is_some_and(|(_, _, _, dev)| *dev);
+            let (Some(cur), Some((_, sig, _, is_dev))) = (self.exts.get(id), next_enabled.get(id)) else { continue };
+            let regranted = cur.sig.same_copy(sig);
+            let reloaded = *is_dev && !regranted;
+            let restart = match regranted {
+                true => matches!(cur.state, ExtState::Starting | ExtState::Running),
+                false => reloaded && !matches!(cur.state, ExtState::Idle),
+            };
             // Its side view and tabs stay, keeping the previous page visible until the new one arrives
             // so a live reload never flashes empty or shows an error state in between.
             let kept: Vec<(PageKey, PageEntry)> = self
@@ -480,17 +505,18 @@ impl ExtHost {
                     )
                 })
                 .collect();
-            self.stop_and_drop(id, "확장이 업데이트되어 중지됐어요.", cx);
+            let reason = if regranted { "확장의 권한이 바뀌어 중지됐어요." } else { "확장이 업데이트되어 중지됐어요." };
+            self.stop_and_drop(id, reason, cx);
             self.pages.extend(kept);
             // Goes on counting, so that late answers to the old run aren't taken for the new one's.
             if let Some(old) = self.exts.remove(id) {
                 run_gens.insert(id.clone(), old.run_gen);
             }
-            if is_dev {
+            if reloaded {
                 self.push_entry(id, Level::Info, RELOAD_LOG_MARKER.into(), true);
-                if was_active {
-                    restarts.push(id.clone());
-                }
+            }
+            if restart {
+                restarts.push(id.clone());
             }
             changed = true;
         }
@@ -531,7 +557,8 @@ impl ExtHost {
 
         if changed {
             cx.emit(ExtHostEvent::ContributionsChanged);
-            // One that its author saved runs again, also if it had failed or was blocked for failing.
+            // One that its author saved runs again, also if it had failed or was blocked for failing. One that is
+            // allowed something else only if it ran.
             for id in restarts {
                 if self.exts.contains_key(&id) {
                     self.start_ext(&id, cx);
@@ -758,6 +785,37 @@ impl ExtHost {
             }
         }
         cx.notify();
+    }
+
+    /// Takes which file is in front and in which folder, and tells the extensions if it is another one.
+    pub fn set_active_file(&mut self, active: Option<(String, String)>) {
+        if active != self.active_file {
+            self.active_file = active;
+            let active = self.active_editor();
+            self.tell("editor.changed", active);
+        }
+    }
+
+    /// Something in the open folder may have changed.
+    pub fn files_changed(&self) {
+        self.tell("files.changed", Value::Null);
+    }
+
+    /// The answer to `editor.active`: `{ path, language }` or null.
+    fn active_editor(&self) -> Value {
+        let active = self.active_file.as_ref().filter(|(folder, _)| self.folder.as_ref() == Some(folder));
+        active.map_or(Value::Null, |(_, path)| {
+            let language = Some(code_text::language(path)).filter(|language| *language != "text");
+            json!({ "path": path, "language": language })
+        })
+    }
+
+    fn tell(&self, name: &str, data: Value) {
+        // One that is starting may have asked already, and would miss the change.
+        let runs = self.exts.values().any(|entry| matches!(entry.state, ExtState::Starting | ExtState::Running));
+        if let Some(api) = self.api.as_ref().filter(|_| runs) {
+            api.event(name, data);
+        }
     }
 
     /// Explicitly restarts an extension (user pressed "다시 시작"); clears the auto-start block.
@@ -1365,6 +1423,7 @@ impl ExtHost {
                     cx,
                 );
             }
+            "editor.active" => self.reply_once(id, Ok(self.active_editor())),
             "editor.open" => {
                 let Some(folder) = self.folder.clone() else {
                     self.reply_once(id, Err("열린 폴더가 없어요.".into()));

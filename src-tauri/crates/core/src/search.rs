@@ -847,41 +847,90 @@ fn next_search() -> impl Fn() -> bool + Send {
 
 /// Walk `root` with the same ignore/hidden rules as [`search`] and return `/`-separated relative file paths.
 pub fn list_files_in(root: &str, limit: Option<usize>) -> Result<Vec<String>, FsError> {
-    let canon = canonical_root(root)?;
     let max = limit.filter(|&n| n > 0).unwrap_or(DEFAULT_MAX_FILES);
+    list_files_where(root, max, &|_| true, &|| false)
+}
 
-    let mut walker = WalkBuilder::new(&canon);
-    walker
-        .hidden(true)
-        .git_ignore(true)
-        .git_exclude(true)
-        .ignore(true)
-        .require_git(false)
-        .follow_links(false)
-        .sort_by_file_name(|a, b| a.cmp(b));
-    walker.filter_entry(|entry| {
-        if entry.depth() > 0 && entry.file_type().is_some_and(|t| t.is_dir()) {
-            let name = entry.file_name().to_string_lossy();
-            if ALWAYS_SKIPPED.contains(&name.as_ref()) {
-                return false;
-            }
-        }
-        true
-    });
-
+/// The first `max` files of [`list_files_in`] that `accept` takes; those found so far once `stopped` says so.
+pub fn list_files_where(
+    root: &str,
+    max: usize,
+    accept: &dyn Fn(&str) -> bool,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Vec<String>, FsError> {
+    let canon = canonical_root(root)?;
     let mut files = Vec::new();
-    for entry in walker.build() {
+    for entry in build_walker(&canon, None) {
+        if files.len() >= max || stopped() {
+            break;
+        }
         let Ok(entry) = entry else { continue };
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
         }
         let Ok(rel) = entry.path().strip_prefix(&canon) else { continue };
-        files.push(rel_string(rel));
-        if files.len() >= max {
-            break;
+        let rel = rel_string(rel);
+        if accept(&rel) {
+            files.push(rel);
         }
     }
     Ok(files)
+}
+
+/// A line found by [`search_lines`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LineHit {
+    pub path: String,
+    /// 1-based line number.
+    pub line: usize,
+    /// The line's beginning.
+    pub text: String,
+}
+
+/// Bytes of a line that [`search_lines`] looks at.
+const MAX_LINE_SEARCHED: usize = 20_000;
+
+/// The first `opts.max_results` lines with a match, in files that `accept` takes; `include` and `exclude` aren't used.
+/// Unlike [`search`] it neither stops the user's search nor is stopped by it, only by `stopped`.
+pub fn search_lines(
+    root: &str,
+    query: &str,
+    opts: &SearchOptions,
+    max_chars: usize,
+    accept: &dyn Fn(&str) -> bool,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Vec<LineHit>, FsError> {
+    let canon = canonical_root(root)?;
+    let re = build_regex(query, opts)?;
+    let max = opts.max_results.unwrap_or(DEFAULT_MAX_RESULTS);
+    let mut hits = Vec::new();
+    for entry in build_walker(&canon, None) {
+        if hits.len() >= max || stopped() {
+            break;
+        }
+        let Ok(entry) = entry else { continue };
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let Ok(rel) = entry.path().strip_prefix(&canon) else { continue };
+        let path = rel_string(rel);
+        if !accept(&path) {
+            continue;
+        }
+        let len = entry.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+        let Some(text) = read_text(entry.path(), len) else { continue };
+        for (idx, raw_line) in strip_bom(&text).1.split_inclusive('\n').enumerate() {
+            if hits.len() >= max || stopped() {
+                break;
+            }
+            let (line, _) = split_line_ending(raw_line);
+            let line = &line[..line.floor_char_boundary(MAX_LINE_SEARCHED)];
+            if re.find_iter(line).any(|m| !m.is_empty()) {
+                hits.push(LineHit { path: path.clone(), line: idx + 1, text: line.chars().take(max_chars).collect() });
+            }
+        }
+    }
+    Ok(hits)
 }
 
 pub async fn list_files(root: String, limit: Option<usize>) -> Result<Vec<String>, FsError> {
@@ -1400,5 +1449,25 @@ mod tests {
         assert!(r.undo_overflow);
         assert!(r.undo_files.is_empty());
         assert_eq!(r.history_samples.len(), 2);
+    }
+
+    #[test]
+    fn filtered_lists_and_lines_fill_the_limit_with_accepted_files() {
+        let dir = TempDir::new("where");
+        dir.write("a.txt", "x\n");
+        dir.write("b.rs", "x x\r\nno\nx\n");
+        dir.write("c.rs", format!("{}x", "é".repeat(MAX_LINE_SEARCHED)));
+        dir.write("d.rs", "ééx\n");
+        let rust = |path: &str| path.ends_with(".rs");
+        assert_eq!(list_files_where(&dir.root(), 2, &rust, &|| false).unwrap(), ["b.rs", "c.rs"]);
+        assert!(list_files_where(&dir.root(), 2, &rust, &|| true).unwrap().is_empty());
+        let find = |max: usize| {
+            let opts = SearchOptions { max_results: Some(max), ..Default::default() };
+            let hits = search_lines(&dir.root(), "x", &opts, 2, &rust, &|| false).unwrap();
+            hits.into_iter().map(|h| (h.path, h.line, h.text)).collect::<Vec<_>>()
+        };
+        let all = [("b.rs".to_owned(), 1, "x ".to_owned()), ("b.rs".into(), 3, "x".into()), ("d.rs".into(), 1, "éé".into())];
+        assert_eq!(find(10), all);
+        assert_eq!(find(2), all[..2]);
     }
 }

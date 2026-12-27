@@ -6,6 +6,7 @@ use baton_core::{
     extensions::{InstalledExtension, Registry, RegistryEntry},
     lang_servers::{ServerSource, ServerSpec, ServerStatus},
 };
+use baton_ext::permissions::Permissions;
 use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
 use gpui_component::{Root, WindowExt as _};
 use serde_json::json;
@@ -89,6 +90,9 @@ impl ExtensionsApi for FakeApi {
     fn enable(&self, id: String, enabled: bool) -> Reply<Result<(), String>> {
         self.change(format!("enable {id} {enabled}"))
     }
+    fn grant(&self, id: String, granted: Permissions) -> Reply<Result<(), String>> {
+        self.change(format!("grant {id} {}", serde_json::Value::Object(granted.to_map())))
+    }
     fn installed(&self) -> Reply<Result<Vec<InstalledExtension>, String>> {
         let list = self.installed.borrow().clone();
         Box::pin(async move { Ok(list) })
@@ -127,7 +131,7 @@ fn rust() -> InstalledExtension {
         "homepage": "https://rust-analyzer.github.io",
         "contributes": { "languageServers": [spec()] }
     });
-    InstalledExtension { manifest: serde_json::from_value(manifest).unwrap(), enabled: true, installed_at: 1, source: String::new() }
+    InstalledExtension { manifest: serde_json::from_value(manifest).unwrap(), enabled: true, installed_at: 1, source: String::new(), granted: Default::default() }
 }
 
 fn server(source: ServerSource) -> ServerStatus {
@@ -216,7 +220,7 @@ impl App<'_> {
     }
 
     /// Presses the dialog's "설치", which comes after "취소" where the focus starts.
-    fn agree(&mut self) {
+    pub fn agree(&mut self) {
         self.keys("tab");
         crate::dialog_keys::press_enter(self.cx);
     }
@@ -609,4 +613,170 @@ fn two_extensions_installed_at_once_both_get_on(cx: &mut TestAppContext) {
     app.cx.run_until_parked();
     assert!(app.busy("lang-rust").is_none() && app.busy("theme-nord").is_none());
     assert!(app.dialog(), "the server of the first one is still offered");
+}
+
+/// The list with one extension with code that requests `permissions`.
+fn code_list(version: &str, permissions: serde_json::Value) -> Registry {
+    let entry = json!({
+        "id": "todo", "name": "할 일", "version": version, "kinds": ["code"], "permissions": permissions, "files": []
+    });
+    Registry { version: 1, extensions: vec![serde_json::from_value(entry).unwrap()] }
+}
+
+fn code_extension(version: &str, requested: serde_json::Value, granted: serde_json::Value) -> InstalledExtension {
+    let manifest = json!({
+        "id": "todo", "name": "할 일", "version": version,
+        "contributes": { "code": { "api": 1, "main": "main.js", "permissions": requested } }
+    });
+    InstalledExtension {
+        manifest: serde_json::from_value(manifest).unwrap(),
+        enabled: true,
+        installed_at: 1,
+        source: DEFAULT_REGISTRY.into(),
+        granted: granted.as_object().unwrap().clone(),
+    }
+}
+
+fn open_code<'a>(name: &str, installed: Vec<InstalledExtension>, list: Registry, cx: &'a mut TestAppContext) -> App<'a> {
+    let mut app = open(name, true, installed, cx);
+    app.show_view();
+    app.answer_list(Ok(list));
+    app.api.take_calls();
+    app
+}
+
+#[gpui::test]
+fn permissions_are_agreed_to_before_the_install_and_granted_after_it(cx: &mut TestAppContext) {
+    let requested = json!({ "files.read": ["**/*.rs"], "git.read": true });
+    let mut app = open_code("perm-install", Vec::new(), code_list("1.0.0", requested.clone()), cx);
+    // Shown on the page before, without switches.
+    app.click("browse-todo");
+    assert!(app.shown("page-permission-files.read") && app.shown("page-permission-git.read"));
+    assert!(!app.shown("page-allow-git.read") && !app.shown("page-not-allowed"));
+
+    app.click("install-todo");
+    assert!(app.dialog() && app.busy("todo").is_none() && app.api.take_calls().is_empty());
+    assert!(app.shown("ask-permission-files.read") && app.shown("ask-permission-git.read"));
+    app.keys("escape");
+    assert!(!app.dialog() && app.api.take_calls().is_empty());
+    // The focus starts on "취소".
+    app.click("page-install-todo");
+    crate::dialog_keys::press_enter(app.cx);
+    assert!(!app.dialog() && app.api.take_calls().is_empty());
+
+    app.click("install-todo");
+    app.agree();
+    assert_eq!(app.api.take_calls(), ["install todo"], "granted only once it is there");
+    app.finish(Err("끊겼어요".into()));
+    assert!(app.api.take_calls().is_empty());
+    app.click("retry-todo");
+    assert!(app.dialog() && app.api.take_calls().is_empty(), "trying again asks again");
+    app.agree();
+    // The manifest requests more than the list said.
+    let more = json!({ "files.read": ["**/*.rs"], "files.write": ["**"], "git.read": true });
+    *app.api.installed.borrow_mut() = vec![code_extension("1.0.0", more, requested.clone())];
+    app.finish(Ok(()));
+    assert_eq!(app.api.take_calls(), ["install todo".to_owned(), format!("grant todo {requested}")]);
+    assert_eq!(app.busy("todo"), Some(Busy::Install));
+    app.finish(Ok(()));
+    assert!(app.busy("todo").is_none() && !app.dialog());
+    assert!(app.shown("permission-problem-todo") && app.shown("page-not-allowed") && app.shown("page-allow-files.write"));
+}
+
+#[gpui::test]
+fn a_grant_that_cannot_be_saved_is_said_and_unreadable_requests_are_not_installed(cx: &mut TestAppContext) {
+    let requested = json!({ "git.read": true });
+    let mut app = open_code("perm-failed", Vec::new(), code_list("1.0.0", requested.clone()), cx);
+    app.click("install-todo");
+    app.agree();
+    *app.api.installed.borrow_mut() = vec![code_extension("1.0.0", requested, json!({}))];
+    app.finish(Ok(()));
+    app.finish(Err("디스크".into()));
+    assert!(app.busy("todo").is_none() && app.shown("problem-todo") && app.shown("permission-problem-todo"));
+    app.api.take_calls();
+
+    app.api.installed.borrow_mut().clear();
+    app.click("extensions-refresh");
+    app.answer_list(Ok(code_list("1.0.0", json!({ "git.read": true, "later": true }))));
+    app.api.take_calls();
+    app.click("install-todo");
+    assert!(!app.dialog() && app.shown("problem-todo") && app.api.take_calls().is_empty());
+
+    app.click("extensions-refresh");
+    app.answer_list(Ok(code_list("1.0.0", json!({}))));
+    app.api.take_calls();
+    app.click("install-todo");
+    app.finish(Ok(()));
+    assert!(!app.dialog());
+    assert_eq!(app.api.take_calls(), ["install todo"], "nothing is requested, nothing granted");
+}
+
+#[gpui::test]
+fn an_update_asks_only_for_what_is_new_and_keeps_the_rest(cx: &mut TestAppContext) {
+    // The user has turned the history off.
+    let (requested, granted) = (json!({ "git.read": true, "history.read": true }), json!({ "git.read": true }));
+    let mut old = code_extension("1.0.0", requested.clone(), granted.clone());
+    // From before the list moved.
+    old.source = "https://raw.githubusercontent.com/pmrazor/Baton/main/extensions/index.json".into();
+    let mut app = open_code("perm-update", vec![old], code_list("1.1.0", requested.clone()), cx);
+    app.click("update-todo");
+    assert!(!app.dialog());
+    app.finish(Ok(()));
+    assert_eq!(app.api.take_calls(), ["install todo".to_owned(), format!("grant todo {granted}")]);
+    *app.api.installed.borrow_mut() = vec![code_extension("1.1.0", requested, granted)];
+    app.finish(Ok(()));
+    assert!(!app.shown("update-todo") && app.shown("permission-problem-todo"));
+
+    let more = json!({ "git.read": true, "history.read": true, "files.read": ["docs/**"] });
+    app.click("extensions-refresh");
+    app.answer_list(Ok(code_list("1.2.0", more)));
+    app.api.take_calls();
+    app.click("update-todo");
+    assert!(app.dialog() && app.api.take_calls().is_empty());
+    assert!(app.shown("ask-permission-files.read") && !app.shown("ask-permission-git.read"));
+    assert!(!app.shown("ask-permission-history.read"), "turned off isn't new");
+    app.agree();
+    app.finish(Ok(()));
+    let grant = json!({ "files.read": ["docs/**"], "git.read": true });
+    assert_eq!(app.api.take_calls(), ["install todo".to_owned(), format!("grant todo {grant}")]);
+}
+
+#[gpui::test]
+fn an_update_from_another_place_gets_nothing_without_asking(cx: &mut TestAppContext) {
+    let requested = json!({ "git.read": true });
+    let mut old = code_extension("1.0.0", requested.clone(), requested.clone());
+    old.source = "/elsewhere/index.json".into();
+    let mut app = open_code("perm-elsewhere", vec![old], code_list("1.1.0", requested), cx);
+    app.click("update-todo");
+    assert!(app.dialog() && app.shown("ask-permission-git.read") && app.api.take_calls().is_empty());
+}
+
+#[gpui::test]
+fn permissions_are_switched_on_the_page(cx: &mut TestAppContext) {
+    let requested = json!({ "files.read": ["*.rs", "*.md"], "git.read": true });
+    let installed = |granted| vec![code_extension("1.0.0", requested.clone(), granted)];
+    let part = json!({ "files.read": ["*.rs"] });
+    let mut app = open_code("perm-page", installed(part), code_list("1.0.0", requested.clone()), cx);
+    app.click("installed-todo");
+    assert!(app.shown("page-not-allowed") && app.shown("permission-problem-todo") && !app.shown("dev-todo"));
+
+    // Some of the paths isn't all of them: the switch is off and turns on the rest.
+    app.click("page-allow-files.read");
+    let files = json!({ "files.read": ["*.rs", "*.md"] });
+    assert_eq!(app.api.take_calls(), [format!("grant todo {files}")]);
+    app.click("page-allow-git.read");
+    assert!(app.api.take_calls().is_empty(), "one at a time");
+    *app.api.installed.borrow_mut() = installed(files);
+    app.finish(Ok(()));
+
+    app.click("page-allow-all");
+    assert_eq!(app.api.take_calls(), [format!("grant todo {requested}")]);
+    *app.api.installed.borrow_mut() = installed(requested.clone());
+    app.finish(Ok(()));
+    assert!(!app.shown("page-not-allowed") && !app.shown("permission-problem-todo"));
+
+    app.click("page-allow-files.read");
+    assert_eq!(app.api.take_calls(), [format!("grant todo {}", json!({ "git.read": true }))]);
+    app.finish(Err("디스크".into()));
+    assert!(app.shown("page-problem-todo") && !app.shown("page-not-allowed"), "it is as it was");
 }

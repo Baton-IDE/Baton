@@ -30,6 +30,7 @@ fn dev(id: &str, folder: &str) -> InstalledExtension {
         enabled: true,
         installed_at: 1,
         source: format!("dev:{folder}"),
+        granted: Default::default(),
     }
 }
 
@@ -384,4 +385,64 @@ fn the_page_shows_the_logs_which_can_be_copied_and_cleared(cx: &mut TestAppConte
     assert!(copied.ends_with(" ERROR Error: x\n    at main.js:1\n"), "{copied}");
     app.click("page-logs-clear");
     assert!(!app.shown("page-ext-logs") && host.read_with(app.cx, |host, _| host.logs("todo").is_empty()));
+}
+
+#[gpui::test]
+fn loading_a_folder_lists_what_isnt_allowed_yet_and_grants_it(cx: &mut TestAppContext) {
+    let manifest = |permissions: Value| {
+        json!({ "id": "todo", "contributes": { "code": { "api": 1, "main": "main.js", "permissions": permissions } } }).to_string()
+    };
+    let requested = json!({ "files.write": ["TODO.md"], "git.read": true });
+    let made = TempFolder::new("dev-perm", &[("extension.json", &manifest(requested.clone()))]);
+    let broken = TempFolder::new("dev-perm-broken", &[("extension.json", &manifest(json!({ "later": true })))]);
+    let mut app = open("dev-perm-open", true, Vec::new(), cx);
+    app.cx.update(|_, cx| Prefs::set(TOLD, json!(true), cx));
+    app.show_view();
+    app.api.take_calls();
+
+    choose_folder(&mut app, made.path());
+    assert!(app.dialog() && app.shown("ask-permission-files.write") && app.shown("ask-permission-git.read"));
+    app.keys("escape");
+    assert!(app.api.take_calls().is_empty());
+    choose_folder(&mut app, made.path());
+    app.agree();
+    assert_eq!(app.api.take_calls(), [format!("load {}", made.path())]);
+    app.api.loads.borrow()[0].give(Ok("todo".into()));
+    app.cx.run_until_parked();
+    assert_eq!(app.api.take_calls(), [format!("grant todo {requested}")]);
+    let installed = |granted: Value| {
+        let mut one = dev("todo", made.path());
+        one.manifest.contributes["code"]["permissions"] = requested.clone();
+        one.granted = granted.as_object().unwrap().clone();
+        one
+    };
+    *app.api.installed.borrow_mut() = vec![installed(requested.clone())];
+    app.finish(Ok(()));
+    assert!(app.shown("page-permissions") && !app.shown("page-not-allowed"));
+
+    // The same folder again: only what isn't allowed is asked about.
+    choose_folder(&mut app, made.path());
+    assert!(!app.dialog());
+    app.api.loads.borrow()[1].give(Ok("todo".into()));
+    app.cx.run_until_parked();
+    app.finish(Ok(()));
+    reinstall(&mut app, vec![installed(json!({ "git.read": true }))]);
+    assert!(app.shown("page-not-allowed") && app.shown("permission-problem-todo") && app.shown("dev-todo"));
+    app.api.take_calls();
+    choose_folder(&mut app, made.path());
+    assert!(app.dialog() && app.shown("ask-permission-files.write") && !app.shown("ask-permission-git.read"));
+    app.agree();
+    // The folder has another extension by now, which nobody was asked about.
+    app.api.loads.borrow()[2].give(Ok("other".into()));
+    app.cx.run_until_parked();
+    assert_eq!(app.api.take_calls(), [format!("load {}", made.path())]);
+
+    // One whose request can't be read is loaded without any.
+    reinstall(&mut app, Vec::new());
+    app.api.take_calls();
+    choose_folder(&mut app, broken.path());
+    assert!(!app.dialog());
+    app.api.loads.borrow()[3].give(Ok("todo".into()));
+    app.cx.run_until_parked();
+    assert_eq!(app.api.take_calls(), [format!("load {}", broken.path())]);
 }

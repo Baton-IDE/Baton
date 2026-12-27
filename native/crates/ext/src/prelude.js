@@ -46,15 +46,24 @@
 
   const MAX_LOG_CHARS = 4000;
   const MAX_TIMER_MS = 2147483647;
+  // What Baton does at the same time for one extension (`MAX_ACCESS` in the bridge); more would be refused.
+  const MAX_ACCESS = 8;
 
   const views = new Map_();
   const commands = new Map_();
   const pendingRequests = new Map_();
+  // Requests for files, Git and history that wait for their turn, by number.
+  const waitingAccess = new Map_();
   const timers = new Map_();
   const workspaceListeners = new Set_();
+  const fileListeners = new Set_();
+  const editorListeners = new Set_();
 
   let currentFolder = __host.initialFolder();
   let nextTimerId = 1;
+  let accessRunning = 0;
+  let accessAdded = 0;
+  let accessStarted = 0;
 
   function safeToString(val) {
     try {
@@ -186,6 +195,35 @@
     });
   }
 
+  function startAccess() {
+    while (accessRunning < MAX_ACCESS && accessStarted < accessAdded) {
+      const number = accessStarted++;
+      const next = reflectApply(mapGet, waitingAccess, [number]);
+      reflectApply(mapDelete, waitingAccess, [number]);
+      const id = __host.sendRequest(next[0], next[1]);
+      if (!id) {
+        next[3](new Error_("요청을 보낼 수 없어요."));
+        continue;
+      }
+      accessRunning++;
+      reflectApply(mapSet, pendingRequests, [id, [next[2], next[3], true]]);
+    }
+  }
+
+  // Like `sendRequest`, for files, Git and history: any number may be asked for, and they start in that order.
+  function sendAccess(method, params) {
+    let paramsJson;
+    try {
+      paramsJson = jsonStringify(params);
+    } catch (err) {
+      return makeRejected(err);
+    }
+    return new Promise_(function (resolve, reject) {
+      reflectApply(mapSet, waitingAccess, [accessAdded++, [method, paramsJson, resolve, reject]]);
+      startAccess();
+    });
+  }
+
   function settlePromiseOrValue(value, onOk, onErr) {
     if (value instanceof Promise_) {
       reflectApply(promiseThen, value, [onOk, onErr]);
@@ -298,6 +336,73 @@
     ]);
   }
 
+  // Arguments are checked while the params are built: a wrong one rejects and nothing is sent.
+  function sendChecked(method, build) {
+    let params;
+    try {
+      params = build();
+    } catch (err) {
+      return makeRejected(err);
+    }
+    return sendAccess(method, params);
+  }
+
+  function text(value, name) {
+    if (typeof value !== "string") throw new TypeError_(name + " must be a string");
+    return value;
+  }
+
+  function optionalText(value, name) {
+    return value === undefined || value === null ? null : text(value, name);
+  }
+
+  function optionalNumber(value, name) {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== "number") throw new TypeError_(name + " must be a number");
+    return value;
+  }
+
+  function options(value) {
+    if (value === undefined || value === null) return {};
+    if (typeof value !== "object") throw new TypeError_("options must be an object");
+    return value;
+  }
+
+  // ---------- listeners ----------
+
+  function makeOnChange(listeners, name) {
+    return function (fn) {
+      if (typeof fn !== "function") {
+        throw new TypeError_(name + " listener must be a function");
+      }
+      reflectApply(setAdd, listeners, [fn]);
+      return function () {
+        reflectApply(setDelete, listeners, [fn]);
+      };
+    };
+  }
+
+  function notify(listeners, args) {
+    const snapshot = [];
+    reflectApply(setForEach, listeners, [
+      function (fn) {
+        reflectApply(arrPush, snapshot, [fn]);
+      },
+    ]);
+    for (let i = 0; i < snapshot.length; i++) {
+      try {
+        reflectApply(snapshot[i], undefined, args);
+      } catch (err) {
+        if (isOomError(err)) {
+          __host.oom();
+          return;
+        }
+        const pair = extractError(err);
+        __host.log("error", pair[1] || pair[0]);
+      }
+    }
+  }
+
   // ---------- baton API ----------
 
   function makeStorage(scope) {
@@ -349,15 +454,7 @@
     configurable: false,
   });
   defineProperty(workspaceObj, "onChange", {
-    value: function (fn) {
-      if (typeof fn !== "function") {
-        throw new TypeError_("workspace.onChange listener must be a function");
-      }
-      reflectApply(setAdd, workspaceListeners, [fn]);
-      return function () {
-        reflectApply(setDelete, workspaceListeners, [fn]);
-      };
-    },
+    value: makeOnChange(workspaceListeners, "workspace.onChange"),
     writable: false,
     enumerable: true,
     configurable: false,
@@ -473,6 +570,89 @@
         line: line,
       });
     },
+    active: function () {
+      return sendRequest("editor.active", {});
+    },
+    onChange: makeOnChange(editorListeners, "editor.onChange"),
+  });
+
+  const filesObj = freeze({
+    read: function (path) {
+      return sendChecked("files.read", function () {
+        return { path: text(path, "path") };
+      });
+    },
+    list: function (opts) {
+      return sendChecked("files.list", function () {
+        const o = options(opts);
+        return { glob: optionalText(o.glob, "glob"), limit: optionalNumber(o.limit, "limit") };
+      });
+    },
+    search: function (opts) {
+      return sendChecked("files.search", function () {
+        const o = options(opts);
+        return {
+          query: text(o.query, "query"),
+          regex: Boolean_(o.regex),
+          matchCase: Boolean_(o.matchCase),
+          wholeWord: Boolean_(o.wholeWord),
+          glob: optionalText(o.glob, "glob"),
+          limit: optionalNumber(o.limit, "limit"),
+        };
+      });
+    },
+    stat: function (path) {
+      return sendChecked("files.stat", function () {
+        return { path: text(path, "path") };
+      });
+    },
+    write: function (path, content) {
+      return sendChecked("files.write", function () {
+        return { path: text(path, "path"), text: text(content, "text") };
+      });
+    },
+    rename: function (from, to) {
+      return sendChecked("files.rename", function () {
+        return { from: text(from, "from"), to: text(to, "to") };
+      });
+    },
+    trash: function (path) {
+      return sendChecked("files.trash", function () {
+        return { path: text(path, "path") };
+      });
+    },
+    onChange: makeOnChange(fileListeners, "files.onChange"),
+  });
+
+  const gitObj = freeze({
+    status: function () {
+      return sendAccess("git.status", {});
+    },
+    log: function (opts) {
+      return sendChecked("git.log", function () {
+        const o = options(opts);
+        return { skip: optionalNumber(o.skip, "skip"), limit: optionalNumber(o.limit, "limit") };
+      });
+    },
+    commitFiles: function (hash) {
+      return sendChecked("git.commitFiles", function () {
+        return { hash: text(hash, "hash") };
+      });
+    },
+    diff: function (path, opts) {
+      return sendChecked("git.diff", function () {
+        const o = options(opts);
+        return { path: text(path, "path"), staged: Boolean_(o.staged), commit: optionalText(o.commit, "commit") };
+      });
+    },
+  });
+
+  const historyObj = freeze({
+    list: function (opts) {
+      return sendChecked("history.list", function () {
+        return { limit: optionalNumber(options(opts).limit, "limit") };
+      });
+    },
   });
 
   const batonObj = freeze({
@@ -483,6 +663,9 @@
     storage: storageObj,
     ui: uiObj,
     editor: editorObj,
+    files: filesObj,
+    git: gitObj,
+    history: historyObj,
   });
 
   // Expose frozen `baton` and globals; internal dispatch stays hidden in the return value.
@@ -605,6 +788,10 @@
     const entry = reflectApply(mapGet, pendingRequests, [reqId]);
     if (!entry) return;
     reflectApply(mapDelete, pendingRequests, [reqId]);
+    if (entry[2]) {
+      accessRunning--;
+      startAccess();
+    }
     if (ok) {
       let parsed;
       try {
@@ -621,23 +808,14 @@
 
   function onFolder(nameOrNull) {
     currentFolder = nameOrNull;
-    const snapshot = [];
-    reflectApply(setForEach, workspaceListeners, [
-      function (fn) {
-        reflectApply(arrPush, snapshot, [fn]);
-      },
-    ]);
-    for (let i = 0; i < snapshot.length; i++) {
-      try {
-        snapshot[i](currentFolder);
-      } catch (err) {
-        if (isOomError(err)) {
-          __host.oom();
-          return;
-        }
-        const pair = extractError(err);
-        __host.log("error", pair[1] || pair[0]);
-      }
+    notify(workspaceListeners, [currentFolder]);
+  }
+
+  function onEvent(name, dataJson) {
+    if (name === "files.changed") {
+      notify(fileListeners, []);
+    } else if (name === "editor.changed") {
+      notify(editorListeners, [jsonParse(dataJson)]);
     }
   }
 
@@ -666,6 +844,7 @@
     onCall: onCall,
     onReply: onReply,
     onFolder: onFolder,
+    onEvent: onEvent,
     onTimer: onTimer,
   };
 })

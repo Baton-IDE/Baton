@@ -2,6 +2,7 @@
 //
 // 이 파일은 편집기의 자동 완성과 검사에만 쓰이고, 실행되지 않아요. 고치지 마세요.
 // - 표준 JavaScript(ES2023)와 여기 적힌 것만 있어요. DOM, Node.js, fetch, import, require는 없어요.
+// - 파일, Git, 수정 기록, 지금 연 파일은 extension.json에 권한을 적고 사용자가 허락해야 쓸 수 있어요.
 // - 한 번에 2초 넘게 계산하거나 메모리를 64 MB 넘게 쓰면 Baton이 확장을 멈춰요.
 // - 기록과 요청(저장, 알림, 새로고침 등)이 합쳐서 1초에 1,000번을 넘어도 멈춰요.
 // - 한 번에 주고받는 데이터(화면 하나, 저장하는 값 하나 등)는 JSON으로 8 MB까지예요.
@@ -409,6 +410,171 @@ interface BatonUi {
   input(options: InputOptions): Promise<string | null>;
 }
 
+/** 편집기에서 앞에 보이는 파일이에요. 내용은 없어요. */
+interface ActiveFile {
+  /** 폴더부터의 경로예요. `/`로 나눠요. */
+  path: string;
+  /** 파일 이름으로 정한 언어예요. 예: `"rust"`, `"typescript"`. 모르는 종류면 `null`이에요. */
+  language: string | null;
+}
+
+interface FileListOptions {
+  /** 이 패턴에 맞는 파일만 받아요. 예: `"src/**"` */
+  glob?: string;
+  /** 받을 개수예요. 기본값은 5,000, 최대 20,000이에요. */
+  limit?: number;
+}
+
+interface FileSearchOptions {
+  /** 찾을 글이에요. */
+  query: string;
+  /** `true`면 `query`가 정규식이에요. */
+  regex?: boolean;
+  /** `true`면 대소문자를 구분해요. */
+  matchCase?: boolean;
+  /** `true`면 낱말 전체가 맞아야 해요. */
+  wholeWord?: boolean;
+  /** 이 패턴에 맞는 파일에서만 찾아요. */
+  glob?: string;
+  /** 받을 개수예요. 기본값은 200, 최대 2,000이에요. */
+  limit?: number;
+}
+
+/** 찾은 줄 하나예요. */
+interface SearchHit {
+  path: string;
+  /** 1부터 세는 줄 번호예요. */
+  line: number;
+  /** 그 줄의 글이에요. 500자까지예요. */
+  text: string;
+}
+
+interface FileStat {
+  /** 바이트 수예요. */
+  size: number;
+  /** 마지막으로 바뀐 때예요(1970년부터의 밀리초). */
+  modified: number;
+}
+
+/**
+ * 열린 폴더의 파일이에요. 경로는 폴더부터 `/`로 나눠 적어요.
+ * 읽는 함수는 `files.read` 권한, 바꾸는 함수는 `files.write` 권한이 있어야 하고, 권한에 적은 경로만 돼요.
+ * `.env*`, 개인 키, `.git/`, `.baton/`처럼 늘 막힌 파일은 권한이 있어도 안 돼요.
+ */
+interface BatonFiles {
+  /** 파일의 글(UTF-8)을 읽어요. 1 MB까지예요. `files.read` 권한이 필요해요. */
+  read(path: string): Promise<string>;
+  /** 파일 경로 목록이에요. `.gitignore`를 따르고 `.`으로 시작하는 이름은 빼요. `files.read` 권한이 필요해요. */
+  list(options?: FileListOptions): Promise<string[]>;
+  /** 파일 안에서 글을 찾아요. `files.read` 권한이 필요해요. */
+  search(options: FileSearchOptions): Promise<SearchHit[]>;
+  /** 파일의 크기와 바뀐 때예요. 없으면 `null`이에요. `files.read` 권한이 필요해요. */
+  stat(path: string): Promise<FileStat | null>;
+  /** 파일을 만들거나 내용을 바꿔요. 없는 폴더도 만들어요. 1 MB까지예요. `files.write` 권한이 필요해요. */
+  write(path: string, text: string): Promise<void>;
+  /** 파일 하나의 이름이나 위치를 바꿔요. 있는 파일은 덮어쓰지 않아요. `files.write` 권한이 필요해요. */
+  rename(from: string, to: string): Promise<void>;
+  /** 파일 하나를 휴지통으로 보내요. `files.write` 권한이 필요해요. */
+  trash(path: string): Promise<void>;
+  /**
+   * 폴더의 파일이 바뀌면 불러요. 무엇이 바뀌었는지는 알려주지 않아요. 돌려받은 함수를 부르면 더는 알리지 않아요.
+   * `files.read` 권한이 없으면 부르지 않아요.
+   */
+  onChange(listener: () => void): () => void;
+}
+
+interface GitStatusFile {
+  path: string;
+  /** git의 상태 글자예요. 예: `"M"`(수정), `"A"`(추가), `"D"`(삭제), `"R"`(이름 바꿈), `"?"`(추적 안 함), `"U"`(충돌) */
+  status: string;
+  /** `true`면 스테이지에 올린 변경이에요. */
+  staged: boolean;
+}
+
+interface GitStatus {
+  /** 지금 브랜치의 이름이에요. */
+  branch: string;
+  /** 원격보다 앞선 커밋 수예요. */
+  ahead: number;
+  /** 원격보다 뒤처진 커밋 수예요. */
+  behind: number;
+  files: GitStatusFile[];
+}
+
+interface GitLogOptions {
+  /** 건너뛸 개수예요. */
+  skip?: number;
+  /** 받을 개수예요. 기본값은 50, 최대 200이에요. */
+  limit?: number;
+}
+
+interface GitCommit {
+  hash: string;
+  /** 부모 커밋의 hash예요. */
+  parents: string[];
+  /** 커밋 메시지의 첫 줄이에요. */
+  subject: string;
+  author: string;
+  /** 커밋한 때예요(1970년부터의 밀리초). */
+  time: number;
+  /** 이 커밋을 가리키는 브랜치와 태그예요. */
+  refs: string[];
+}
+
+interface GitCommitFile {
+  path: string;
+  /** git의 상태 글자예요. */
+  status: string;
+}
+
+interface GitDiffOptions {
+  /** `true`면 스테이지에 올린 변경을 봐요. */
+  staged?: boolean;
+  /** 이 커밋의 변경을 봐요. */
+  commit?: string;
+}
+
+/** 한 파일의 바뀌기 전과 후의 글이에요. 그쪽에 파일이 없으면 `null`이에요. */
+interface GitDiff {
+  before: string | null;
+  after: string | null;
+}
+
+/** 열린 폴더의 Git 기록이에요. 모두 `git.read` 권한이 필요해요. 바꾸는 것은 없어요. */
+interface BatonGit {
+  /** 지금 상태예요. Git 저장소가 아니면 `null`이에요. `git.read` 권한이 필요해요. */
+  status(): Promise<GitStatus | null>;
+  /** 커밋 목록이에요. 새것부터예요. `git.read` 권한이 필요해요. */
+  log(options?: GitLogOptions): Promise<GitCommit[]>;
+  /** 커밋에서 바뀐 파일이에요. `git.read` 권한이 필요해요. */
+  commitFiles(hash: string): Promise<GitCommitFile[]>;
+  /** 파일 하나의 변경 내용이에요. `git.read` 권한이 필요해요. */
+  diff(path: string, options?: GitDiffOptions): Promise<GitDiff>;
+}
+
+interface HistoryOptions {
+  /** 받을 개수예요. 기본값은 50, 최대 200이에요. */
+  limit?: number;
+}
+
+/** 히스토리 탭의 수정 기록 하나예요. 누가 고쳤는지는 알려주지 않아요. */
+interface HistoryEntry {
+  path: string;
+  /** 고친 때예요(1970년부터의 밀리초). */
+  time: number;
+  kind: "added" | "modified" | "deleted";
+  /** 늘어난 줄 수예요. 모르면 `null`이거나 없어요. */
+  added?: number | null;
+  /** 줄어든 줄 수예요. 모르면 `null`이거나 없어요. */
+  removed?: number | null;
+}
+
+/** 열린 폴더의 수정 기록이에요. */
+interface BatonHistory {
+  /** 최근 수정 기록이에요. `history.read` 권한이 필요해요. */
+  list(options?: HistoryOptions): Promise<HistoryEntry[]>;
+}
+
 /** 편집기예요. */
 interface BatonEditor {
   /**
@@ -416,6 +582,13 @@ interface BatonEditor {
    * 횟수는 {@link BatonViews.open}과 함께 세요.
    */
   open(path: string, options?: OpenFileOptions): Promise<void>;
+  /** 앞에 보이는 파일이에요. 없으면 `null`이에요. `editor.active` 권한이 필요해요. */
+  active(): Promise<ActiveFile | null>;
+  /**
+   * 앞에 보이는 파일이 바뀌면 불러요. 돌려받은 함수를 부르면 더는 알리지 않아요.
+   * `editor.active` 권한이 없으면 부르지 않아요.
+   */
+  onChange(listener: (file: ActiveFile | null) => void): () => void;
 }
 
 /** Baton이 주는 모든 것이에요. 바꿀 수 없어요. 실패한 요청은 이유가 적힌 `Error`를 던져요. */
@@ -428,6 +601,9 @@ interface BatonApi {
   readonly storage: BatonStorage;
   readonly ui: BatonUi;
   readonly editor: BatonEditor;
+  readonly files: BatonFiles;
+  readonly git: BatonGit;
+  readonly history: BatonHistory;
 }
 
 /** 확장 페이지의 "기록"에 남겨요. 마지막 200개가 보이고, 하나에 1,000자까지 한 줄로 나와요. */

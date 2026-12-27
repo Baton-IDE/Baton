@@ -23,6 +23,7 @@ use tokio::sync::RwLock;
 
 pub mod admin;
 mod ext;
+mod ext_access;
 mod ext_storage;
 pub mod lsp;
 mod team;

@@ -208,6 +208,11 @@ fn open_repo(root: &str) -> Result<Option<(PathBuf, String)>, String> {
     Ok(Some((native_path(top), lines.next().unwrap_or("").trim().to_string())))
 }
 
+/// Where `root` is in its repository, as `sub/folder/` or empty; `None` outside of one.
+pub fn prefix(root: &str) -> Result<Option<String>, String> {
+    Ok(open_repo(root)?.map(|(_, prefix)| prefix))
+}
+
 fn repo(root: &str) -> Result<PathBuf, String> {
     open_repo(root)?.map(|(top, _)| top).ok_or_else(|| "git 저장소가 아니에요.".into())
 }
@@ -550,11 +555,12 @@ fn parse_commit_files(out: &[u8]) -> Vec<CommitFile> {
 /// Files changed by `hash` (against its first parent for merge commits, or the
 /// empty tree for the root commit).
 pub fn commit_files(root: &str, hash: &str) -> Result<Vec<CommitFile>, String> {
-    let hash = validate_hash(hash)?;
+    // Only a commit: of anything else, `show` would print the contents.
+    let commit = format!("{}^{{commit}}", validate_hash(hash)?);
     let repo = repo(root)?;
     let out = run(
         &repo,
-        &["show", "--name-status", "-z", "--format=", "--root", "-m", "--first-parent", hash],
+        &["show", "--name-status", "-z", "--format=", "--root", "-m", "--first-parent", &commit],
         LOCAL_TIMEOUT,
         "커밋의 변경 파일을 읽지 못했어요",
     )?;
@@ -1171,6 +1177,9 @@ refs/remotes/origin/HEAD\0origin\0 \0\nrefs/remotes/origin/main\0origin/main\0 \
         let root_summary: Vec<(&str, &str)> =
             root_files.iter().map(|f| (f.status.as_str(), f.path.as_str())).collect();
         assert_eq!(root_summary, vec![("A", "a.txt"), ("A", "b.txt"), ("A", "old.txt")]);
+        for other in ["HEAD:a.txt", "HEAD^{tree}"] {
+            assert!(commit_files(root(&dir), &sh_text(&dir, &["rev-parse", other])).is_err(), "{other}");
+        }
 
         // Feature branch: modify a.txt, add feat.txt, delete b.txt, rename old.txt -> moved.txt.
         sh_ok(&dir, &["switch", "-q", "-c", "feat"]);

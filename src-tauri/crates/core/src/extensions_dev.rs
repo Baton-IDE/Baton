@@ -2,7 +2,7 @@
 //! changed. The folder itself is only ever read.
 
 use super::{
-    DEV_SOURCE, ExtensionManifest, InstalledExtension, MANIFEST_FILE, MAX_FILE_BYTES, blocking, check_app_version,
+    DEV_SOURCE, ExtensionManifest, InstalledExtension, MANIFEST_FILE, MAX_FILE_BYTES, StateEntry, blocking, check_app_version,
     check_id, check_rel_path, extensions_root, install_lock, load_state, place_files, read_capped, record_install,
     valid_rel_path,
 };
@@ -340,9 +340,9 @@ fn dev_load_inner(root: &Path, data_dir: &Path, app_version: &str, folder: &str)
 
     let _installing = install_lock();
     place_files(root, &manifest.id, &files)?;
-    let (enabled, installed_at) = record_install(root, &manifest.id, &source)?;
+    let StateEntry { enabled, installed_at, source, granted } = record_install(root, &manifest.id, &source)?;
     cache_set(root, &manifest.id, CacheEntry { folder, installed_at, fingerprint: scan.fingerprint, outcome: Ok(()) });
-    Ok(InstalledExtension { manifest, enabled, installed_at, source })
+    Ok(InstalledExtension { manifest, enabled, installed_at, source, granted })
 }
 
 fn dev_sync_inner(
@@ -391,7 +391,7 @@ fn dev_sync_inner(
         return Ok(false);
     }
     place_files(root, id, &files)?;
-    let (_, installed_at) = record_install(root, id, &entry.source)?;
+    let installed_at = record_install(root, id, &entry.source)?.installed_at;
     remember(installed_at, Ok(()));
     Ok(true)
 }
@@ -414,7 +414,7 @@ pub async fn ext_dev_sync(core: &Core, app_version: String, id: String) -> Resul
 
 #[cfg(test)]
 mod tests {
-    use super::super::{install_inner, list_inner, read_file_inner, set_enabled_inner, uninstall_inner};
+    use super::super::{install_inner, list_inner, read_file_inner, set_enabled_inner, set_granted_inner, uninstall_inner};
     use super::*;
     use serde_json::json;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -478,8 +478,16 @@ mod tests {
 
         // Disabled state survives reload, and installed_at strictly advances even within 1 ms.
         set_enabled_inner(&root, "dev-notes", false).unwrap();
+        // So does what was granted, until the extension comes from another place.
+        let granted = json!({ "git.read": true }).as_object().unwrap().clone();
+        set_granted_inner(&root, "dev-notes", granted.clone()).unwrap();
+        assert!(set_granted_inner(&root, "not-there", granted.clone()).is_err());
         let reloaded = dev_load_inner(&root, &data, "0.4.0", &src_str).unwrap();
         assert!(!reloaded.enabled);
+        assert_eq!((&reloaded.granted, &list_inner(&root)[0].granted), (&granted, &granted));
+        let copy = base.join("copy");
+        write_dev_ext(&copy, "dev-notes", "main.js", "");
+        assert!(dev_load_inner(&root, &data, "0.4.0", &copy.to_string_lossy()).unwrap().granted.is_empty());
         assert!(reloaded.installed_at > loaded.installed_at);
 
         let _ = std::fs::remove_dir_all(&base);

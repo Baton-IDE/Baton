@@ -33,6 +33,7 @@ fn main() {
     rt.block_on(async {
         test_storage_ui_and_disabled_refusal().await;
         test_process_killed_emits_stopped_and_restarts().await;
+        test_files_and_events_with_permission().await;
     });
 
     let _ = std::fs::remove_file(pid_file_path());
@@ -95,6 +96,78 @@ fn kill_pid(pid: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+}
+
+async fn test_files_and_events_with_permission() {
+    let tmp = TempDir::new("permission");
+    let dirs = tmp.dirs();
+    let script = r#"
+        let changes = 0, editor = [];
+        baton.files.onChange(() => { changes += 1; });
+        baton.editor.onChange((file) => editor.push(file));
+        const fails = (promise) => promise.then(() => "ok", (e) => e.message);
+        baton.commands.on("files", async () => {
+            const paths = await baton.files.list();
+            const texts = await Promise.all(paths.map((path) => baton.files.read(path)));
+            await baton.files.write("out/list.md", paths.join("\n"));
+            return {
+                count: paths.length,
+                same: texts.every((text, i) => text === "TODO " + paths[i]),
+                hits: await baton.files.search({ query: "TODO src/7." }),
+                env: await fails(baton.files.read(".env")),
+                other: await fails(baton.files.read("out/list.md")),
+                agents: await fails(baton.files.write("AGENTS.md", "x")),
+                git: await fails(baton.git.status()),
+                history: await fails(baton.history.list()),
+            };
+        });
+        baton.commands.on("events", () => ({ changes, editor }));
+    "#;
+    install_code_ext(&dirs.data, "perm", script);
+    let manifest_path = dirs.data.join("extensions/perm/extension.json");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    let asked = json!({ "files.read": ["src/**", ".env"], "files.write": ["**"], "git.read": true, "editor.active": true });
+    manifest["contributes"]["code"]["permissions"] = asked.clone();
+    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+
+    let folder = tmp.0.join("project");
+    std::fs::create_dir_all(folder.join("src")).unwrap();
+    for i in 0..300 {
+        std::fs::write(folder.join(format!("src/{i}.txt")), format!("TODO src/{i}.txt")).unwrap();
+    }
+    std::fs::write(folder.join(".env"), "SECRET").unwrap();
+
+    let (backend, _events) = Backend::start(dirs.clone(), "0.0.1-test").unwrap();
+    // All but `git.read` is granted; `history.read` isn't even asked for.
+    let mut granted = asked.as_object().unwrap().clone();
+    granted.remove("git.read");
+    let granted = baton_ext::permissions::Permissions::read_granted(&granted);
+    backend.admin().enable_extension("perm".into(), true).await.unwrap();
+    backend.admin().grant_extension("perm".into(), &granted).await.unwrap();
+
+    let (ext, _rx) = backend.extensions();
+    ext.start("perm".into(), "main.js".into(), Some(folder.to_string_lossy().into_owned())).await.unwrap();
+    let command = |name: &str| Call::Command { command: name.into(), args: json!(null) };
+    let got = ext.call("perm", command("files")).await.unwrap();
+    assert_eq!((&got["count"], &got["same"]), (&json!(300), &json!(true)));
+    assert_eq!(got["hits"], json!([{ "path": "src/7.txt", "line": 1, "text": "TODO src/7.txt" }]));
+    for (what, error) in [
+        ("env", "보호된 파일"),
+        ("other", "허락된 경로가 아니에요"),
+        ("agents", "보호된 파일"),
+        ("git", "git.read 권한이 필요해요"),
+        ("history", "history.read 권한이 필요해요"),
+    ] {
+        assert!(got[what].as_str().unwrap().contains(error), "{what}: {}", got[what]);
+    }
+    assert!(folder.join("out/list.md").exists() && !folder.join("AGENTS.md").exists());
+
+    let file = json!({ "path": "src/1.txt", "language": null });
+    ext.event("files.changed", json!(null));
+    ext.event("editor.changed", file.clone());
+    assert_eq!(ext.call("perm", command("events")).await.unwrap(), json!({ "changes": 1, "editor": [file] }));
+
+    backend.shutdown();
 }
 
 async fn recv_event(rx: &baton_bridge::ExtReceiver) -> ExtEvent {

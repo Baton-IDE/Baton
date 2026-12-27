@@ -94,7 +94,7 @@ fn icon_extension(id: &str, theme_id: &str, name: &str, enabled: bool) -> Instal
         }
     }))
     .unwrap();
-    InstalledExtension { manifest, enabled, installed_at: 1, source: String::new() }
+    InstalledExtension { manifest, enabled, installed_at: 1, source: String::new(), granted: Default::default() }
 }
 
 #[test]

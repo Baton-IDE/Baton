@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use baton_core::{Core, extensions};
 use baton_ext::manifest::Contributions;
+use baton_ext::permissions::Permissions;
 use baton_ext::protocol::{Call, Folder, Level, MAX_LINE, ToApp, ToHost};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -18,6 +19,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
 use crate::SHUTDOWN_MESSAGE;
+use crate::ext_access::{self, Access};
 use crate::ext_storage::StorageManager;
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -25,11 +27,18 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// Files, Git and history: requests of one extension that run at the same time. More are refused, not kept.
+const MAX_ACCESS: usize = 8;
+/// An extension hears of changed files at most this often.
+const FILES_CHANGED_EVERY: Duration = Duration::from_millis(500);
+
 const START_TIMEOUT_ERROR: &str = "확장이 시작되지 않아요.";
 const CALL_TIMEOUT_ERROR: &str = "확장이 응답하지 않아요.";
 const PROCESS_DIED_ERROR: &str = "확장 실행기가 종료됐어요.";
 const NOT_RUNNING_ERROR: &str = "확장이 실행 중이 아니에요.";
 const STOPPED_ERROR: &str = "확장이 중지됐어요.";
+const BUSY_ERROR: &str = "한 번에 8개까지만 요청할 수 있어요. 앞의 요청이 끝난 뒤에 다시 해 주세요.";
+const FOLDER_CHANGED_ERROR: &str = "그사이 다른 폴더를 열었어요.";
 
 const ALLOWED_WINDOW_METHODS: &[&str] = &[
     "views.refresh",
@@ -39,6 +48,9 @@ const ALLOWED_WINDOW_METHODS: &[&str] = &[
     "ui.input",
     "editor.open",
 ];
+
+/// For the window as well, with the permission of the same name.
+const EDITOR_ACTIVE: &str = "editor.active";
 
 const STORAGE_METHODS: &[&str] = &[
     "storage.get",
@@ -53,7 +65,8 @@ pub enum ExtEvent {
     Started { ext: String },
     /// Its script failed, was stopped by a limit, or the helper process ended.
     Stopped { ext: String, error: String },
-    /// Something only the window can do; answer with [`ExtBackend::reply`]. `storage.*` never comes here.
+    /// Something only the window can do; answer with [`ExtBackend::reply`]. `storage.*` and what [`ext_access`] does
+    /// never come here, and `editor.active` only with the permission.
     Request { id: u64, ext: String, method: String, params: Value },
     Log { ext: String, level: Level, text: String },
 }
@@ -121,13 +134,13 @@ impl ExtBackend {
         let (tx, rx) = async_channel::bounded(1);
         self.handle.spawn(async move {
             let outcome = async {
-                let script = load_verified_script(&core, &ext, &main).await?;
+                let (script, allowed) = load_verified_script(&core, &ext, &main).await?;
                 if stop_count(&ext) != before {
                     return Err(STOPPED_ERROR.to_owned());
                 }
                 let (reply_tx, reply_rx) = oneshot::channel();
                 cmd_tx
-                    .send(Cmd::Start { ext, script, folder, reply: reply_tx })
+                    .send(Cmd::Start { ext, script, access: Access::new(allowed), folder, reply: reply_tx })
                     .map_err(|_| SHUTDOWN_MESSAGE.to_owned())?;
                 reply_rx.await.unwrap_or_else(|_| Err(SHUTDOWN_MESSAGE.to_owned()))
             }
@@ -166,6 +179,12 @@ impl ExtBackend {
         async move { rx.recv().await.unwrap_or_else(|_| Err(SHUTDOWN_MESSAGE.to_owned())) }
     }
 
+    /// Tells every running extension with the permission for it; see `ToHost::Event` for the names.
+    /// One that is still starting is told afterwards.
+    pub fn event(&self, name: &str, data: Value) {
+        let _ = self.cmd_tx.send(Cmd::Event { name: name.to_owned(), data });
+    }
+
     pub fn reply(&self, id: u64, result: Result<Value, String>) {
         let _ = self.cmd_tx.send(Cmd::Reply { id, result });
     }
@@ -186,7 +205,8 @@ impl ExtBackend {
     }
 }
 
-async fn load_verified_script(core: &Core, ext: &str, main: &str) -> Result<String, String> {
+/// The script, and what it may do: what it asks for as far as the user granted it.
+async fn load_verified_script(core: &Core, ext: &str, main: &str) -> Result<(String, Permissions), String> {
     let installed = extensions::ext_list_installed(core).await.map_err(|e| e.message)?;
     let Some(entry) = installed.into_iter().find(|item| item.manifest.id == ext) else {
         return Err("설치된 확장을 찾을 수 없어요.".into());
@@ -200,9 +220,9 @@ async fn load_verified_script(core: &Core, ext: &str, main: &str) -> Result<Stri
     if contrib.code.main != main {
         return Err("확장의 시작 파일이 매니페스트와 달라요.".into());
     }
-    extensions::ext_read_file(core, ext.to_owned(), main.to_owned())
-        .await
-        .map_err(|e| e.message)
+    let allowed = contrib.code.permissions.allowed_by(&Permissions::read_granted(&entry.granted));
+    let script = extensions::ext_read_file(core, ext.to_owned(), main.to_owned()).await.map_err(|e| e.message)?;
+    Ok((script, allowed))
 }
 
 enum HostLauncher {
@@ -228,6 +248,7 @@ enum Cmd {
     Start {
         ext: String,
         script: String,
+        access: Access,
         folder: Option<String>,
         reply: oneshot::Sender<Result<(), String>>,
     },
@@ -241,6 +262,10 @@ enum Cmd {
         ext: String,
         call: Call,
         reply: oneshot::Sender<Result<Value, String>>,
+    },
+    Event {
+        name: String,
+        data: Value,
     },
     Reply {
         id: u64,
@@ -259,6 +284,8 @@ enum HostMsg {
     Line { proc_epoch: u64, msg: ToApp },
     Closed { proc_epoch: u64 },
     StorageDone { proc_epoch: u64, ext: String, run_id: u64, host_id: u64, result: Result<Value, String> },
+    /// Like `StorageDone`, for [`ext_access`]; `folder` is where it was done.
+    AccessDone { proc_epoch: u64, ext: String, run_id: u64, host_id: u64, folder: Option<String>, result: Result<Value, String> },
 }
 
 struct HostProcess {
@@ -420,6 +447,18 @@ struct ExtEntry {
     run_id: u64,
     folder: Option<String>,
     phase: ExtPhase,
+    access: Arc<Access>,
+    /// When it was last told of changed files, and when it is to be told next.
+    files_told: Option<Instant>,
+    files_due: Option<Instant>,
+    /// `editor.changed` that came while it was starting.
+    editor_waiting: Option<Value>,
+}
+
+impl ExtEntry {
+    fn is_running(&self) -> bool {
+        matches!(self.phase, ExtPhase::Running)
+    }
 }
 
 struct PendingCall {
@@ -453,6 +492,8 @@ struct Manager {
     extensions: HashMap<String, ExtEntry>,
     pending_calls: HashMap<u64, PendingCall>,
     pending_app_requests: HashMap<u64, PendingAppRequest>,
+    /// Requests to [`ext_access`] that run, by extension; those of earlier runs too, until they end.
+    access_running: HashMap<String, usize>,
 }
 
 impl Manager {
@@ -462,7 +503,8 @@ impl Manager {
             ExtPhase::Running => None,
         });
         let call_min = self.pending_calls.values().map(|c| c.deadline);
-        start_min.chain(call_min).min()
+        let files_min = self.extensions.values().filter(|e| e.is_running()).filter_map(|e| e.files_due);
+        start_min.chain(call_min).chain(files_min).min()
     }
 
     fn ensure_process(&mut self) -> Result<&HostProcess, String> {
@@ -479,6 +521,7 @@ impl Manager {
         &mut self,
         ext: String,
         script: String,
+        access: Access,
         folder: Option<String>,
         reply: oneshot::Sender<Result<(), String>>,
     ) {
@@ -511,6 +554,10 @@ impl Manager {
                 run_id,
                 folder,
                 phase: ExtPhase::Starting { reply, deadline: Instant::now() + START_TIMEOUT },
+                access: Arc::new(access),
+                files_told: None,
+                files_due: None,
+                editor_waiting: None,
             },
         );
     }
@@ -540,7 +587,7 @@ impl Manager {
             let _ = reply.send(Err(NOT_RUNNING_ERROR.into()));
             return;
         };
-        if !matches!(entry.phase, ExtPhase::Running) {
+        if !entry.is_running() {
             let _ = reply.send(Err(NOT_RUNNING_ERROR.into()));
             return;
         }
@@ -568,6 +615,38 @@ impl Manager {
             id,
             PendingCall { ext, proc_epoch, run_id, reply, deadline: Instant::now() + limit },
         );
+    }
+
+    fn handle_event(&mut self, name: &str, data: Value) {
+        let Some(proc) = &self.process else { return };
+        for (ext, entry) in self.extensions.iter_mut().filter(|(_, entry)| entry.proc_epoch == proc.epoch) {
+            match name {
+                // Sent when it is due, see `tell_files_changed`.
+                "files.changed" if entry.access.require("files.read").is_ok() => {
+                    let next = entry.files_told.map_or_else(Instant::now, |told| told + FILES_CHANGED_EVERY);
+                    entry.files_due.get_or_insert(next);
+                }
+                "editor.changed" if entry.access.require(EDITOR_ACTIVE).is_ok() => {
+                    if entry.is_running() {
+                        let _ = proc.send(&ToHost::Event { ext: ext.clone(), name: name.to_owned(), data: data.clone() });
+                    } else {
+                        entry.editor_waiting = Some(data.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.tell_files_changed(Instant::now());
+    }
+
+    fn tell_files_changed(&mut self, now: Instant) {
+        let Some(proc) = &self.process else { return };
+        for (ext, entry) in &mut self.extensions {
+            if entry.is_running() && entry.files_due.is_some_and(|due| due <= now) {
+                (entry.files_told, entry.files_due) = (Some(now), None);
+                let _ = proc.send(&ToHost::Event { ext: ext.clone(), name: "files.changed".into(), data: Value::Null });
+            }
+        }
     }
 
     fn handle_app_reply(&mut self, app_req_id: u64, result: Result<Value, String>) {
@@ -601,6 +680,11 @@ impl Manager {
                 let prev = std::mem::replace(&mut entry.phase, ExtPhase::Running);
                 if let ExtPhase::Starting { reply, .. } = prev {
                     let _ = reply.send(Ok(()));
+                }
+                if let Some(data) = entry.editor_waiting.take()
+                    && let Some(proc) = &self.process
+                {
+                    let _ = proc.send(&ToHost::Event { ext: ext.clone(), name: "editor.changed".into(), data });
                 }
                 let _ = self.events_tx.try_send(ExtEvent::Started { ext });
             }
@@ -653,7 +737,18 @@ impl Manager {
                     return;
                 }
 
-                if ALLOWED_WINDOW_METHODS.contains(&method.as_str()) {
+                if ext_access::permission_of(&method).is_some() {
+                    if let Err(error) = self.start_access(host_id, &ext, method, params) {
+                        self.answer(host_id, Err(error));
+                    }
+                    return;
+                }
+
+                if method == EDITOR_ACTIVE && let Err(error) = entry.access.require(EDITOR_ACTIVE) {
+                    self.answer(host_id, Err(error));
+                    return;
+                }
+                if method == EDITOR_ACTIVE || ALLOWED_WINDOW_METHODS.contains(&method.as_str()) {
                     let app_req_id = self.next_app_req_id;
                     self.next_app_req_id += 1;
                     self.pending_app_requests.insert(
@@ -664,14 +759,58 @@ impl Manager {
                     return;
                 }
 
-                if let Some(proc) = &self.process {
-                    let _ = proc.send(&ToHost::Reply {
-                        id: host_id,
-                        result: Err(format!("허용되지 않은 요청이에요: {method}")),
-                    });
-                }
+                self.answer(host_id, Err(format!("허용되지 않은 요청이에요: {method}")));
             }
         }
+    }
+
+    /// Answers a [`ToApp::Request`] of the running helper. An answer that is too long becomes an error.
+    fn answer(&self, host_id: u64, result: Result<Value, String>) {
+        let Some(proc) = &self.process else { return };
+        if let Err(error) = proc.send(&ToHost::Reply { id: host_id, result }) {
+            let _ = proc.send(&ToHost::Reply { id: host_id, result: Err(error) });
+        }
+    }
+
+    /// Runs a request to [`ext_access`] on a blocking thread, unless it isn't permitted or there are too many.
+    fn start_access(&mut self, host_id: u64, ext: &str, method: String, params: Value) -> Result<(), String> {
+        let Some(entry) = self.extensions.get(ext) else { return Ok(()) };
+        entry.access.require(ext_access::permission_of(&method).unwrap_or_default())?;
+        let running = self.access_running.entry(ext.to_owned()).or_default();
+        if *running >= MAX_ACCESS {
+            return Err(BUSY_ERROR.into());
+        }
+        *running += 1;
+        let (proc_epoch, run_id, folder) = (entry.proc_epoch, entry.run_id, entry.folder.clone());
+        let (access, ext, host_tx) = (entry.access.clone(), ext.to_owned(), self.host_tx.clone());
+        let at = folder.clone();
+        let work = tokio::task::spawn_blocking(move || access.run(at.as_deref(), &method, &params));
+        tokio::spawn(async move {
+            let result = work.await.unwrap_or_else(|_| Err("요청을 처리하지 못했어요.".into()));
+            let _ = host_tx.send(HostMsg::AccessDone { proc_epoch, ext, run_id, host_id, folder, result });
+        });
+        Ok(())
+    }
+
+    fn handle_access_done(
+        &mut self,
+        proc_epoch: u64,
+        ext: String,
+        run_id: u64,
+        host_id: u64,
+        folder: Option<String>,
+        result: Result<Value, String>,
+    ) {
+        if let Some(running) = self.access_running.get_mut(&ext) {
+            *running -= 1;
+            if *running == 0 {
+                self.access_running.remove(&ext);
+            }
+        }
+        // Nothing of the folder before is told, but the script isn't left waiting.
+        let same_folder = self.extensions.get(&ext).is_some_and(|entry| entry.folder == folder);
+        let result = if same_folder { result } else { Err(FOLDER_CHANGED_ERROR.into()) };
+        self.handle_storage_done(proc_epoch, ext, run_id, host_id, result);
     }
 
     fn handle_storage_done(
@@ -693,7 +832,7 @@ impl Manager {
         if !alive {
             return;
         }
-        let _ = proc.send(&ToHost::Reply { id: host_id, result });
+        self.answer(host_id, result);
     }
 
     fn handle_process_closed(&mut self, proc_epoch: u64) {
@@ -716,6 +855,7 @@ impl Manager {
     }
 
     fn handle_timeouts(&mut self, now: Instant) {
+        self.tell_files_changed(now);
         let timed_out_starts: Vec<String> = self
             .extensions
             .iter()
@@ -802,6 +942,7 @@ async fn run_manager(
         extensions: HashMap::new(),
         pending_calls: HashMap::new(),
         pending_app_requests: HashMap::new(),
+        access_running: HashMap::new(),
     };
 
     loop {
@@ -820,10 +961,11 @@ async fn run_manager(
                     break;
                 };
                 match cmd {
-                    Cmd::Start { ext, script, folder, reply } => mgr.handle_start(ext, script, folder, reply),
+                    Cmd::Start { ext, script, access, folder, reply } => mgr.handle_start(ext, script, access, folder, reply),
                     Cmd::Stop { ext } => mgr.handle_stop(&ext),
                     Cmd::SetFolder { folder } => mgr.handle_set_folder(folder),
                     Cmd::Call { ext, call, reply } => mgr.handle_call(ext, call, reply),
+                    Cmd::Event { name, data } => mgr.handle_event(&name, data),
                     Cmd::Reply { id, result } => mgr.handle_app_reply(id, result),
                     Cmd::Shutdown { done } => {
                         mgr.shutdown().await;
@@ -846,6 +988,9 @@ async fn run_manager(
                     HostMsg::Closed { proc_epoch } => mgr.handle_process_closed(proc_epoch),
                     HostMsg::StorageDone { proc_epoch, ext, run_id, host_id, result } => {
                         mgr.handle_storage_done(proc_epoch, ext, run_id, host_id, result);
+                    }
+                    HostMsg::AccessDone { proc_epoch, ext, run_id, host_id, folder, result } => {
+                        mgr.handle_access_done(proc_epoch, ext, run_id, host_id, folder, result);
                     }
                 }
             }
@@ -932,6 +1077,48 @@ mod tests {
         serde_json::from_slice(&bytes).unwrap()
     }
 
+    fn access(allowed: Value) -> Access {
+        Access::new(Permissions::read(allowed.as_object().unwrap()).unwrap())
+    }
+
+    fn manager(tmp: &TempDir) -> (Manager, async_channel::Receiver<ExtEvent>, mpsc::UnboundedReceiver<HostMsg>) {
+        let (events_tx, events_rx) = async_channel::unbounded();
+        let (host_tx, host_rx) = mpsc::unbounded_channel();
+        let mgr = Manager {
+            core: test_core(tmp),
+            launcher: HostLauncher::Custom { program: PathBuf::from("unused"), args: vec![] },
+            events_tx,
+            host_tx,
+            storage: Arc::new(StorageManager::default()),
+            process: None,
+            folder: None,
+            next_proc_epoch: 2,
+            next_run_id: 1,
+            next_call_id: 1,
+            next_app_req_id: 1,
+            extensions: HashMap::new(),
+            pending_calls: HashMap::new(),
+            pending_app_requests: HashMap::new(),
+            access_running: HashMap::new(),
+        };
+        (mgr, events_rx, host_rx)
+    }
+
+    fn request(id: u64, ext: &str, method: &str, params: Value) -> ToApp {
+        ToApp::Request { id, ext: ext.into(), method: method.into(), params }
+    }
+
+    fn event(ext: &str, name: &str, data: Value) -> ToHost {
+        ToHost::Event { ext: ext.into(), name: name.into(), data }
+    }
+
+    async fn access_done(mgr: &mut Manager, host_rx: &mut mpsc::UnboundedReceiver<HostMsg>) {
+        let Some(HostMsg::AccessDone { proc_epoch, ext, run_id, host_id, folder, result }) = host_rx.recv().await else {
+            panic!("expected AccessDone");
+        };
+        mgr.handle_access_done(proc_epoch, ext, run_id, host_id, folder, result);
+    }
+
     #[test]
     fn folder_name_extracts_last_component() {
         assert_eq!(folder_name("/Users/a/proj").name, "proj");
@@ -961,31 +1148,13 @@ mod tests {
     #[tokio::test]
     async fn refuses_unknown_method_ignores_stopped_ext_and_matches_origin() {
         let tmp = TempDir::new("manager");
-        let core = test_core(&tmp);
-        let (events_tx, events_rx) = async_channel::unbounded();
-        let (host_tx, _host_rx) = mpsc::unbounded_channel();
+        let (mut mgr, events_rx, _host_rx) = manager(&tmp);
         let (proc, mut out_rx) = make_fake_process(1);
-
-        let mut mgr = Manager {
-            core,
-            launcher: HostLauncher::Custom { program: PathBuf::from("unused"), args: vec![] },
-            events_tx,
-            host_tx,
-            storage: Arc::new(StorageManager::default()),
-            process: Some(proc),
-            folder: None,
-            next_proc_epoch: 2,
-            next_run_id: 1,
-            next_call_id: 1,
-            next_app_req_id: 1,
-            extensions: HashMap::new(),
-            pending_calls: HashMap::new(),
-            pending_app_requests: HashMap::new(),
-        };
+        mgr.process = Some(proc);
 
         // Start "demo" on proc epoch 1.
         let (start_tx, start_rx) = oneshot::channel();
-        mgr.handle_start("demo".into(), "/*js*/".into(), Some("/tmp/p".into()), start_tx);
+        mgr.handle_start("demo".into(), "/*js*/".into(), access(json!({})), Some("/tmp/p".into()), start_tx);
         assert!(matches!(read_sent(&mut out_rx), ToHost::Start { ext, .. } if ext == "demo"));
 
         // Messages for an extension that is NOT running are ignored completely.
@@ -1100,31 +1269,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn start_and_call_timeouts_fire_cleanly() {
         let tmp = TempDir::new("timeouts");
-        let core = test_core(&tmp);
-        let (events_tx, _events_rx) = async_channel::unbounded();
-        let (host_tx, _host_rx) = mpsc::unbounded_channel();
+        let (mut mgr, _events_rx, _host_rx) = manager(&tmp);
         let (proc, mut out_rx) = make_fake_process(1);
-
-        let mut mgr = Manager {
-            core,
-            launcher: HostLauncher::Custom { program: PathBuf::from("unused"), args: vec![] },
-            events_tx,
-            host_tx,
-            storage: Arc::new(StorageManager::default()),
-            process: Some(proc),
-            folder: None,
-            next_proc_epoch: 2,
-            next_run_id: 1,
-            next_call_id: 1,
-            next_app_req_id: 1,
-            extensions: HashMap::new(),
-            pending_calls: HashMap::new(),
-            pending_app_requests: HashMap::new(),
-        };
+        mgr.process = Some(proc);
 
         // Start timeout (10 s) sends Stop and fails start.
         let (start_tx, start_rx) = oneshot::channel();
-        mgr.handle_start("slow".into(), "".into(), None, start_tx);
+        mgr.handle_start("slow".into(), "".into(), access(json!({})), None, start_tx);
         let _ = read_sent(&mut out_rx);
         tokio::time::advance(START_TIMEOUT + Duration::from_millis(1)).await;
         mgr.handle_timeouts(Instant::now());
@@ -1133,7 +1284,7 @@ mod tests {
 
         // Call timeout (30 s) fails with CALL_TIMEOUT_ERROR.
         let (start_tx, start_rx) = oneshot::channel();
-        mgr.handle_start("ok".into(), "".into(), None, start_tx);
+        mgr.handle_start("ok".into(), "".into(), access(json!({})), None, start_tx);
         let _ = read_sent(&mut out_rx);
         mgr.handle_host_line(1, ToApp::Started { ext: "ok".into() });
         start_rx.await.unwrap().unwrap();
@@ -1154,5 +1305,153 @@ mod tests {
         assert_eq!(call_rx.await.unwrap(), Err(CALL_TIMEOUT_ERROR.into()));
 
         mgr.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn requests_need_their_permission_and_answers_stay_in_their_folder() {
+        let tmp = TempDir::new("access");
+        let (one, two) = (tmp.0.join("one"), tmp.0.join("two"));
+        for dir in [&one, &two] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("a.txt"), "x").unwrap();
+        }
+        let path = |dir: &PathBuf| Some(dir.to_string_lossy().into_owned());
+        let (mut mgr, events_rx, mut host_rx) = manager(&tmp);
+        let (proc, mut out_rx) = make_fake_process(1);
+        mgr.process = Some(proc);
+
+        let (tx, _start) = oneshot::channel();
+        mgr.handle_start("none".into(), String::new(), access(json!({})), path(&one), tx);
+        let (tx, _start) = oneshot::channel();
+        let some = json!({ "files.read": ["*.txt"], "editor.active": true });
+        mgr.handle_start("some".into(), String::new(), access(some), path(&one), tx);
+        read_sent(&mut out_rx);
+        read_sent(&mut out_rx);
+
+        let refused = |sent: ToHost, permission: &str| {
+            let text = format!("{permission} 권한이 필요해요. extension.json에 적고 사용자가 허락해야 해요.");
+            assert!(matches!(&sent, ToHost::Reply { result: Err(e), .. } if *e == text), "{sent:?}");
+        };
+        let methods = [
+            ("files.read", "files.read"), ("files.list", "files.read"), ("files.search", "files.read"), ("files.stat", "files.read"),
+            ("files.write", "files.write"), ("files.rename", "files.write"), ("files.trash", "files.write"),
+            ("git.status", "git.read"), ("git.log", "git.read"), ("git.commitFiles", "git.read"), ("git.diff", "git.read"),
+            ("history.list", "history.read"), ("editor.active", "editor.active"),
+        ];
+        for (method, permission) in methods {
+            mgr.handle_host_line(1, request(1, "none", method, json!({ "path": "a.txt" })));
+            refused(read_sent(&mut out_rx), permission);
+        }
+        mgr.handle_host_line(1, request(1, "some", "files.write", json!({ "path": "a.txt", "text": "" })));
+        refused(read_sent(&mut out_rx), "files.write");
+        assert!(events_rx.try_recv().is_err() && mgr.access_running.is_empty());
+
+        mgr.handle_host_line(1, request(2, "some", "editor.active", json!({})));
+        assert!(matches!(events_rx.try_recv(), Ok(ExtEvent::Request { method, .. }) if method == "editor.active"));
+
+        // At most eight run at once, and each is answered.
+        let read = |id| request(id, "some", "files.read", json!({ "path": "a.txt" }));
+        for id in 10..19 {
+            mgr.handle_host_line(1, read(id));
+        }
+        assert_eq!(read_sent(&mut out_rx), ToHost::Reply { id: 18, result: Err(BUSY_ERROR.into()) });
+        for _ in 0..8 {
+            access_done(&mut mgr, &mut host_rx).await;
+            assert!(matches!(read_sent(&mut out_rx), ToHost::Reply { result: Ok(text), .. } if text == "x"));
+        }
+        assert!(mgr.access_running.is_empty());
+
+        // An answer about the folder before isn't told.
+        mgr.handle_host_line(1, read(20));
+        mgr.handle_set_folder(path(&two));
+        read_sent(&mut out_rx);
+        read_sent(&mut out_rx);
+        access_done(&mut mgr, &mut host_rx).await;
+        assert_eq!(read_sent(&mut out_rx), ToHost::Reply { id: 20, result: Err(FOLDER_CHANGED_ERROR.into()) });
+
+        // Nor is one of an earlier run.
+        mgr.handle_host_line(1, read(21));
+        mgr.handle_stop("some");
+        read_sent(&mut out_rx);
+        access_done(&mut mgr, &mut host_rx).await;
+        assert!(out_rx.try_recv().is_err() && mgr.access_running.is_empty());
+
+        // One that is too long for a line is an error instead.
+        mgr.answer(22, Ok("\u{1}".repeat(MAX_LINE / 4).into()));
+        assert!(matches!(read_sent(&mut out_rx), ToHost::Reply { id: 22, result: Err(_) }));
+        mgr.shutdown().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn events_go_to_those_with_the_permission_and_not_too_often() {
+        let tmp = TempDir::new("events");
+        let (mut mgr, _events_rx, _host_rx) = manager(&tmp);
+        let (proc, mut out_rx) = make_fake_process(1);
+        mgr.process = Some(proc);
+        for (ext, allowed) in [
+            ("files", json!({ "files.read": ["**"] })),
+            ("editor", json!({ "editor.active": true })),
+            ("none", json!({ "files.write": ["**"], "git.read": true })),
+        ] {
+            let (tx, _start) = oneshot::channel();
+            mgr.handle_start(ext.into(), String::new(), access(allowed), None, tx);
+            read_sent(&mut out_rx);
+        }
+
+        // While they start it waits.
+        mgr.handle_event("files.changed", json!("ignored"));
+        mgr.handle_event("editor.changed", json!(1));
+        mgr.handle_event("editor.changed", json!(2));
+        mgr.handle_event("other", json!(1));
+        mgr.handle_timeouts(Instant::now());
+        assert!(out_rx.try_recv().is_err());
+        for ext in ["files", "editor", "none"] {
+            mgr.handle_host_line(1, ToApp::Started { ext: ext.into() });
+        }
+        assert_eq!(read_sent(&mut out_rx), event("editor", "editor.changed", json!(2)));
+        assert!(mgr.next_deadline().unwrap() <= Instant::now());
+        mgr.handle_timeouts(Instant::now());
+        assert_eq!(read_sent(&mut out_rx), event("files", "files.changed", Value::Null));
+
+        // More within half a second become one at its end.
+        for _ in 0..3 {
+            tokio::time::advance(Duration::from_millis(100)).await;
+            mgr.handle_event("files.changed", Value::Null);
+        }
+        assert!(out_rx.try_recv().is_err());
+        assert_eq!(mgr.next_deadline(), Some(Instant::now() + Duration::from_millis(200)));
+        tokio::time::advance(Duration::from_millis(200)).await;
+        mgr.handle_timeouts(Instant::now());
+        assert_eq!(read_sent(&mut out_rx), event("files", "files.changed", Value::Null));
+        assert!(out_rx.try_recv().is_err() && mgr.next_deadline().is_none());
+
+        // After a pause it is told at once.
+        tokio::time::advance(Duration::from_secs(1)).await;
+        mgr.handle_event("files.changed", Value::Null);
+        assert_eq!(read_sent(&mut out_rx), event("files", "files.changed", Value::Null));
+        mgr.handle_event("editor.changed", Value::Null);
+        assert_eq!(read_sent(&mut out_rx), event("editor", "editor.changed", Value::Null));
+        assert!(out_rx.try_recv().is_err());
+        mgr.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn only_what_is_requested_and_granted_is_allowed_at_the_start() {
+        let tmp = TempDir::new("granted");
+        let core = test_core(&tmp);
+        let dir = tmp.dirs().data.join("extensions/demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        let permissions = json!({ "files.read": ["a", "b"], "git.read": true });
+        let code = json!({ "api": 1, "main": "main.js", "permissions": permissions });
+        let manifest = json!({ "id": "demo", "name": "Demo", "version": "1.0.0", "contributes": { "code": code } });
+        std::fs::write(dir.join("extension.json"), manifest.to_string()).unwrap();
+        std::fs::write(dir.join("main.js"), "1").unwrap();
+        extensions::ext_set_enabled(&core, "demo".into(), true).await.unwrap();
+        assert!(load_verified_script(&core, "demo", "main.js").await.unwrap().1.is_empty());
+
+        let granted = json!({ "files.read": ["b", "**"], "history.read": true });
+        extensions::ext_set_granted(&core, "demo".into(), granted.as_object().unwrap().clone()).await.unwrap();
+        let (script, allowed) = load_verified_script(&core, "demo", "main.js").await.unwrap();
+        assert_eq!((script.as_str(), Value::Object(allowed.to_map())), ("1", json!({ "files.read": ["b"] })));
     }
 }

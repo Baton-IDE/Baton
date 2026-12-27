@@ -1,6 +1,6 @@
 # 코드 확장 설계 (제안)
 
-상태: **만드는 중(2단계 끝, 다음은 3단계).** 외부에 공개하기 전까지 형식이 바뀔 수 있어요.
+상태: **만드는 중(3단계 끝, 다음은 4단계).** 외부에 공개하기 전까지 형식이 바뀔 수 있어요.
 지금 동작하는 확장(테마, 아이콘, 언어 서버)은 [README.md](README.md)에 있어요.
 
 ## 목표
@@ -118,9 +118,36 @@ baton.commands.on("refresh", () => baton.views.refresh("todos"));
 | `background` | 화면이 없어도 계속 동작 | "Baton이 켜져 있는 동안 계속 동작해요" | 보통 |
 | `chat.insert` | 입력창에 글 넣기. 보내기는 사용자만 | "대화 입력창에 글을 넣어요" | 보통 |
 
+### 3단계의 형식 (api 1)
+요청은 `contributes.code.permissions`에 적어요: `files.read`와 `files.write`는 경로 패턴 목록(`"**"`는 전체), `git.read`,
+`history.read`, `editor.active`는 `true`. 허락한 것은 설치 상태(`state.json`의 `granted`)에 저장하고, **적은 것과 허락한 것이 겹치는
+만큼만** 쓸 수 있어요(`baton_ext::permissions`). 그래서 업데이트로 늘어난 권한은 허락하기 전까지 꺼져 있고 나머지는 그대로 동작해요.
+허락하지 않은 요청은 오류로 끝나요. 허락이 바뀌면 확장을 다시 시작해요.
+
+| 함수 | 권한 | 결과 |
+| --- | --- | --- |
+| `files.read(path)` | `files.read` | 글(UTF-8, 1 MB까지) |
+| `files.list({ glob?, limit? })` | `files.read` | 경로 목록. `.gitignore`를 따름 |
+| `files.search({ query, regex?, matchCase?, wholeWord?, glob?, limit? })` | `files.read` | `[{ path, line, text }]` |
+| `files.stat(path)` | `files.read` | `{ size, modified }`, 없으면 `null` |
+| `files.onChange(fn)` | `files.read` | 폴더의 파일이 바뀌면 부름(무엇인지는 안 알려줌) |
+| `files.write(path, text)` | `files.write` | 만들거나 바꿈. 없는 폴더도 만듦 |
+| `files.rename(from, to)`, `files.trash(path)` | `files.write` | 파일 하나. 있는 파일은 덮어쓰지 않음 |
+| `git.status()` | `git.read` | `{ branch, ahead, behind, files: [{ path, status, staged }] }`, 저장소가 아니면 `null` |
+| `git.log({ skip?, limit? })` | `git.read` | `[{ hash, parents, subject, author, time, refs }]` |
+| `git.commitFiles(hash)` | `git.read` | `[{ path, status }]` |
+| `git.diff(path, { staged?, commit? })` | `git.read` | `{ before, after }` |
+| `history.list({ limit? })` | `history.read` | `[{ path, time, kind, added, removed }]`. 누가 했는지는 안 알려줌 |
+| `editor.active()` | `editor.active` | `{ path, language }`, 없으면 `null` |
+| `editor.onChange(fn)` | `editor.active` | 앞에 보이는 파일이 바뀌면 부름 |
+
 항상 지키는 것
 - 열린 폴더 밖은 못 봐요. `..`과 밖으로 나가는 링크는 거절해요(`files.rs`의 검사를 그대로 씀).
 - `.env*`, 개인 키, `.git/`, `.baton/`은 `files.read`가 있어도 읽지 못해요.
+- 그 파일들은 바꾸지도 못하고, 저장하면 프로그램이 실행될 수 있는 도구 설정(`.claude/`, `.codex/`, `.gemini/`, `.cursor/`, `.vscode/`,
+  `.idea/`, `.zed/`, `.husky/`, `.githooks/`, `.mcp.json`, `.envrc`)과 에이전트에게 주는 지침(`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`)도
+  바꾸지 못해요. 목록은 `crates/bridge/src/ext_access.rs`의 `PROTECTED*`예요.
+- 파일, Git, 기록 요청은 확장마다 한 번에 8개까지 처리해요. 더 부르면 도우미가 줄을 세워요.
 - `files.read`를 `http`, `socket`, `server`, `ipc`와 함께 요청하면 "파일 내용을 밖으로 보낼 수 있어요"라고 따로 알려요.
 - 비밀번호는 Baton의 입력창으로 받아요. 저장한 확장만 쓸 수 있고 기록에 남기지 않아요. HTTP 요청에는 이름만 적어
   값을 보지 않고 쓸 수 있어요. 소켓으로 직접 로그인하는 확장은 값을 읽어야 하므로 설치할 때 그렇게 알려요.

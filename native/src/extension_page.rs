@@ -10,14 +10,16 @@ use gpui::{prelude::*, *};
 use gpui_component::{
     Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
+    switch::Switch,
 };
 use serde_json::Value;
 
 use crate::{
     ext_host::{ExtState, LogEntry},
+    ext_permissions,
     ext_view::icon_by_name,
     extension_dev::short_path,
-    extensions_panel::{UNLIST, dev_pill, install_button, problem, progress, tile},
+    extensions_panel::{NOT_ALLOWED, UNLIST, dev_pill, install_button, problem, progress, tile},
     extensions_store::{Extension, ExtensionsStore, FILE_ICONS, THEMES, server_specs, size_text, source_text},
     file_icons::{self, FileIconManifest, FileIcons},
     recent_folders::same_folder,
@@ -188,6 +190,76 @@ impl ExtensionPage {
                     }),
             );
         Some(section("개발 폴더", cx).child(card))
+    }
+
+    /// That something it requests isn't allowed, with the button for all of it.
+    fn not_allowed(&self, one: &Extension, cx: &App) -> Option<Div> {
+        let state = self.store.read(cx);
+        let missing = state.not_allowed(&one.id, cx);
+        if missing.is_empty() {
+            return None;
+        }
+        let t = tokens(cx);
+        let (store, id) = (self.store.clone(), one.id.clone());
+        let allow = Button::new("page-allow-all")
+            .debug_selector(|| "page-allow-all".into())
+            .xsmall()
+            .label("모두 허락")
+            .disabled(state.busy(&one.id).is_some())
+            .on_click(move |_, _, cx| store.update(cx, |store, cx| store.allow(&id, &missing, true, cx)));
+        let words = div().flex_1().min_w_0().text_color(t.warn).child(format!("{NOT_ALLOWED}. 그 기능은 동작하지 않아요."));
+        let notice = div()
+            .debug_selector(|| "page-not-allowed".into())
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(8.))
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(8.))
+            .text_size(text(12.5));
+        Some(notice.child(words).child(div().flex_none().child(allow)))
+    }
+
+    /// What an extension with code requests: switches once it is installed, only to be read before.
+    fn permissions(&self, one: &Extension, cx: &App) -> Option<Div> {
+        let t = tokens(cx);
+        let state = self.store.read(cx);
+        let section = section("권한", cx).debug_selector(|| "page-permissions".into());
+        let requested = match state.requested(&one.id, cx) {
+            Ok(requested) => requested,
+            // With the rest of the manifest it is said below.
+            Err(_) if one.installed() => return None,
+            Err(error) => {
+                let words = format!("요청하는 권한을 읽을 수 없어요: {error}");
+                return Some(section.child(div().text_size(text(12.5)).text_color(t.danger).child(words)));
+            }
+        };
+        if requested.is_empty() {
+            return None;
+        }
+        let card = div().flex().flex_col().gap(px(10.)).p(px(10.)).border_1().border_color(t.border).rounded(px(8.));
+        let card = if one.installed() {
+            let granted = state.granted(&one.id, cx);
+            let busy = state.busy(&one.id).is_some();
+            card.children(ext_permissions::rows(&requested).iter().map(|row| {
+                let on = row.part.missing_from(&granted).is_empty();
+                let partly = !on && !row.part.allowed_by(&granted).is_empty();
+                let name = format!("page-allow-{}", row.id);
+                let (selector, store, id, part) = (name.clone(), self.store.clone(), one.id.clone(), row.part.clone());
+                let switch = Switch::new(SharedString::from(name))
+                    .checked(on)
+                    .disabled(busy)
+                    .accessibility_label(row.words.clone())
+                    .on_click(move |on: &bool, _, cx| store.update(cx, |store, cx| store.allow(&id, &part, *on, cx)));
+                let switch = div().debug_selector(move || selector.clone()).child(switch).into_any_element();
+                ext_permissions::row_view("page-", row, partly.then_some("일부 경로만 허락했어요."), Some(switch), cx)
+            }))
+        } else {
+            card.child(ext_permissions::list("page-", &requested, cx))
+        };
+        Some(section.child(card).child(div().text_size(text(12.)).text_color(t.muted).child(ext_permissions::EVERYWHERE)))
     }
 
     fn server(&self, server: &ServerStatus, cx: &App) -> Div {
@@ -719,8 +791,10 @@ impl Render for ExtensionPage {
                     .child(notice)
             }))
             .children(problem(&self.store, "page-", &one.id, cx))
+            .children(self.not_allowed(&one, cx))
             .children(one.description.clone().map(|words| div().text_size(text(13.5)).child(words)))
             .children(self.dev_folder(&one, cx))
+            .children(self.permissions(&one, cx))
             .children(self.code_section(&one, cx))
             .children(self.themes(&one, cx))
             .children(self.file_icons(&one, cx))

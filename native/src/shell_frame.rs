@@ -306,11 +306,17 @@ impl Frame {
         let subscriptions = [
             cx.observe(&code, |this, _, cx| this.on_code_changed(cx)),
             cx.subscribe(&code, |this, _, event: &CodeEvent, cx| {
-                if let CodeEvent::Moved { folder, from, to } = event
-                    && let Some(layout) = this.layouts.get_mut(folder)
-                {
-                    layout.moved(from, to);
-                    this.changed(cx);
+                match event {
+                    CodeEvent::Moved { folder, from, to } => {
+                        if let Some(layout) = this.layouts.get_mut(folder) {
+                            layout.moved(from, to);
+                            this.changed(cx);
+                        }
+                    }
+                    CodeEvent::DiskChanged { folder } if this.folder.as_ref() == Some(folder) => {
+                        this.ext_host.read(cx).files_changed();
+                    }
+                    _ => {}
                 }
             }),
             cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
@@ -402,6 +408,10 @@ impl Frame {
         }
         self.sync_layout(false, false, cx);
         self.changed(cx);
+        let code = self.code.read(cx);
+        let front = code.front().filter(|doc| !doc.is_virtual() && !doc.path.is_empty());
+        let active = code.folder().zip(front).map(|(folder, doc)| (folder.to_owned(), doc.path.clone()));
+        self.ext_host.update(cx, |host, _| host.set_active_file(active));
     }
 
     fn on_ext_host(&mut self, event: &ExtHostEvent, cx: &mut Context<Self>) {

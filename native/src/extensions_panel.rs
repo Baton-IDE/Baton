@@ -178,6 +178,9 @@ pub fn problem(store: &Entity<ExtensionsStore>, prefix: &str, id: &str, cx: &App
     Some(column.debug_selector(move || selector.clone()).child(div().w_full().child(words)).children(held))
 }
 
+/// Said of an installed extension that requests more than it was allowed.
+pub const NOT_ALLOWED: &str = "허락하지 않은 권한이 있어요";
+
 /// Removes an extension that is being made; its folder stays.
 pub const UNLIST: &str = "목록에서 빼기";
 
@@ -325,7 +328,7 @@ impl ExtensionsView {
         let line = |words: String| div().w_full().truncate().child(words);
         let version_notice = (!one.installed() || one.update.is_some()).then(|| one.baton_notice()).flatten();
         let name = line(one.name.clone()).text_size(text(13.)).font_weight(FontWeight::MEDIUM);
-        let name = if one.is_dev() { self.dev_name(one, name, cx) } else { name };
+        let name = self.marked_name(one, name, cx);
         let words = div()
             .flex()
             .flex_col()
@@ -380,12 +383,19 @@ impl ExtensionsView {
             .child(words)
     }
 
-    /// The name with the marks of an extension that is being made.
-    fn dev_name(&self, one: &Extension, name: Div, cx: &App) -> Div {
+    /// The name with the marks of an extension that is being made or isn't allowed all it requests.
+    fn marked_name(&self, one: &Extension, name: Div, cx: &App) -> Div {
+        let store = self.store.read(cx);
+        let problem = store.dev_problem(&one.id, cx).map(|words| ("dev-problem", words));
+        let not_allowed = !store.not_allowed(&one.id, cx).is_empty();
+        let not_allowed = not_allowed.then(|| ("permission-problem", NOT_ALLOWED.to_owned()));
+        if !one.is_dev() && not_allowed.is_none() {
+            return name;
+        }
         let t = tokens(cx);
         let pill = format!("dev-{}", one.id);
-        let problem = self.store.read(cx).dev_problem(&one.id, cx).map(|words| {
-            let selector = format!("dev-problem-{}", one.id);
+        let marks = problem.into_iter().chain(not_allowed).map(|(mark, words)| {
+            let selector = format!("{mark}-{}", one.id);
             div()
                 .id(SharedString::from(selector.clone()))
                 .debug_selector(move || selector.clone())
@@ -402,8 +412,8 @@ impl ExtensionsView {
             .gap(px(5.))
             // Takes only as much as the name needs, so that the marks follow it.
             .child(name.w_auto().min_w_0())
-            .child(dev_pill(cx).debug_selector(move || pill.clone()))
-            .children(problem)
+            .children(one.is_dev().then(|| dev_pill(cx).debug_selector(move || pill.clone())))
+            .children(marks)
     }
 
     fn head(&self, section: Section, count: usize, updates: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {

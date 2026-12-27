@@ -17,6 +17,9 @@ pub enum ToHost {
     Stop { ext: String },
     /// Another folder was opened, or none.
     Folder { ext: String, folder: Option<Folder> },
+    /// Something happened that the extension may know of: `files.changed` (no data) or `editor.changed` (what
+    /// `editor.active` answers). Baton checks the permission before sending it.
+    Event { ext: String, name: String, data: Value },
     /// Answered by [`ToApp::Reply`] with the same id.
     Call { id: u64, ext: String, call: Call },
     /// The answer to a [`ToApp::Request`].

@@ -11,6 +11,7 @@
 - **탭 화면**: 파일처럼 본문에 열려요. 같은 화면을 여러 탭으로 열 수 있어요.
 - **명령**: 버튼, 행, 메뉴, 명령 팔레트에서 실행해요.
 - 그 안에서 값 저장하기, 알림과 대화 상자 띄우기, 폴더의 파일을 편집기로 열기를 할 수 있어요.
+- 사용자가 [허락](#권한)하면 폴더의 파일을 읽고 바꾸기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기도 할 수 있어요.
 
 확장은 **무엇을 보여줄지만 데이터로** 돌려주고, 그리는 일은 Baton이 해요. 그래서 HTML이나 CSS는 없고, 어떤 테마에서도 Baton과 어울려요.
 
@@ -81,6 +82,7 @@ baton.views.provide("main", () => ({
 | `baton` | 필요한 가장 낮은 Baton 버전이에요. 더 낮은 Baton에서는 설치되지 않아요. 없어도 돼요. |
 | `contributes.code.api` | 확장이 쓰는 기능의 판이에요. 지금은 `1`만 있어요. |
 | `contributes.code.main` | 시작 파일이에요. 확장 폴더부터의 경로를 `/`로 나눠 적어요. 예: `dist/main.js` |
+| `contributes.code.permissions` | 확장이 요청하는 [권한](#권한)이에요. 없어도 돼요. |
 | `contributes.views` | 화면이에요. 16개까지예요. |
 | `views[].place` | `side`(사이드바, 기본값) 또는 `tab`(본문 탭)이에요. |
 | `views[].icon` | [아이콘 이름](#아이콘-이름)이에요. 없으면 `blocks`예요. |
@@ -240,6 +242,153 @@ baton.commands.on("greet", (args) => baton.ui.toast(`안녕하세요, ${args?.na
 명령이 오류로 끝나면 Baton이 알림으로 보여줘요. 대화 상자를 기다리는 시간까지 10분 안에 끝나야 해요.
 코드에서 다른 명령을 부를 때는 `await baton.commands.run("greet", { name: "바톤" })`을 써요. 이 확장의 명령만 부를 수 있어요.
 
+## 권한
+
+자기 화면, 명령, 알림, 저장소는 그냥 쓸 수 있어요. 폴더의 파일이나 Git 기록처럼 사용자의 것을 보려면 `extension.json`의
+`contributes.code.permissions`에 적고, 사용자가 허락해야 해요.
+
+```json
+{
+  "id": "todo-list",
+  "name": "TODO 모아보기",
+  "version": "0.1.0",
+  "contributes": {
+    "code": {
+      "api": 1,
+      "main": "main.js",
+      "permissions": {
+        "files.read": ["**/*.rs", "docs/**"],
+        "files.write": ["TODO.md"],
+        "git.read": true,
+        "history.read": true,
+        "editor.active": true
+      }
+    },
+    "views": [{ "id": "todos", "title": "TODO", "icon": "list-checks" }]
+  }
+}
+```
+
+| 권한 | 적는 값 | 할 수 있는 일 |
+| --- | --- | --- |
+| `files.read` | 경로 패턴 목록 | 그 파일을 읽고, 찾고, 바뀌면 알기 |
+| `files.write` | 경로 패턴 목록 | 그 파일을 만들고, 고치고, 이름을 바꾸고, 휴지통으로 보내기 |
+| `git.read` | `true` | Git 상태, 커밋 목록, 변경 내용 보기 |
+| `history.read` | `true` | 히스토리 탭의 수정 기록 보기 |
+| `editor.active` | `true` | 지금 앞에 보이는 파일의 경로와 언어 알기(내용은 아니에요) |
+
+- 경로 패턴은 열린 폴더부터 `/`로 나눠 적어요. `**`는 모든 파일이에요. 목록 하나에 50개까지, 하나에 200자까지예요.
+- `"files.read": ["**"]`처럼 전부 요청하지 말고 **필요한 파일만** 적으세요. 사용자는 적힌 그대로를 보고 허락할지 정해요.
+- 사용자는 확장이 무엇을 요청했는지 보고 허락해요. 확장 페이지에서 언제든 끌 수 있고, 허락이 바뀌면 확장이 다시 시작해요.
+- 업데이트로 **늘어난** 권한은 허락받기 전까지 꺼져 있어요. 전에 허락받은 것은 그대로 동작해요.
+- 만드는 중인 확장도 같아요. `extension.json`에 권한을 더했다면 확장 페이지에서 허락해야 쓸 수 있어요.
+
+허락받지 않은 요청은 이유가 적힌 `Error`를 던져요. 권한이 없어도 화면이 깨지지 않게 `try`/`catch`로 알려주세요.
+`onChange`는 권한이 없으면 오류 없이 부르지 않기만 해요.
+
+```js
+baton.views.provide("todos", async () => {
+  try {
+    const hits = await baton.files.search({ query: "TODO", glob: "**/*.rs" });
+    return {
+      body: {
+        type: "list",
+        rows: hits.map((hit) => ({
+          id: `${hit.path}:${hit.line}`,
+          file: hit.path,
+          title: hit.text.trim(),
+          detail: String(hit.line),
+          open: { path: hit.path, line: hit.line },
+        })),
+      },
+    };
+  } catch (error) {
+    console.warn(error);
+    return { body: { type: "message", text: "확장 페이지에서 파일 읽기를 허락해 주세요.", tone: "warn" } };
+  }
+});
+```
+
+### 항상 지키는 것
+
+권한이 있어도 다음은 안 돼요.
+
+- 열린 폴더 밖의 파일은 보거나 바꾸지 못해요. `..`과 폴더 밖으로 나가는 링크도 거절해요.
+- `.git/`, `.baton/`, `.env`, `.env.*`, `.envrc`, `.npmrc`, `.netrc`, `.pypirc`, `.ssh/`, `.aws/`, `.gnupg/`과 개인 키(`id_rsa`, `*.pem`,
+  `*.key` 등)는 읽지도 바꾸지도 못해요. 목록과 찾기, Git 결과에서도 빠져요.
+- 저장하면 프로그램이 실행될 수 있는 도구 설정(`.claude/`, `.codex/`, `.gemini/`, `.cursor/`, `.vscode/`, `.idea/`, `.zed/`, `.husky/`,
+  `.githooks/`, `.mcp.json`)과 에이전트에게 주는 지침(`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`)은 읽을 수만 있어요.
+- 이름이 다른 비밀 파일(예: `credentials.json`)까지 막아 주지는 못해요. 꼭 필요한 경로만 요청하세요.
+
+## 파일 읽고 쓰기
+
+`files.read` 권한으로 `read`, `list`, `search`, `stat`을, `files.write` 권한으로 `write`, `rename`, `trash`를 써요.
+`write`는 없는 폴더도 만들고, `rename`은 있는 파일을 덮어쓰지 않아요. `rename`과 `trash`는 파일 하나씩이에요.
+
+```js
+baton.commands.on("collect", async () => {
+  const paths = await baton.files.list({ glob: "docs/**", limit: 100 });
+  let index = "# 문서 목록\n\n";
+  for (const path of paths) {
+    const file = await baton.files.stat(path); // 없으면 null이에요.
+    if (file) index += `- ${path} (${file.size}바이트)\n`;
+  }
+  await baton.files.write("TODO.md", index);
+});
+
+// 폴더의 파일이 바뀌면 화면을 다시 그려요. 무엇이 바뀌었는지는 알려주지 않아요.
+baton.files.onChange(() => baton.views.refresh("todos"));
+```
+
+- `read`는 1 MB까지의 UTF-8 글만 읽어요.
+- `list`와 `search`는 `.gitignore`를 따르고, `.`으로 시작하는 이름과 `node_modules`, `target` 같은 폴더를 빼요. `limit`에서 끊어요.
+- `search`는 `{ path, line, text }` 목록을 주고, `regex`, `matchCase`, `wholeWord`, `glob`, `limit`을 정할 수 있어요.
+- 큰 폴더에서 20초 안에 끝나지 않으면 오류가 나요. `glob`을 써도 폴더는 모두 둘러보니, 화면이 늦으면 결과를 변수에 두고 쓰세요.
+- `Promise.all`로 많이 불러도 돼요. 파일, Git, 기록 요청은 한 번에 8개씩 순서대로 시작해요.
+- 기다리는 사이에 다른 폴더를 열면 그 요청은 오류로 끝나요.
+
+## Git과 수정 기록
+
+`git.read` 권한으로 Git을, `history.read` 권한으로 히스토리 탭의 기록을 읽어요. 둘 다 읽기만 해요.
+
+```js
+baton.commands.on("summary", async () => {
+  const status = await baton.git.status(); // Git 저장소가 아니면 null이에요.
+  if (!status) return;
+  const [last] = await baton.git.log({ limit: 1 });
+  if (!last) return;
+  const changed = await baton.git.commitFiles(last.hash);
+  console.log(status.branch, status.files.length, last.subject, changed.length);
+  if (changed.length > 0) {
+    const { before, after } = await baton.git.diff(changed[0].path, { commit: last.hash });
+    console.log(before?.length, after?.length); // 그쪽에 파일이 없으면 null이에요.
+  }
+  for (const entry of await baton.history.list({ limit: 5 })) {
+    console.log(new Date(entry.time).toISOString(), entry.kind, entry.path);
+  }
+});
+```
+
+- `time`은 둘 다 밀리초라서 `new Date(time)`으로 써요.
+- `git.diff(path)`는 아직 스테이지에 올리지 않은 변경, `{ staged: true }`는 올린 변경, `{ commit }`은 그 커밋의 변경이에요.
+- `git.diff`는 `.gitignore`로 뺀 파일과 1 MB가 넘는 파일을 보여주지 않아요.
+- 스테이지에 올린 뒤에 또 고친 파일은 `status().files`에 두 번(`staged`가 `true`와 `false`) 나와요. 충돌한 파일의 `status`는 `U`예요.
+- `git.log`는 연 폴더만이 아니라 저장소 전체의 커밋이에요.
+- 수정 기록은 최근 200개까지 있고, 누가 고쳤는지는 알려주지 않아요.
+
+## 지금 연 파일
+
+`editor.active` 권한으로 앞에 보이는 파일의 `{ path, language }`를 알 수 있어요. 앞에 파일이 없으면 `null`이에요.
+
+```js
+baton.editor.onChange(() => baton.views.refresh("main"));
+baton.views.provide("main", async () => {
+  const file = await baton.editor.active();
+  const text = file ? `${file.path} (${file.language ?? "일반 글"})` : "연 파일이 없어요.";
+  return { body: { type: "message", text } };
+});
+```
+
 ## 저장하기
 
 JSON으로 바꿀 수 있는 값을 이름으로 저장해요. 없는 이름을 읽으면 `null`이에요.
@@ -295,7 +444,7 @@ baton.commands.on("openReadme", async () => {
 });
 ```
 
-파일을 **여는** 것만 할 수 있어요. 내용은 읽지 못해요.
+파일을 여는 데에는 권한이 필요 없어요. 내용을 읽으려면 [`files.read` 권한](#파일-읽고-쓰기)이 있어야 해요.
 
 ## 폴더가 바뀔 때
 
@@ -349,6 +498,11 @@ const stop = baton.workspace.onChange((name) => {
 | 저장소 하나 | 5 MB | 저장이 실패하고 전의 값은 남아요 |
 | 탭의 `key` / 되살릴 `params` | 256바이트 / 64 KB | 열지 못해요 / 탭이 되살아나지 않아요 |
 | 타이머 | 한꺼번에 1,024개 | `setTimeout`이 오류를 던져요 |
+| `files.read` / `files.write`의 파일 하나 | 1 MB | 요청이 실패해요 |
+| `files.list` | 기본 5,000개, 최대 20,000개 | 나머지가 빠져요 |
+| `files.search` | 기본 200곳, 최대 2,000곳 | 나머지가 빠져요 |
+| `files.search`의 줄 하나 | 500자 | 잘려요 |
+| `git.log` | 기본 50개, 최대 200개 | `skip`으로 이어서 받아요 |
 | 폴더에서 불러오는 파일 | 하나에 1 MB, 모두 500개와 30 MB | 큰 파일은 빠지고, 합계를 넘으면 불러오지 못해요 |
 
 오래 걸리는 계산은 나눠서 하고, 사이마다 `await new Promise((resolve) => setTimeout(resolve))`로 쉬세요. 2초는 쉴 때마다 새로 세요.
@@ -400,7 +554,8 @@ Baton은 시작 파일 하나만 실행하고, `import`와 `require`로 다른 �
 
 - **앞으로도 못 해요**: 컴퓨터의 프로그램 실행, 계정과 토큰 보기, 대화 내용 읽기, 에이전트에게 메시지 보내기, 권한 요청에 대신 답하기,
   터미널에 입력하기, 다른 확장의 데이터 보기, HTML로 직접 그리기.
-- **나중에 사용자의 허락을 받아 할 수 있게 할 계획이에요**: 파일 읽기와 쓰기, 네트워크 연결, Git 기록 읽기, 비밀번호 보관.
+- **사용자의 [허락](#권한)을 받아야 해요**: 파일 읽기와 쓰기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기.
+- **나중에 사용자의 허락을 받아 할 수 있게 할 계획이에요**: 네트워크 연결, 비밀번호 보관.
 - **나중에 더할 계획이에요**: 입력 양식, 표, 코드, 마크다운 화면.
 
 계획은 [DESIGN.md](../../../extensions/DESIGN.md)에 있고 바뀔 수 있어요.

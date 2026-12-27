@@ -202,6 +202,7 @@ fn read_line_bounded<R: BufRead>(reader: &mut R, max: usize) -> io::Result<LineR
 
 enum WorkerMsg {
     Folder(Option<Folder>),
+    Event { name: String, data: Value },
     Call { id: u64, call: Call },
     Reply { id: u64, result: Result<Value, String> },
     Stop,
@@ -281,6 +282,13 @@ fn run_io<R: BufRead>(mut reader: R, out: Arc<OutWriter>, turns: Arc<Turns>, lim
             ToHost::Folder { ext, folder } => {
                 if let Some(running) = extensions.get(&ext)
                     && running.tx.send(WorkerMsg::Folder(folder)).is_err()
+                {
+                    stop_existing(&mut extensions, &pending_requests, &ext);
+                }
+            }
+            ToHost::Event { ext, name, data } => {
+                if let Some(running) = extensions.get(&ext)
+                    && running.tx.send(WorkerMsg::Event { name, data }).is_err()
                 {
                     stop_existing(&mut extensions, &pending_requests, &ext);
                 }
@@ -465,6 +473,7 @@ struct DispatchHandles {
     on_call: Persistent<Function<'static>>,
     on_reply: Persistent<Function<'static>>,
     on_folder: Persistent<Function<'static>>,
+    on_event: Persistent<Function<'static>>,
     on_timer: Persistent<Function<'static>>,
 }
 
@@ -564,7 +573,7 @@ fn run_extension_worker(cfg: WorkerConfig) {
             return;
         }
 
-        // Main event loop for calls, replies, folder changes, and timers.
+        // Main event loop for calls, replies, folder changes, events, and timers.
         let mut final_stop: Option<String> = None;
         loop {
             if let Some(fatal) = state.fatal() {
@@ -624,6 +633,13 @@ fn run_extension_worker(cfg: WorkerConfig) {
                     run_turn(&ctx, &cfg, &state, |ctx| {
                         let f = dispatch.on_folder.clone().restore(ctx)?;
                         f.call::<_, ()>((name,))
+                    });
+                }
+                WorkerMsg::Event { name, data } => {
+                    let data_json = serde_json::to_string(&data).unwrap_or_else(|_| "null".into());
+                    run_turn(&ctx, &cfg, &state, |ctx| {
+                        let f = dispatch.on_event.clone().restore(ctx)?;
+                        f.call::<_, ()>((name, data_json))
                     });
                 }
                 WorkerMsg::Call { id, call } => {
@@ -729,7 +745,9 @@ fn install_prelude(ctx: &Context, cfg: &WorkerConfig, state: &Rc<WorkerState>) -
             host.set(
                 "sendRequest",
                 Function::new(ctx.clone(), move |method: String, params_json: String| -> f64 {
-                    if !state.record_event() {
+                    // The prelude lets only a few of these wait at a time, so many in a second are no flood.
+                    let in_turn = ["files.", "git.", "history."].iter().any(|start| method.starts_with(start));
+                    if state.fatal().is_some() || (!in_turn && !state.record_event()) {
                         return 0.0;
                     }
                     let params: Value = match serde_json::from_str(&params_json) {
@@ -859,6 +877,7 @@ fn install_prelude(ctx: &Context, cfg: &WorkerConfig, state: &Rc<WorkerState>) -
             on_call: get_fn("onCall")?,
             on_reply: get_fn("onReply")?,
             on_folder: get_fn("onFolder")?,
+            on_event: get_fn("onEvent")?,
             on_timer: get_fn("onTimer")?,
         })
     })
@@ -1247,6 +1266,9 @@ mod tests {
                             Object.isFrozen(baton.storage.workspace),
                             Object.isFrozen(baton.ui),
                             Object.isFrozen(baton.editor),
+                            Object.isFrozen(baton.files),
+                            Object.isFrozen(baton.git),
+                            Object.isFrozen(baton.history),
                         ],
                         mutateThrew,
                         replaceGlobalThrew,
@@ -1269,7 +1291,7 @@ mod tests {
         assert_eq!(val["direct"], json!(["undefined", "undefined", "undefined", "undefined", "undefined", "undefined", "undefined", "undefined"]));
         assert_eq!(val["viaEval"], val["direct"]);
         assert_eq!(val["viaFn"], val["direct"]);
-        assert_eq!(val["frozen"], json!([true, true, true, true, true, true, true, true]));
+        assert_eq!(val["frozen"], json!(vec![true; 11]));
         assert_eq!(val["mutateThrew"], true);
         assert_eq!(val["replaceGlobalThrew"], true);
         assert_eq!(val["globalKeysLeak"], json!([]));
@@ -1608,5 +1630,216 @@ mod tests {
             call: Call::Command { command: "alive".into(), args: json!(null) },
         });
         assert_eq!(host.recv(), ToApp::Reply { id: 3, result: Ok(json!("yes")) });
+    }
+
+    #[test]
+    fn permission_requests_have_the_method_and_params_of_their_function() {
+        let host = TestHost::start(Limits::default());
+        host.send(&ToHost::Start {
+            ext: "perm".into(),
+            script: r#"
+                baton.commands.on("exercise", async () => {
+                    await baton.files.read("a.rs");
+                    await baton.files.list();
+                    await baton.files.list({ glob: "**/*.rs", limit: 10 });
+                    await baton.files.search({ query: "TODO" });
+                    await baton.files.search({ query: "a.", regex: true, matchCase: true, wholeWord: true, glob: "*.md", limit: 5 });
+                    await baton.files.stat("a.rs");
+                    await baton.files.write("b.md", "text");
+                    await baton.files.rename("b.md", "c.md");
+                    await baton.files.trash("c.md");
+                    await baton.git.status();
+                    await baton.git.log();
+                    await baton.git.log({ skip: 50, limit: 20 });
+                    await baton.git.commitFiles("abc123");
+                    await baton.git.diff("a.rs");
+                    await baton.git.diff("a.rs", { staged: true, commit: "abc123" });
+                    await baton.history.list();
+                    await baton.history.list({ limit: 3 });
+                    await baton.editor.active();
+                    try { await baton.files.read("secret"); } catch (e) { return e.message; }
+                });
+                baton.commands.on("wrong", async () => {
+                    const calls = [
+                        () => baton.files.read(1),
+                        () => baton.files.list("**"),
+                        () => baton.files.list({ limit: "1" }),
+                        () => baton.files.search(),
+                        () => baton.files.search({ query: "a", glob: 1 }),
+                        () => baton.files.stat(),
+                        () => baton.files.write("a", {}),
+                        () => baton.files.write("a"),
+                        () => baton.files.rename("a"),
+                        () => baton.files.trash(null),
+                        () => baton.git.log(1),
+                        () => baton.git.commitFiles(),
+                        () => baton.git.diff("a", { commit: 1 }),
+                        () => baton.history.list({ limit: true }),
+                    ];
+                    const names = [];
+                    for (const call of calls) {
+                        try { await call(); names.push("sent"); } catch (e) { names.push(e.name); }
+                    }
+                    let listener = "";
+                    for (const on of [baton.files.onChange, baton.editor.onChange]) {
+                        try { on(1); } catch (e) { listener += e.name + " "; }
+                    }
+                    return { names, listener };
+                });
+            "#
+            .into(),
+            folder: None,
+        });
+        assert_eq!(host.recv(), ToApp::Started { ext: "perm".into() });
+
+        let call = |id, command: &str| {
+            let call = Call::Command { command: command.into(), args: json!(null) };
+            host.send(&ToHost::Call { id, ext: "perm".into(), call });
+        };
+        call(1, "exercise");
+        let mut requests = Vec::new();
+        let reply = loop {
+            match host.recv() {
+                ToApp::Request { id, method, params, .. } => {
+                    let result = if params["path"] == "secret" { Err("권한이 없어요.".into()) } else { Ok(json!(null)) };
+                    requests.push((method, params));
+                    host.send(&ToHost::Reply { id, result });
+                }
+                ToApp::Reply { id: 1, result } => break result,
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        assert_eq!(reply, Ok(json!("권한이 없어요.")));
+
+        let search = |query: &str, on: bool, glob: Value, limit: Value| {
+            json!({ "query": query, "regex": on, "matchCase": on, "wholeWord": on, "glob": glob, "limit": limit })
+        };
+        let expected = [
+            ("files.read", json!({ "path": "a.rs" })),
+            ("files.list", json!({ "glob": null, "limit": null })),
+            ("files.list", json!({ "glob": "**/*.rs", "limit": 10 })),
+            ("files.search", search("TODO", false, json!(null), json!(null))),
+            ("files.search", search("a.", true, json!("*.md"), json!(5))),
+            ("files.stat", json!({ "path": "a.rs" })),
+            ("files.write", json!({ "path": "b.md", "text": "text" })),
+            ("files.rename", json!({ "from": "b.md", "to": "c.md" })),
+            ("files.trash", json!({ "path": "c.md" })),
+            ("git.status", json!({})),
+            ("git.log", json!({ "skip": null, "limit": null })),
+            ("git.log", json!({ "skip": 50, "limit": 20 })),
+            ("git.commitFiles", json!({ "hash": "abc123" })),
+            ("git.diff", json!({ "path": "a.rs", "staged": false, "commit": null })),
+            ("git.diff", json!({ "path": "a.rs", "staged": true, "commit": "abc123" })),
+            ("history.list", json!({ "limit": null })),
+            ("history.list", json!({ "limit": 3 })),
+            ("editor.active", json!({})),
+            ("files.read", json!({ "path": "secret" })),
+        ];
+        assert_eq!(requests, expected.map(|(method, params)| (method.to_owned(), params)));
+
+        // Wrong arguments reject without asking Baton anything.
+        call(2, "wrong");
+        assert_eq!(
+            host.recv(),
+            ToApp::Reply { id: 2, result: Ok(json!({ "names": vec!["TypeError"; 14], "listener": "TypeError TypeError " })) }
+        );
+    }
+
+    #[test]
+    fn many_file_requests_start_eight_at_a_time_and_in_order() {
+        let host = TestHost::start(Limits { max_events_per_sec: 20, ..Limits::default() });
+        host.send(&ToHost::Start {
+            ext: "many".into(),
+            script: r#"
+                baton.commands.on("all", async () => {
+                    const paths = Array.from({ length: 100 }, (_, i) => String(i));
+                    const read = (path) => baton.files.read(path).catch((e) => e.message);
+                    return (await Promise.all(paths.map(read))).join() === paths.join();
+                });
+            "#
+            .into(),
+            folder: None,
+        });
+        assert_eq!(host.recv(), ToApp::Started { ext: "many".into() });
+        host.send(&ToHost::Call { id: 1, ext: "many".into(), call: Call::Command { command: "all".into(), args: json!(null) } });
+
+        let mut next = 0;
+        let mut request = || {
+            let ToApp::Request { id, params, .. } = host.recv() else { panic!("expected a request") };
+            assert_eq!(params["path"], next.to_string());
+            next += 1;
+            (id, params["path"].clone())
+        };
+        let mut open: std::collections::VecDeque<_> = (0..8).map(|_| request()).collect();
+        for answered in 0..100 {
+            // The last one asked is answered first; a failed one makes room as well.
+            let (id, path) = open.pop_back().unwrap();
+            let result = if answered % 2 == 0 { Ok(path) } else { Err(path.as_str().unwrap().to_owned()) };
+            host.send(&ToHost::Reply { id, result });
+            if answered < 92 {
+                // Exactly one more, or the next line wouldn't be the one expected.
+                open.push_back(request());
+            }
+        }
+        assert_eq!(host.recv(), ToApp::Reply { id: 1, result: Ok(json!(true)) });
+    }
+
+    #[test]
+    fn events_reach_the_listeners_that_still_listen() {
+        let host = TestHost::start(Limits::default());
+        host.send(&ToHost::Start {
+            ext: "events".into(),
+            script: r#"
+                const seen = [];
+                baton.files.onChange(() => { throw new Error("listener-boom"); });
+                baton.files.onChange((...args) => seen.push(["files", args.length]));
+                const stopFiles = baton.files.onChange(() => seen.push(["stopped"]));
+                stopFiles();
+                baton.editor.onChange((file) => seen.push(["editor", file]));
+                const stopEditor = baton.editor.onChange(() => seen.push(["once"]));
+                baton.commands.on("stop", () => stopEditor());
+                baton.commands.on("seen", () => seen.splice(0));
+            "#
+            .into(),
+            folder: None,
+        });
+        assert_eq!(host.recv(), ToApp::Started { ext: "events".into() });
+
+        let event = |name: &str, data: Value| host.send(&ToHost::Event { ext: "events".into(), name: name.into(), data });
+        let call = |id, command: &str| {
+            let call = Call::Command { command: command.into(), args: json!(null) };
+            host.send(&ToHost::Call { id, ext: "events".into(), call });
+        };
+        let file = json!({ "path": "src/a.rs", "language": "rust" });
+        event("files.changed", json!(null));
+        event("later.event", json!({ "new": true }));
+        event("editor.changed", file.clone());
+        call(1, "seen");
+
+        let (reply, before) = host.recv_until(|m| matches!(m, ToApp::Reply { id: 1, .. }));
+        let seen = json!([["files", 0], ["editor", file], ["once"]]);
+        assert_eq!(reply, ToApp::Reply { id: 1, result: Ok(seen) });
+        let [ToApp::Log { level: Level::Error, text, .. }] = before.as_slice() else { panic!("{before:?}") };
+        assert!(text.contains("listener-boom"), "{text}");
+
+        call(2, "stop");
+        host.recv_until(|m| matches!(m, ToApp::Reply { id: 2, .. }));
+        event("editor.changed", json!(null));
+        call(3, "seen");
+        assert_eq!(host.recv(), ToApp::Reply { id: 3, result: Ok(json!([["editor", null]])) });
+    }
+
+    #[test]
+    fn an_event_listener_has_the_turn_limit() {
+        let limits = Limits { turn_time: Duration::from_millis(120), ..Limits::default() };
+        let host = TestHost::start(limits);
+        host.send(&ToHost::Start {
+            ext: "loop".into(),
+            script: "baton.files.onChange(() => { for (;;) {} });".into(),
+            folder: None,
+        });
+        assert_eq!(host.recv(), ToApp::Started { ext: "loop".into() });
+        host.send(&ToHost::Event { ext: "loop".into(), name: "files.changed".into(), data: Value::Null });
+        assert_eq!(host.recv(), ToApp::Stopped { ext: "loop".into(), error: TIMEOUT_ERROR.into() });
     }
 }

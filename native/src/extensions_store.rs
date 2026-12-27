@@ -16,12 +16,18 @@ use baton_core::{
     extensions::{InstalledExtension, Registry, RegistryEntry},
     lang_servers::{self, ServerInstall, ServerSource, ServerSpec, ServerStatus},
 };
-use baton_ext::manifest::Contributions;
+use baton_ext::{manifest::Contributions, permissions::Permissions};
 use gpui::{prelude::*, *};
 use gpui_component::WindowExt as _;
 use serde_json::{Value, json};
 
-use crate::{file_icons, prefs::Prefs, store_api::Reply, themes};
+use crate::{
+    ext_permissions::{Question, switched},
+    file_icons,
+    prefs::Prefs,
+    store_api::Reply,
+    themes,
+};
 
 pub const DEFAULT_REGISTRY: &str = "https://raw.githubusercontent.com/Baton-IDE/extensions/main/index.json";
 /// The default up to 0.3.4, a folder of the app's own repository; one saved as the user's choice means the default.
@@ -35,6 +41,8 @@ pub const FILE_ICONS: &str = file_icons::KIND;
 pub const CODE: &str = "code";
 pub const VIEWS: &str = "views";
 pub const COMMANDS: &str = "commands";
+/// The extension is there, but can't do what was agreed to.
+const GRANT_FAILED: &str = "허락한 권한을 저장하지 못했어요.";
 /// How often enabled dev extensions are checked for saved changes.
 pub const DEV_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -47,6 +55,8 @@ pub trait ExtensionsApi {
     fn create(&self, parent: String, id: String, name: String) -> Reply<Result<String, String>>;
     fn uninstall(&self, id: String) -> Reply<Result<(), String>>;
     fn enable(&self, id: String, enabled: bool) -> Reply<Result<(), String>>;
+    /// Saves all that the user allows the extension, instead of what was allowed before.
+    fn grant(&self, id: String, granted: Permissions) -> Reply<Result<(), String>>;
     fn installed(&self) -> Reply<Result<Vec<InstalledExtension>, String>>;
     fn read_file(&self, id: String, path: String) -> Reply<Result<String, String>>;
     fn servers(&self) -> Reply<Result<Vec<ServerStatus>, String>>;
@@ -75,6 +85,9 @@ impl ExtensionsApi for Admin {
     }
     fn enable(&self, id: String, enabled: bool) -> Reply<Result<(), String>> {
         Box::pin(self.enable_extension(id, enabled))
+    }
+    fn grant(&self, id: String, granted: Permissions) -> Reply<Result<(), String>> {
+        Box::pin(self.grant_extension(id, &granted))
     }
     fn installed(&self) -> Reply<Result<Vec<InstalledExtension>, String>> {
         Box::pin(self.installed_extensions())
@@ -318,6 +331,15 @@ fn consent(extension: &str, sources: Vec<String>, cx: &mut App) {
     }
     choice[extension] = json!(sources);
     Prefs::set(CONSENT, choice, cx);
+}
+
+/// What the manifest of an installed extension requests; nothing if it has no code.
+fn requested_by(installed: &InstalledExtension) -> Result<Permissions, String> {
+    Ok(Contributions::read(&installed.manifest.contributes)?.map(|all| all.code.permissions).unwrap_or_default())
+}
+
+fn find_installed<'a>(id: &str, cx: &'a App) -> Option<&'a InstalledExtension> {
+    themes::installed(cx).iter().find(|one| one.manifest.id == id)
 }
 
 pub fn registry_url(cx: &App) -> String {
@@ -622,6 +644,38 @@ impl ExtensionsStore {
         })
     }
 
+    /// What the extension requests: the installed one, or else the listed one. The error says why it can't be read.
+    pub fn requested(&self, id: &str, cx: &App) -> Result<Permissions, String> {
+        match find_installed(id, cx) {
+            Some(installed) => requested_by(installed),
+            None => self.requested_in_list(id, cx),
+        }
+    }
+
+    fn requested_in_list(&self, id: &str, cx: &App) -> Result<Permissions, String> {
+        let listed = self.listed(id, cx).and_then(|entry| entry.permissions.as_ref());
+        listed.map_or_else(|| Ok(Permissions::default()), Permissions::read)
+    }
+
+    /// What the user allows an installed extension.
+    pub fn granted(&self, id: &str, cx: &App) -> Permissions {
+        find_installed(id, cx).map(|one| Permissions::read_granted(&one.granted)).unwrap_or_default()
+    }
+
+    /// What an installed extension requests without having been allowed it.
+    pub fn not_allowed(&self, id: &str, cx: &App) -> Permissions {
+        let requested = find_installed(id, cx).and_then(|one| requested_by(one).ok()).unwrap_or_default();
+        requested.missing_from(&self.granted(id, cx))
+    }
+
+    /// Allows an installed extension this part of what it requests, or takes it back.
+    pub fn allow(&mut self, id: &str, part: &Permissions, on: bool, cx: &mut Context<Self>) {
+        let Some(Ok(requested)) = find_installed(id, cx).map(requested_by) else { return };
+        let (extension, granted) = (id.to_owned(), switched(&requested, &self.granted(id, cx), part, on));
+        let work = async move |api: Rc<dyn ExtensionsApi>| api.grant(extension, granted).await;
+        self.change(id, Busy::Toggle, "권한을 바꾸지 못했어요", work, cx);
+    }
+
     /// Enabled dev extensions that should be polled for saved changes.
     pub fn enabled_dev_ids(&self, cx: &App) -> Vec<String> {
         themes::installed(cx)
@@ -695,17 +749,30 @@ impl ExtensionsStore {
         cx.spawn(async move |_, _| fut.await)
     }
 
-    /// Loads an extension from a local folder and reloads the installed list.
-    pub fn load_dev(&mut self, folder: String, cx: &mut Context<Self>) -> Task<Result<String, String>> {
+    /// Loads an extension from a local folder and reloads the installed list. `grant` is what the user allows the
+    /// extension with that id; if the folder turns out to have another one, that one gets nothing.
+    pub fn load_dev(
+        &mut self,
+        folder: String,
+        grant: Option<(String, Permissions)>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String, String>> {
         let Some(api) = self.api.clone() else {
             return Task::ready(Err("확장 기능이 연결되지 않았어요.".to_owned()));
         };
         let fut = api.load_dev(folder);
         cx.spawn(async move |this, cx| {
             let id = fut.await?;
+            let granted = match grant {
+                Some((asked, grant)) if asked == id && !grant.is_empty() => api.grant(id.clone(), grant).await,
+                _ => Ok(()),
+            };
             let reload = this.update(cx, |this, cx| {
                 this.dev_errors.remove(&id);
                 this.failures.remove(&id);
+                if let Err(error) = granted {
+                    this.failures.insert(id.clone(), Failure { text: format!("{GRANT_FAILED}: {error}"), retry: None });
+                }
                 this.reload(cx)
             });
             if let Ok(reload) = reload {
@@ -764,7 +831,7 @@ impl ExtensionsStore {
         if self.start(id, Busy::Reload, cx).is_none() {
             return;
         }
-        let load = self.load_dev(folder, cx);
+        let load = self.load_dev(folder, None, cx);
         let id = id.to_owned();
         cx.spawn(async move |this, cx| {
             let loaded = load.await;
@@ -799,28 +866,76 @@ impl ExtensionsStore {
     }
 
     /// Installs the listed version, over the one that is there if any, and then the language servers
-    /// it needs.
+    /// it needs. Asks first if it requests permissions that the user hasn't been asked about.
     pub fn install(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.extension(id, cx).is_some_and(|one| one.baton_notice().is_some()) {
+        self.install_with(id, Permissions::default(), window, cx);
+    }
+
+    /// The same after the user has agreed to these permissions. Every install goes through here, so that none can be
+    /// done without the question.
+    fn install_with(&mut self, id: &str, agreed: Permissions, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(one) = self.extension(id, cx).filter(|_| self.api.is_some() && !self.busy.contains_key(id)) else { return };
+        if one.baton_notice().is_some() {
             return;
         }
-        let update = themes::installed(cx).iter().any(|one| one.manifest.id == id);
+        let wanted = match self.requested_in_list(id, cx) {
+            Ok(wanted) => wanted,
+            Err(error) => {
+                let text = format!("요청하는 권한을 읽을 수 없어서 설치하지 않았어요: {error}");
+                self.failures.insert(id.to_owned(), Failure { text, retry: None });
+                return cx.notify();
+            }
+        };
+        let url = registry_url(cx);
+        let installed = find_installed(id, cx);
+        let update = installed.is_some();
+        // What was allowed to an extension from elsewhere doesn't count for this one.
+        let same = installed.filter(|one| one.source == url || (is_default(&one.source) && is_default(&url)));
+        let granted = same.map(|one| Permissions::read_granted(&one.granted)).unwrap_or_default();
+        // One that the user has turned off isn't new; it stays off.
+        let known = same.and_then(|one| requested_by(one).ok()).unwrap_or_default();
+        let new = wanted.missing_from(&known.with(&granted).with(&agreed));
+        if !new.is_empty() {
+            let (store, id) = (cx.weak_entity(), id.to_owned());
+            let question = Question {
+                title: format!("‘{}’ 확장이 다음을 할 수 있게 허락할까요?", one.name),
+                lines: same.map(|_| "이번 업데이트에서 새로 필요해요.".to_owned()).into_iter().collect(),
+                wanted: new.clone(),
+                ok: if update { "허락하고 업데이트" } else { "허락하고 설치" },
+            };
+            let agreed = agreed.with(&new);
+            return question.ask(
+                move |window, cx| {
+                    let _ = store.update(cx, |store, cx| store.install_with(&id, agreed.clone(), window, cx));
+                },
+                window,
+                cx,
+            );
+        }
+        // Also what was allowed before: it is forgotten if the default list has moved to another address since.
+        let grant = granted.with(&agreed);
         let Some(api) = self.start(id, if update { Busy::Update } else { Busy::Install }, cx) else { return };
-        let work = api.install(registry_url(cx), id.to_owned());
+        let work = api.install(url, id.to_owned());
         let id = id.to_owned();
         cx.spawn_in(window, async move |this, cx| {
             let installed = work.await;
+            // Before it is read again, so that it starts with them.
+            let allowed = match installed.is_ok() && !grant.is_empty() {
+                true => api.grant(id.clone(), grant).await,
+                false => Ok(()),
+            };
             let mut read = Ok(());
             if installed.is_ok() {
                 let Ok(reload) = this.update(cx, |this, cx| this.reload(cx)) else { return };
                 read = reload.await;
             }
             let _ = this.update_in(cx, |this, window, cx| {
-                let (failed, retry) = match installed.is_ok() {
-                    true => ("설치한 확장의 상태를 읽지 못했어요", None),
-                    false => ("확장을 설치하지 못했어요", Some(Retry::Install)),
+                let (failed, retry) = match (&installed, &allowed) {
+                    (Err(_), _) => ("확장을 설치하지 못했어요", Some(Retry::Install)),
+                    (_, Err(_)) => (GRANT_FAILED, None),
+                    _ => ("설치한 확장의 상태를 읽지 못했어요", None),
                 };
-                if this.end(&id, installed.and(read), failed, retry, cx) {
+                if this.end(&id, installed.and(allowed).and(read), failed, retry, cx) {
                     if !update {
                         file_icons::select_if_default(&id, cx);
                     }
@@ -983,6 +1098,7 @@ mod tests {
             homepage: None,
             kinds: vec![lang_servers::KIND.into()],
             keywords: Some(vec!["rust".into(), ".rs".into(), "Cargo.toml".into()]),
+            permissions: None,
             files: Vec::new(),
         });
         let files = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();

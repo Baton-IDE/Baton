@@ -28,6 +28,7 @@ mod dev_script;
 mod dialog_keys;
 mod edition;
 mod ext_host;
+mod ext_permissions;
 mod ext_view;
 mod extension_page;
 mod extension_dev;

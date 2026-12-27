@@ -4,5 +4,6 @@
 pub mod host;
 pub mod manifest;
 pub mod page;
+pub mod permissions;
 pub mod protocol;
 pub mod template;

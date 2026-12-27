@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use baton_core::extensions::InstalledExtension;
+use baton_ext::{manifest::Contributions, permissions::Permissions};
 use gpui::{prelude::*, *};
 use gpui_component::{
     Disableable as _, Sizable as _, WindowExt as _,
@@ -15,6 +17,7 @@ use serde_json::Value;
 
 use crate::{
     ext_host::valid_ext_id,
+    ext_permissions::Question,
     prefs::Prefs,
     recent_folders::same_folder,
     shell_frame::Frame,
@@ -218,7 +221,7 @@ impl CreateDialog {
                 }
             };
             // From here on it goes to the end, also if the dialog was closed meanwhile.
-            let Ok(load) = cx.update(|_, cx| store.update(cx, |store, cx| store.load_dev(folder.clone(), cx))) else { return };
+            let Ok(load) = cx.update(|_, cx| store.update(cx, |store, cx| store.load_dev(folder.clone(), None, cx))) else { return };
             let loaded = load.await;
             let _ = cx.update(|window, cx| {
                 let _ = this.update(cx, |this, cx| this.close(window, cx));
@@ -343,14 +346,24 @@ fn pick(prompt: &'static str, cx: &App) -> impl Future<Output = Result<Option<St
     }
 }
 
-/// The id in the manifest of a folder. What is wrong with one that has none is said when it is loaded.
-fn read_id(folder: &str) -> Option<String> {
+/// What has to be known of the extension in a folder before it is loaded.
+struct Found {
+    id: String,
+    /// Empty also if they can't be read: then its page says what is wrong.
+    permissions: Permissions,
+}
+
+/// Reads the manifest of a folder. What is wrong with one that has no id is said when it is loaded.
+fn read_manifest(folder: &str) -> Option<Found> {
     let path = Path::new(folder).join("extension.json");
     if std::fs::metadata(&path).ok()?.len() > MAX_MANIFEST {
         return None;
     }
     let manifest: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    manifest["id"].as_str().map(str::to_owned)
+    let id = manifest["id"].as_str()?.to_owned();
+    let contributes = manifest["contributes"].as_object().map(Contributions::read);
+    let permissions = contributes.and_then(|read| read.ok().flatten()).map(|all| all.code.permissions).unwrap_or_default();
+    Some(Found { id, permissions })
 }
 
 /// Asks for the folder of an extension and loads it.
@@ -368,45 +381,43 @@ pub fn pick_and_load(frame: &Entity<Frame>, window: &mut Window, cx: &mut App) {
                 }
             };
             let read = folder.clone();
-            let id = cx.background_spawn(async move { read_id(&read) }).await;
-            let _ = cx.update(|window, cx| ask_and_load(&frame, folder, id, window, cx));
+            let found = cx.background_spawn(async move { read_manifest(&read) }).await;
+            let _ = cx.update(|window, cx| ask_and_load(&frame, folder, found, window, cx));
         })
         .detach();
 }
 
-/// Before the first folder it is said that its code runs, and always if an extension is replaced.
-fn ask_and_load(frame: &Entity<Frame>, folder: String, id: Option<String>, window: &mut Window, cx: &mut App) {
-    let replaced = id.and_then(|id| {
-        let one = themes::installed(cx).iter().find(|one| one.manifest.id == id)?;
-        let same = one.dev_folder().is_some_and(|from| same_folder(from, &folder));
-        (!same).then(|| format!("이미 설치된 ‘{}’ 확장을 이 폴더의 확장으로 바꿔요.", one.manifest.name))
-    });
+/// Before the first folder it is said that its code runs; and it is always asked if an extension is replaced or if
+/// something it requests isn't allowed yet.
+fn ask_and_load(frame: &Entity<Frame>, folder: String, found: Option<Found>, window: &mut Window, cx: &mut App) {
+    let installed = found.as_ref().and_then(|found| themes::installed(cx).iter().find(|one| one.manifest.id == found.id));
+    let same = |one: &&InstalledExtension| one.dev_folder().is_some_and(|from| same_folder(from, &folder));
+    let replaced = installed
+        .filter(|one| !same(one))
+        .map(|one| format!("이미 설치된 ‘{}’ 확장을 이 폴더의 확장으로 바꿔요.", one.manifest.name));
+    let granted = installed.filter(same).map(|one| Permissions::read_granted(&one.granted)).unwrap_or_default();
+    let wanted = found.as_ref().map(|found| found.permissions.missing_from(&granted)).unwrap_or_default();
+    let grant = found.map(|found| (found.id, granted.with(&wanted)));
     let first = Prefs::get(TOLD, cx) != Value::Bool(true);
-    let words: Vec<String> = first.then(|| RUNS_CODE.to_owned()).into_iter().chain(replaced).collect();
-    if words.is_empty() {
-        return load(frame, folder, window, cx);
+    let lines: Vec<String> = first.then(|| RUNS_CODE.to_owned()).into_iter().chain(replaced).collect();
+    if lines.is_empty() && wanted.is_empty() {
+        return load(frame, folder, grant, window, cx);
     }
-    let (frame, words) = (frame.clone(), SharedString::from(words.join("\n")));
-    window.open_alert_dialog(cx, move |dialog, _, _| {
-        let (frame, folder) = (frame.clone(), folder.clone());
-        dialog
-            .centered()
-            .title("이 폴더의 확장을 불러올까요?")
-            .description(words.clone())
-            .confirm()
-            .ok_text("불러오기")
-            .cancel_text("취소")
-            .on_ok(move |_, window, cx| {
-                Prefs::set(TOLD, Value::Bool(true), cx);
-                load(&frame, folder.clone(), window, cx);
-                true
-            })
-    });
+    let question = Question { title: "이 폴더의 확장을 불러올까요?".to_owned(), lines, wanted, ok: "불러오기" };
+    let frame = frame.clone();
+    question.ask(
+        move |window, cx| {
+            Prefs::set(TOLD, Value::Bool(true), cx);
+            load(&frame, folder.clone(), grant.clone(), window, cx);
+        },
+        window,
+        cx,
+    );
 }
 
-fn load(frame: &Entity<Frame>, folder: String, window: &mut Window, cx: &mut App) {
+fn load(frame: &Entity<Frame>, folder: String, grant: Option<(String, Permissions)>, window: &mut Window, cx: &mut App) {
     let (store, frame) = (frame.read(cx).extensions.clone(), frame.clone());
-    let load = store.update(cx, |store, cx| store.load_dev(folder, cx));
+    let load = store.update(cx, |store, cx| store.load_dev(folder, grant, cx));
     window
         .spawn(cx, async move |cx| {
             let loaded = load.await;

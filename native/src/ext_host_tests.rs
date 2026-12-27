@@ -39,6 +39,7 @@ struct FakeExtApi {
     folders: RefCell<Vec<Option<String>>>,
     calls: RefCell<Vec<CallRecord>>,
     replies: RefCell<Vec<(u64, Result<Value, String>)>>,
+    events: RefCell<Vec<(String, Value)>>,
 }
 
 impl FakeExtApi {
@@ -95,6 +96,10 @@ impl ExtHostApi for FakeExtApi {
     fn reply(&self, id: u64, result: Result<Value, String>) {
         self.replies.borrow_mut().push((id, result));
     }
+
+    fn event(&self, name: &str, data: Value) {
+        self.events.borrow_mut().push((name.to_owned(), data));
+    }
 }
 
 struct FakeClock {
@@ -137,6 +142,7 @@ fn todo_ext(enabled: bool) -> InstalledExtension {
         enabled,
         installed_at: 1,
         source: String::new(),
+        granted: Default::default(),
     }
 }
 
@@ -157,6 +163,7 @@ fn other_ext() -> InstalledExtension {
         enabled: true,
         installed_at: 1,
         source: String::new(),
+        granted: Default::default(),
     }
 }
 
@@ -824,4 +831,98 @@ fn logs_keep_their_lines_and_a_failed_start_is_logged_once(cx: &mut TestAppConte
     log("SyntaxError\n    at main.js:1:2\n", cx);
     stopped(&h, "SyntaxError", cx);
     assert_eq!(texts(cx).last().unwrap(), "SyntaxError\n    at main.js:1:2");
+}
+
+/// The dev extension requesting everything of Git and history, with this granted.
+fn granted_ext(at: u64, granted: Value) -> InstalledExtension {
+    let mut one = dev_ext(at);
+    one.manifest.contributes["code"]["permissions"] = json!({ "git.read": true, "history.read": true });
+    one.granted = granted.as_object().unwrap().clone();
+    one
+}
+
+#[gpui::test]
+fn a_changed_grant_restarts_what_runs_and_is_no_reload(cx: &mut TestAppContext) {
+    let git = json!({ "git.read": true });
+    let h = setup(Some("/ws"), vec![granted_ext(1, json!({}))], cx);
+    save(&h, granted_ext(1, git.clone()), cx);
+    assert_eq!(h.api.start_count("todo-ext"), 0, "an idle one stays so");
+
+    h.host.update(cx, |host, cx| host.set_visible([PageKey::side("todo-ext", "todos")].into(), cx));
+    started(&h, cx);
+    h.api.resolve_call(0, Ok(list_page(None, "예전")));
+    cx.run_until_parked();
+    // Something it doesn't request changes nothing.
+    save(&h, granted_ext(1, json!({ "git.read": true, "editor.active": true })), cx);
+    assert_eq!((h.api.start_count("todo-ext"), h.api.stops.borrow().len()), (1, 0));
+    save(&h, granted_ext(1, json!({})), cx);
+    assert_eq!((h.api.start_count("todo-ext"), h.api.stops.borrow().len()), (2, 1));
+    assert_eq!(side(&h, cx), (Some("예전".into()), false), "its page stays");
+    started(&h, cx);
+    // Also one that isn't on screen, and one from the registry.
+    h.host.update(cx, |host, cx| host.set_visible(HashSet::new(), cx));
+    save(&h, granted_ext(1, git.clone()), cx);
+    assert_eq!((h.api.start_count("todo-ext"), h.api.stops.borrow().len()), (3, 2));
+    assert!(h.host.read_with(cx, |host, _| host.logs("todo-ext").is_empty()));
+    started(&h, cx);
+
+    // One that has failed waits until it is needed, and one that is off stays off.
+    stopped(&h, "boom", cx);
+    save(&h, granted_ext(1, json!({})), cx);
+    save(&h, InstalledExtension { enabled: false, ..granted_ext(1, git.clone()) }, cx);
+    assert_eq!(h.api.start_count("todo-ext"), 3);
+    assert!(!h.host.read_with(cx, |host, _| host.logs("todo-ext").iter().any(|entry| entry.divider)));
+    save(&h, granted_ext(2, git.clone()), cx);
+    save(&h, granted_ext(3, git), cx);
+    assert!(h.host.read_with(cx, |host, _| host.logs("todo-ext").iter().any(|entry| entry.divider)), "a save is a reload");
+}
+
+#[gpui::test]
+fn the_file_in_front_is_answered_and_changes_are_told_to_running_extensions(cx: &mut TestAppContext) {
+    let h = setup(Some("/ws"), vec![todo_ext(true)], cx);
+    let code = h.frame.read_with(cx, |frame, _| frame.code.clone());
+    let show = |doc: Doc, cx: &mut TestAppContext| {
+        code.update(cx, |code, cx| code.open(doc, None, cx));
+        cx.run_until_parked();
+    };
+    let id = Cell::new(0);
+    let active = |cx: &mut TestAppContext| {
+        id.set(id.get() + 1);
+        let request = ExtEvent::Request { id: id.get(), ext: "todo-ext".into(), method: "editor.active".into(), params: json!({}) };
+        h.host.update(cx, |host, cx| host.on_event(request, cx));
+        h.api.reply_for(id.get()).unwrap().unwrap()
+    };
+    let told = || std::mem::take(&mut *h.api.events.borrow_mut());
+    assert_eq!(active(cx), Value::Null);
+    show(Doc::file("src/a.rs"), cx);
+    h.frame.update(cx, |frame, cx| frame.disk_changed(cx));
+    cx.run_until_parked();
+    assert!(told().is_empty(), "nothing runs");
+    let a = json!({ "path": "src/a.rs", "language": "rust" });
+    assert_eq!(active(cx), a);
+
+    h.host.update(cx, |host, cx| host.set_visible([PageKey::side("todo-ext", "todos")].into(), cx));
+    started(&h, cx);
+    show(Doc::file("notes"), cx);
+    let notes = json!({ "path": "notes", "language": null });
+    assert_eq!(told(), [("editor.changed".to_owned(), notes.clone())]);
+    assert_eq!(active(cx), notes);
+    show(Doc::file("notes"), cx);
+    assert!(told().is_empty(), "the same one");
+    // The page of an extension is no file, the changes of one are.
+    show(Doc::extension("todo-ext"), cx);
+    assert_eq!((told(), active(cx)), (vec![("editor.changed".to_owned(), Value::Null)], Value::Null));
+    show(Doc::diff("src/a.rs", false), cx);
+    assert_eq!((told(), active(cx)), (vec![("editor.changed".to_owned(), a.clone())], a));
+    code.update(cx, |code, cx| {
+        let docs: Vec<_> = code.docs().iter().map(|open| open.doc.clone()).collect();
+        code.close_now_many("/ws", &docs, None, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!((told(), active(cx)), (vec![("editor.changed".to_owned(), Value::Null)], Value::Null));
+
+    h.frame.update(cx, |frame, cx| frame.disk_changed(cx));
+    code.update(cx, |code, cx| code.disk_changed("/other", cx));
+    cx.run_until_parked();
+    assert_eq!(told(), [("files.changed".to_owned(), Value::Null)], "only of the open folder");
 }

@@ -5,6 +5,8 @@ use std::collections::HashSet;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::permissions::Permissions;
+
 /// The version of the interface this Baton offers.
 pub const API: u32 = 1;
 
@@ -16,6 +18,9 @@ pub struct CodeSpec {
     pub api: u32,
     /// The script's path in the extension's folder.
     pub main: String,
+    /// What it asks for; see there what it gets.
+    #[serde(default)]
+    pub permissions: Permissions,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]

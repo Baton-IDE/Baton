@@ -89,6 +89,9 @@ pub struct RegistryEntry {
     pub kinds: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keywords: Option<Vec<String>>,
+    /// What an extension with code requests, to be asked about before it is downloaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<Map<String, Value>>,
     pub files: Vec<RegistryFile>,
 }
 
@@ -106,6 +109,9 @@ pub struct InstalledExtension {
     pub enabled: bool,
     pub installed_at: u64,
     pub source: String,
+    /// What the user allows it to do, of what its manifest requests (`contributes.code.permissions`).
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub granted: Map<String, Value>,
 }
 
 /// Before the folder's path in [`InstalledExtension::source`]: an extension its author is working on.
@@ -124,6 +130,8 @@ struct StateEntry {
     enabled: bool,
     installed_at: u64,
     source: String,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    granted: Map<String, Value>,
 }
 
 type State = BTreeMap<String, StateEntry>;
@@ -447,14 +455,20 @@ fn place_files(root: &Path, id: &str, files: &[(String, Vec<u8>)]) -> Result<(),
     Ok(())
 }
 
-/// Notes that `id` was just installed from `source`; keeps whether it is enabled. Gives that and `installed_at`,
-/// which is always later than the last one: whoever runs the extension tells by it that the files are new.
-fn record_install(root: &Path, id: &str, source: &str) -> Result<(bool, u64), FsError> {
+/// Notes that `id` was just installed from `source`. Keeps whether it is enabled, and what was granted to the one from
+/// the same place: another one may only share the id. Its `installed_at` is always later than the last one: whoever
+/// runs the extension tells by it that the files are new.
+fn record_install(root: &Path, id: &str, source: &str) -> Result<StateEntry, FsError> {
     with_state(root, |state| {
-        let (enabled, last) = state.get(id).map_or((true, 0), |s| (s.enabled, s.installed_at));
-        let installed_at = now_ms().max(last.saturating_add(1));
-        state.insert(id.to_owned(), StateEntry { enabled, installed_at, source: source.to_owned() });
-        (enabled, installed_at)
+        let last = state.remove(id);
+        let entry = StateEntry {
+            enabled: last.as_ref().is_none_or(|s| s.enabled),
+            installed_at: now_ms().max(last.as_ref().map_or(0, |s| s.installed_at.saturating_add(1))),
+            source: source.to_owned(),
+            granted: last.filter(|s| s.source == source).map(|s| s.granted).unwrap_or_default(),
+        };
+        state.insert(id.to_owned(), entry.clone());
+        entry
     })
 }
 
@@ -486,9 +500,9 @@ async fn install_inner(root: PathBuf, app_version: String, url: String, id: Stri
     tokio::task::spawn_blocking(move || {
         let _installing = install_lock();
         place_files(&root, &entry.id, &files)?;
-        let (enabled, installed_at) = record_install(&root, &entry.id, &url)?;
+        let StateEntry { enabled, installed_at, source, granted } = record_install(&root, &entry.id, &url)?;
         dev::clear_sync_cache(&root, &entry.id);
-        Ok(InstalledExtension { manifest, enabled, installed_at, source: url })
+        Ok(InstalledExtension { manifest, enabled, installed_at, source, granted })
     })
     .await
     .map_err(|e| FsError::io(e.to_string()))?
@@ -515,6 +529,7 @@ pub(crate) fn list_inner(root: &Path) -> Vec<InstalledExtension> {
                     enabled: s.map(|s| s.enabled).unwrap_or(true),
                     installed_at: s.map(|s| s.installed_at).unwrap_or(0),
                     source: s.map(|s| s.source.clone()).unwrap_or_default(),
+                    granted: s.map(|s| s.granted.clone()).unwrap_or_default(),
                 });
             }
             Ok(_) => eprintln!("확장 {name}: id가 폴더 이름과 달라 건너뛰어요."),
@@ -551,6 +566,12 @@ fn uninstall_inner(root: &Path, id: &str) -> Result<(), FsError> {
     })
 }
 
+fn set_granted_inner(root: &Path, id: &str, granted: Map<String, Value>) -> Result<(), FsError> {
+    check_id(id)?;
+    let found = with_state(root, |state| state.get_mut(id).map(|entry| entry.granted = granted))?;
+    found.ok_or_else(|| FsError::not_found("설치된 확장을 찾을 수 없어요."))
+}
+
 fn set_enabled_inner(root: &Path, id: &str, enabled: bool) -> Result<(), FsError> {
     check_id(id)?;
     if !root.join(id).is_dir() {
@@ -559,7 +580,7 @@ fn set_enabled_inner(root: &Path, id: &str, enabled: bool) -> Result<(), FsError
     with_state(root, |s| {
         let now = now_ms();
         s.entry(id.to_string())
-            .or_insert(StateEntry { enabled, installed_at: now, source: String::new() })
+            .or_insert(StateEntry { enabled, installed_at: now, source: String::new(), granted: Map::new() })
             .enabled = enabled;
     })
 }
@@ -597,6 +618,12 @@ pub async fn ext_uninstall(core: &Core, id: String) -> Result<(), FsError> {
 pub async fn ext_set_enabled(core: &Core, id: String, enabled: bool) -> Result<(), FsError> {
     let root = extensions_root(core);
     blocking(move || set_enabled_inner(&root, &id, enabled)).await
+}
+
+/// Saves what the user allows an extension to do, instead of what was allowed before.
+pub async fn ext_set_granted(core: &Core, id: String, granted: Map<String, Value>) -> Result<(), FsError> {
+    let root = extensions_root(core);
+    blocking(move || set_granted_inner(&root, &id, granted)).await
 }
 
 pub async fn ext_list_installed(core: &Core) -> Result<Vec<InstalledExtension>, FsError> {
@@ -734,6 +761,7 @@ mod tests {
             homepage: None,
             kinds: vec!["languages".into()],
             keywords: None,
+            permissions: None,
             files: files
                 .iter()
                 .map(|(p, b)| RegistryFile { path: p.to_string(), sha256: sha256_hex(b), size: b.len() as u64 })

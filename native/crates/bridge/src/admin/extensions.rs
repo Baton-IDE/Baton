@@ -7,6 +7,7 @@ use baton_core::{
     extensions::{self, InstalledExtension, Registry},
     lang_servers::{self, ServerStatus},
 };
+use baton_ext::permissions::Permissions;
 
 use super::Admin;
 
@@ -73,6 +74,16 @@ impl Admin {
 
     pub fn installed_extensions(&self) -> impl Future<Output = Result<Vec<InstalledExtension>, String>> + Send + use<> {
         self.run(|stopped| stopped, |core| async move { extensions::ext_list_installed(&core).await.map_err(|e| e.message) })
+    }
+
+    /// Saves what the user allows an extension to do, instead of what was allowed before. Kept over updates from the
+    /// same place, and forgotten when it is uninstalled or comes from another one.
+    pub fn grant_extension(&self, id: String, granted: &Permissions) -> impl Future<Output = Result<(), String>> + Send + use<> {
+        let granted = granted.to_map();
+        self.run(
+            |stopped| stopped,
+            move |core| async move { extensions::ext_set_granted(&core, id, granted).await.map_err(|e| e.message) },
+        )
     }
 
     /// Reads one UTF-8 file from an installed extension (capped by core at 1 MB).
