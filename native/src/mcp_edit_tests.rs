@@ -52,12 +52,12 @@ fn failure(result: Result<Import, String>) -> String {
 #[test]
 fn names_are_checked() {
     assert!(!stdio_draft().errors(&["other".into()]).any());
-    assert_eq!(name_error("   ", &[]), "서버 이름을 입력해 주세요.");
-    assert!(name_error("bad name!", &[]).contains("영문"));
+    assert_eq!(name_error("   ", &[]), "Enter a server name.");
+    assert!(name_error("bad name!", &[]).contains("letters"));
     assert!(name_error(&"a".repeat(65), &[]).contains("64"));
     assert!(name_error("baton", &[]).contains("baton") && name_error("Baton", &[]).contains("baton"));
-    assert!(name_error("dup", &["dup"]).contains("이미"));
-    assert!(name_error("Dup", &["dup"]).contains("이미"), "core refuses these too");
+    assert!(name_error("dup", &["dup"]).contains("already"));
+    assert!(name_error("Dup", &["dup"]).contains("already"), "core refuses these too");
     assert_eq!(name_error(&("A_z-09".repeat(10) + "abcd"), &[]), "");
 }
 
@@ -68,8 +68,8 @@ fn commands_and_variables_are_checked() {
         let env = env.iter().map(|(name, value)| row(name, value)).collect();
         Draft { env, ..stdio_draft() }.errors(&[])
     };
-    assert!(env(&[("", "secret")]).pairs.unwrap().contains("환경 변수 이름"));
-    assert!(env(&[("TOKEN", "1"), ("TOKEN", "2")]).pairs.unwrap().contains("중복"));
+    assert!(env(&[("", "secret")]).pairs.unwrap().contains("environment variable name"));
+    assert!(env(&[("TOKEN", "1"), ("TOKEN", "2")]).pairs.unwrap().contains("same name"));
     assert!(!env(&[("TOKEN", "1"), ("token", "2")]).any());
     assert!(!env(&[("TOKEN", "1"), ("", "")]).any(), "an empty row is ignored");
 }
@@ -80,14 +80,14 @@ fn addresses_and_headers_are_checked() {
         assert!(!http_draft(url).errors(&[]).any(), "{url}");
     }
     let error = |url| http_draft(url).errors(&[]).url.unwrap_or_default();
-    assert_eq!(error(""), "서버 URL을 입력해 주세요.");
-    assert!(error("not-a-url").contains("형식"));
-    assert!(error("http://example.com/mcp").contains("localhost(127"));
-    assert!(error("ftp://example.com/mcp").starts_with("https"));
+    assert_eq!(error(""), "Enter the server URL.");
+    assert!(error("not-a-url").contains("valid URL"));
+    assert!(error("http://example.com/mcp").contains("localhost (127"));
+    assert!(error("ftp://example.com/mcp").starts_with("Only https"));
 
     let headers = |headers| Draft { headers, ..http_draft("https://a.test") }.errors(&[]).pairs.unwrap();
-    assert!(headers(vec![row("", "Bearer x")]).contains("헤더 이름"));
-    assert!(headers(vec![row("Authorization", "a"), row("authorization", "b")]).contains("중복"));
+    assert!(headers(vec![row("", "Bearer x")]).contains("header name"));
+    assert!(headers(vec![row("Authorization", "a"), row("authorization", "b")]).contains("same name"));
 }
 
 #[test]
@@ -155,21 +155,21 @@ fn what_cannot_be_imported_is_listed_with_the_reason() {
     }});
     let found = import(&text, &["existing".into()]).ok().unwrap();
     assert_eq!(names(&found), ["good"]);
-    let insecure = "http:// 주소는 localhost(127.0.0.1, ::1)에서만 사용할 수 있어요. 원격 서버는 https://를 사용해 주세요.";
+    let insecure = "http:// works only for localhost (127.0.0.1, ::1). Use https:// for remote servers.";
     assert_eq!(
         skipped(&found),
         [
-            ("legacy", "sse 서버는 아직 지원하지 않아요."),
+            ("legacy", "SSE servers aren't supported yet."),
             ("existing", TAKEN),
-            ("baton", "\"baton\"은 예약된 이름이라 가져올 수 없어요."),
+            ("baton", "“baton” is a reserved name, so it can't be imported."),
             ("bad name", BAD_NAME),
             ("insecure", insecure),
             ("GOOD", TAKEN),
-            ("pipe", "지원하지 않는 전송 방식(ws)이에요."),
-            ("nothing", "command 또는 url 항목이 필요해요."),
-            ("text", "서버 설정 형식이 올바르지 않아요."),
-            ("args", "args는 문자열 배열이어야 해요."),
-            ("env", "env 형식이 올바르지 않아요."),
+            ("pipe", "Unsupported transport (ws)."),
+            ("nothing", "A command or url field is required."),
+            ("text", "The server configuration isn't valid."),
+            ("args", "args must be an array of strings."),
+            ("env", "The env field isn't valid."),
         ]
     );
 }
@@ -179,7 +179,7 @@ fn texts_that_are_no_configuration_are_refused() {
     let error = |text| failure(import_text(text, Format::Json, &[]));
     assert!(!error("   ").is_empty());
     assert!(error("{invalid").contains("JSON"));
-    assert!(error("[]").contains("객체") && error("\"text\"").contains("객체"));
+    assert!(error("[]").contains("object") && error("\"text\"").contains("object"));
     assert!(error("{\"mcpServers\": []}").contains("mcpServers"));
     assert!(error("{\"mcp_servers\": []}").contains("mcp_servers"));
 }
@@ -194,7 +194,7 @@ fn the_shapes_of_vs_code_and_codex_are_imported() {
     let found = import(&code, &[]).ok().unwrap();
     assert!(found.servers[0] == stdio("fs", "npx", &["-y", "fs"], &[("ROOT", "/work")]));
     assert!(found.servers[1] == http("docs", "https://docs.example.com/mcp", &[("Authorization", "Bearer t")]));
-    assert_eq!(skipped(&found), [("legacy", "sse 서버는 아직 지원하지 않아요.")]);
+    assert_eq!(skipped(&found), [("legacy", "SSE servers aren't supported yet.")]);
 
     let codex = json!({ "mcp_servers": {
         "github": { "command": "npx", "env": { "GITHUB_TOKEN": "t", "RETRIES": 3, "RATE": 2.0, "VERBOSE": true }, "enabled": false },
@@ -211,8 +211,8 @@ fn the_shapes_of_vs_code_and_codex_are_imported() {
     assert_eq!(
         skipped(&found),
         [
-            ("api", "bearer_token_env_var는 아직 지원하지 않아요 · 헤더로 직접 넣어 주세요"),
-            ("more", "env_http_headers는 아직 지원하지 않아요 · 헤더 값을 직접 넣어 주세요"),
+            ("api", "bearer_token_env_var isn't supported yet · add it as a header"),
+            ("more", "env_http_headers isn't supported yet · enter the header values directly"),
         ]
     );
 }
@@ -227,7 +227,7 @@ fn toml_is_recognized_and_imported() {
     let text = "[mcp_servers.github]\ncommand = \"npx\"\nargs = [\"-y\", \"srv\"]\nenv = { GITHUB_TOKEN = \"t\" }";
     let found = import_text(text, Format::Auto, &["other".into()]).ok().unwrap();
     assert!(found.servers == [stdio("github", "npx", &["-y", "srv"], &[("GITHUB_TOKEN", "t")])]);
-    assert!(failure(import_text("= broken", Format::Toml, &[])).starts_with("올바른 TOML 형식이 아니에요"));
+    assert!(failure(import_text("= broken", Format::Toml, &[])).starts_with("The TOML isn't valid"));
     assert!(!failure(import_text("   ", Format::Auto, &[])).is_empty());
 }
 
@@ -253,8 +253,8 @@ fn the_agents_own_servers_are_grouped_and_compared() {
     assert_eq!(seen, [("Claude", &["~/.claude.json"][..], 2), ("Codex", &["~/.codex/config.toml"], 1), ("DeepSeek", &[], 1)]);
 
     let warning = |name| conflict_warning(name, &own, &support);
-    assert_eq!(warning("sentry").unwrap(), "Claude 설정에도 같은 이름이 있어요 · 중복으로 붙을 수 있어요");
-    assert_eq!(warning("github").unwrap(), "Claude, Codex 설정에도 같은 이름이 있어요 · 중복으로 붙을 수 있어요");
+    assert_eq!(warning("sentry").unwrap(), "Also in the Claude settings · it may be attached twice");
+    assert_eq!(warning("github").unwrap(), "Also in the Claude, Codex settings · it may be attached twice");
     assert!(warning("none").is_none());
 }
 
@@ -262,5 +262,5 @@ fn the_agents_own_servers_are_grouped_and_compared() {
 fn a_check_is_summed_up() {
     let tool = |name: &str| McpTool { name: name.into(), description: None };
     let result = McpCheckResult { ok: true, tools: vec![tool("read_file"), tool("list_dir")], elapsed_ms: 142, ..Default::default() };
-    assert_eq!(check_summary(&result), "연결됨 · 도구 2개 · 142ms");
+    assert_eq!(check_summary(&result), "Connected · Tools: 2 · 142ms");
 }

@@ -121,26 +121,26 @@ impl Admin {
 
 fn write_template(parent: &str, id: &str, name: &str) -> Result<String, String> {
     if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
-        return Err("확장 id는 영문 소문자, 숫자, '-'만 써서 1~64자로 입력해 주세요.".into());
+        return Err(t!("Enter an extension id of 1–64 lowercase letters, numbers, or “-”.").into());
     }
     let name = name.trim();
     if name.chars().any(char::is_control) || !(1..=60).contains(&name.chars().count()) {
-        return Err("확장 이름은 줄바꿈 없이 1~60자로 입력해 주세요.".into());
+        return Err(t!("Enter an extension name of 1–60 characters on one line.").into());
     }
     let parent = Path::new(parent);
     if !parent.is_absolute() || !parent.is_dir() {
-        return Err(format!("확장을 만들 폴더를 찾을 수 없어요: {}", parent.display()));
+        return Err(t!("Couldn't find the folder to create the extension in: {path}", path = parent.display()));
     }
     let target = parent.join(id);
     // Fails for anything that is there already, a broken link too.
     std::fs::create_dir(&target).map_err(|e| match e.kind() {
-        std::io::ErrorKind::AlreadyExists => format!("이름이 같은 폴더나 파일이 이미 있어요: {}", target.display()),
-        _ => format!("확장 폴더를 만들지 못했어요: {e}"),
+        std::io::ErrorKind::AlreadyExists => t!("A folder or file with this name already exists: {path}", path = target.display()),
+        _ => t!("Couldn't create the extension folder: {e}", e),
     })?;
     for (path, contents) in baton_ext::template::files(id, name) {
         if let Err(e) = std::fs::write(target.join(path), contents) {
             let _ = std::fs::remove_dir_all(&target);
-            return Err(format!("확장 파일을 쓰지 못했어요: {e}"));
+            return Err(t!("Couldn't write the extension file: {e}", e));
         }
     }
     Ok(target.to_string_lossy().into_owned())
@@ -176,7 +176,7 @@ mod tests {
         futures_executor::block_on(async {
             assert!(admin.fetch_registry(future_url.clone()).await.unwrap().extensions.iter().any(|e| e.id == "theme-nord"));
             let err = admin.install_extension(future_url, "theme-nord".into()).await.unwrap_err();
-            assert_eq!(err, "이 확장은 Baton 99.0.0 이상이 필요해요.");
+            assert_eq!(err, "This extension needs Baton 99.0.0 or later.");
 
             admin.install_extension(repo_url, "theme-nord".into()).await.unwrap();
             let raw = admin.read_extension_file("theme-nord".into(), "extension.json".into()).await.unwrap();

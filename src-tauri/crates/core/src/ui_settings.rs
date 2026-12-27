@@ -32,7 +32,7 @@ pub async fn save(core: &Core, values: BTreeMap<String, String>) -> Result<(), S
     let dir = core.config_dir().to_path_buf();
     core.spawn_blocking(move || save_in(&dir, values))
         .await
-        .map_err(|e| format!("화면 설정을 저장하지 못했어요: {e}"))?
+        .map_err(|e| t!("Couldn't save the appearance settings: {e}", e))?
 }
 
 fn save_in(dir: &Path, mut values: BTreeMap<String, String>) -> Result<(), String> {
@@ -44,13 +44,13 @@ fn save_in(dir: &Path, mut values: BTreeMap<String, String>) -> Result<(), Strin
     }
     let saved_at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
     let file = UiSettings { version: VERSION, saved_at, values };
-    let bytes = serde_json::to_vec_pretty(&file).map_err(|e| format!("화면 설정을 저장하지 못했어요: {e}"))?;
+    let bytes = serde_json::to_vec_pretty(&file).map_err(|e| t!("Couldn't save the appearance settings: {e}", e))?;
     if bytes.len() > MAX_BYTES {
-        return Err("화면 설정이 너무 커서 저장할 수 없어요. (최대 1MB)".to_string());
+        return Err(t!("The appearance settings are too large to save (1 MB at most).").to_string());
     }
     std::fs::create_dir_all(dir)
         .and_then(|()| write_atomic_bytes(&path, &bytes))
-        .map_err(|e| format!("화면 설정을 저장하지 못했어요: {e}"))
+        .map_err(|e| t!("Couldn't save the appearance settings: {e}", e))
 }
 
 #[cfg(test)]
@@ -126,7 +126,7 @@ mod tests {
         save_in(&dir, values(&[("baton.blame", "1")])).unwrap();
         let large = "x".repeat(MAX_BYTES);
         let error = save_in(&dir, values(&[("baton.launch", &large)])).unwrap_err();
-        assert!(error.contains("너무 커서"), "{error}");
+        assert!(error.contains("too large"), "{error}");
         assert_eq!(read(&dir)["values"], json!({ "baton.blame": "1" }));
         // Dropped keys don't count.
         save_in(&dir, values(&[("baton.blame", "0"), ("other.key", &large)])).unwrap();

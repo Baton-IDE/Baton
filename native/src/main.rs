@@ -3,6 +3,9 @@
 // No console window next to the app on Windows; debug builds keep it for their output.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+extern crate baton_i18n;
+
 mod about;
 mod bench;
 mod chat_banners;
@@ -21,6 +24,7 @@ mod code_text;
 mod code_view;
 mod code_words;
 mod commands;
+mod component_texts;
 mod composer;
 mod composer_menu;
 #[cfg(feature = "snapshot")]
@@ -54,7 +58,8 @@ mod history;
 mod history_panel;
 mod import_dialog;
 mod import_offer;
-mod korean;
+mod language;
+mod language_offer;
 mod lsp;
 mod mcp_edit;
 mod move_in;
@@ -115,6 +120,7 @@ mod viewer;
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--extension-host") {
+        baton_ext::host::install_language();
         baton_ext::host::run();
     }
     #[cfg(target_os = "macos")]

@@ -1,4 +1,4 @@
-//! The bottom panel's own tabs and what 활동 and 로그 show; 터미널 is in `terminal_panel.rs`.
+//! The bottom panel's own tabs and what Activity and Log show; Terminal is in `terminal_panel.rs`.
 //!
 //! [`PanelHead`] is the row of tabs, [`PanelPage`] the body of the other two. The page makes the view
 //! of a tab when that tab is shown and drops it afterwards, so a hidden one costs nothing.
@@ -98,10 +98,10 @@ impl Render for PanelHead {
         let tabs = PanelTab::ALL.map(|tab| {
             let (active, disabled) = (tab == self.tab, tab.needs_chat() && !self.started);
             let label = match tab {
-                PanelTab::Terminal => "터미널",
-                PanelTab::Activity => "활동",
-                PanelTab::Logs => "로그",
-                PanelTab::Problems => "문제",
+                PanelTab::Terminal => t!("Terminal"),
+                PanelTab::Activity => t!("Activity"),
+                PanelTab::Logs => t!("Log"),
+                PanelTab::Problems => t!("Problems"),
             };
             div()
                 .id(tab.id())
@@ -132,7 +132,7 @@ impl Render for PanelHead {
         });
         let close = icon_button("close-panel", IconName::Close, 14., 26., cx)
             .cursor_pointer()
-            .named("하단 패널 닫기")
+            .named(t!("Close bottom panel"))
             .on_click(cx.listener(|this, _, _, cx| this.frame.update(cx, Frame::toggle_panel)));
         div()
             .flex()
@@ -147,7 +147,7 @@ impl Render for PanelHead {
     }
 }
 
-// ---- 활동 and 로그 ----
+// ---- Activity and Log ----
 
 enum Shown {
     /// The tab isn't on screen.
@@ -233,7 +233,7 @@ impl Render for PanelPage {
                 .p(px(24.))
                 .text_size(text(13.))
                 .text_color(t.muted)
-                .child("표시할 대화가 없어요."),
+                .child(t!("No chat to show.")),
             Shown::Activity { view, .. } => page.child(view.clone()),
             Shown::Logs(view) => page.child(view.clone()),
             Shown::Problems(view) => page.child(view.clone()),
@@ -253,7 +253,7 @@ struct ActivityView {
     /// The transcript's items that are tool calls, and how many items were looked at.
     tools: Vec<usize>,
     items: usize,
-    /// How often "더 보기" was pressed in the expanded calls, and what they show; by item.
+    /// How often "Show more" was pressed in the expanded calls, and what they show; by item.
     open: HashMap<usize, (usize, Option<Rc<Details>>)>,
     list: ListState,
     font_sizes: (Pixels, Pixels),
@@ -387,7 +387,7 @@ impl Render for ActivityView {
         let page = div().id("activity").relative().size_full();
         if self.tools.is_empty() {
             let text = div().pt(px(42.)).text_center().text_color(tokens(cx).muted);
-            return page.child(text.child("아직 실행된 도구가 없어요."));
+            return page.child(text.child(t!("No tools have run yet.")));
         }
         let this = cx.entity();
         let rows = list(self.list.clone(), move |row, _, cx| this.update(cx, |this, cx| this.row(row, cx)));
@@ -592,7 +592,7 @@ impl LogsView {
         let t = tokens(cx);
         let log = self.log(cx);
         let line = row + self.dropped;
-        let text = log.get(row).map_or_else(|| "로그 없음".into(), |text| SharedString::from(text.clone()));
+        let text = log.get(row).map_or_else(|| t!("No log").into(), |text| SharedString::from(text.clone()));
         let marked = self.selected().filter(|range| (range.start.0..=range.end.0).contains(&line)).map(|range| {
             let start = if line == range.start.0 { range.start.1 } else { 0 };
             start..if line == range.end.0 { range.end.1 } else { text.len() }

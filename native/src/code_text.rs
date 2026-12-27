@@ -276,9 +276,9 @@ pub fn format_chat_snippet(path: &str, text: &str, selection: Range<usize>) -> S
     let start_line = start_row + 1;
     let end_line = end_row + 1;
     let header = if start_line == end_line {
-        format!("`{path}` {start_line}번째 줄")
+        t!("`{path}` line {start_line}", path, start_line)
     } else {
-        format!("`{path}` {start_line}-{end_line}번째 줄")
+        t!("`{path}` lines {start_line}-{end_line}", path, start_line, end_line)
     };
     if end_line - start_line + 1 > MAX_CHAT_SNIPPET_LINES {
         return header;
@@ -339,12 +339,12 @@ fn ago(then: i64, now: i64) -> String {
     const HOUR: i64 = 3600;
     const DAY: i64 = 24 * HOUR;
     match now - then {
-        ..60 => "방금".into(),
-        s @ ..HOUR => format!("{}분 전", s / 60),
-        s @ ..DAY => format!("{}시간 전", s / HOUR),
-        s if s < 30 * DAY => format!("{}일 전", s / DAY),
-        s if s < 365 * DAY => format!("{}개월 전", s / (30 * DAY)),
-        s => format!("{}년 전", s / (365 * DAY)),
+        ..60 => t!("now").into(),
+        s @ ..HOUR => tn!(s / 60, "{n} minute ago", "{n} minutes ago"),
+        s @ ..DAY => tn!(s / HOUR, "{n} hour ago", "{n} hours ago"),
+        s if s < 30 * DAY => tn!(s / DAY, "{n} day ago", "{n} days ago"),
+        s if s < 365 * DAY => tn!(s / (30 * DAY), "{n} month ago", "{n} months ago"),
+        s => tn!(s / (365 * DAY), "{n} year ago", "{n} years ago"),
     }
 }
 
@@ -475,7 +475,7 @@ mod tests {
             is_uncommitted,
         };
         let hunks = [hunk(1, false), hunk(3, true)];
-        assert_eq!(blame_line(&hunks, 2, 1000 + 7300).as_deref(), Some("Kim · 2시간 전 · Fix"));
+        assert_eq!(blame_line(&hunks, 2, 1000 + 7300).as_deref(), Some("Kim · 2 hours ago · Fix"));
         assert_eq!(blame_line(&hunks, 3, 2000), None);
         assert_eq!(blame_line(&hunks, 9, 2000), None);
     }
@@ -510,29 +510,29 @@ mod tests {
         // Single line from collapsed cursor.
         assert_eq!(
             format_chat_snippet("src/a.rs", code, 0..0),
-            "`src/a.rs` 1번째 줄\n```rust\nfn a() {\n```"
+            "`src/a.rs` line 1\n```rust\nfn a() {\n```"
         );
         // Backticks inside selection lengthen fence beyond longest run.
         let line2_start = code.find("    let").unwrap();
         assert_eq!(
             format_chat_snippet("src/a.rs", code, line2_start..line2_start),
-            "`src/a.rs` 2번째 줄\n````rust\n    let s = \"```\";\n````"
+            "`src/a.rs` line 2\n````rust\n    let s = \"```\";\n````"
         );
         // Multi-line selection ending at col 0 of next line excludes that line.
         assert_eq!(
             format_chat_snippet("src/a.rs", code, 0..code.len()),
-            "`src/a.rs` 1-3번째 줄\n````rust\nfn a() {\n    let s = \"```\";\n}\n````"
+            "`src/a.rs` lines 1-3\n````rust\nfn a() {\n    let s = \"```\";\n}\n````"
         );
         // Unknown language leaves fence tag empty.
         assert_eq!(
             format_chat_snippet("README.unknown", "hello\nworld", 0..11),
-            "`README.unknown` 1-2번째 줄\n```\nhello\nworld\n```"
+            "`README.unknown` lines 1-2\n```\nhello\nworld\n```"
         );
         // Exactly 300 lines includes code; 301 lines sends only the reference line.
         let lines_300: String = (1..=300).map(|n| format!("line {n}\n")).collect();
         assert!(format_chat_snippet("a.rs", &lines_300, 0..lines_300.len()).contains("```rust\n"));
         let lines_301: String = (1..=301).map(|n| format!("line {n}\n")).collect();
-        assert_eq!(format_chat_snippet("a.rs", &lines_301, 0..lines_301.len()), "`a.rs` 1-301번째 줄");
+        assert_eq!(format_chat_snippet("a.rs", &lines_301, 0..lines_301.len()), "`a.rs` lines 1-301");
 
         // Appending preserves typed text with one blank line between.
         assert_eq!(append_chat_text("", "SNIP"), "SNIP");

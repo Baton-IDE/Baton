@@ -36,13 +36,13 @@ fn turn_text(turn: &TurnStats) -> String {
     let mut text = format!("{:.1}s", turn.duration_ms as f64 / 1000.);
     if let Some(output) = turn.output_tokens {
         let input = fmt_tokens(turn.input_tokens.unwrap_or(0));
-        text += &format!(" · 입력 {input} · 출력 {}", fmt_tokens(output));
+        text += &t!(" · {input} in · {output} out", input, output = fmt_tokens(output));
     }
     text
 }
 
 fn quota_text(entry: &QuotaEntry, now: u64) -> String {
-    let used = entry.utilization.map(|percent| format!("{}% 사용", percent.round()));
+    let used = entry.utilization.map(|percent| t!("{percent}% used", percent = percent.round()));
     let reset = entry.resets_at.map(|at| fmt_reset_remaining(at, now));
     [used, reset, entry.detail.clone()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
@@ -105,9 +105,9 @@ impl Usage {
         };
         let warning = (full >= CONTEXT_WARN).then(|| {
             let percent = (full * 100.).round();
-            let mut text = format!("컨텍스트가 {percent}% 찼어요. 더 차면 에이전트가 앞부분을 자동으로 요약해요.");
+            let mut text = t!("Context is {percent}% full. When it fills up further, the agent summarizes the earlier part automatically.", percent);
             if self.compact {
-                text += " 지금 정리하려면 입력창에 /compact를 보내세요.";
+                text += t!(" To summarize now, send /compact in the message box.");
             }
             div()
                 .mt(px(2.))
@@ -126,28 +126,28 @@ impl Usage {
             let unit = if cost.currency == "USD" { "$".to_owned() } else { format!("{} ", cost.currency) };
             let value = div()
                 .id("usage-cost")
-                .tooltip(tip("에이전트가 API 단가로 환산한 값이에요. 구독 요금과는 달라요."))
+                .tooltip(tip(t!("The agent's estimate at API prices. It isn't what a subscription costs.")))
                 .child(format!("≈ {unit}{:.2}", cost.amount));
-            row("예상 비용", value.into_any_element())
+            row(t!("Estimated cost"), value.into_any_element())
         });
         let chat = body(true)
-            .child(head("이 대화".into()))
-            .child(row("컨텍스트", context.into_any_element()))
+            .child(head(t!("This chat").into()))
+            .child(row(t!("Context"), context.into_any_element()))
             .children(warning)
-            .children(self.turn.as_ref().map(|turn| row("마지막 응답", turn_text(turn).into_any_element())))
+            .children(self.turn.as_ref().map(|turn| row(t!("Last response"), turn_text(turn).into_any_element())))
             .children(cost);
 
         let none = match &self.entries {
-            None => Some("아직 받은 계정 사용량이 없어요. 이 에이전트가 지원하면 응답 후에 표시돼요."),
-            Some(entries) if entries.is_empty() => Some("표시할 한도 정보가 없어요."),
+            None => Some(t!("No account usage yet. If this agent reports it, it appears after a response.")),
+            Some(entries) if entries.is_empty() => Some(t!("No limit information to show.")),
             Some(_) => None,
         };
         let now = now_ms();
         let quotas = self.entries.iter().flatten().map(|entry| {
             let (label, color) = match entry.status {
-                QuotaStatus::Ok => ("정상", t.ok),
-                QuotaStatus::Warning => ("주의", t.warn),
-                QuotaStatus::Limited => ("한도 도달", t.danger),
+                QuotaStatus::Ok => (t!("Normal"), t.ok),
+                QuotaStatus::Warning => (t!("Near limit"), t.warn),
+                QuotaStatus::Limited => (t!("Limit reached"), t.danger),
             };
             let line = div().flex().justify_between().child(entry.label.clone());
             div()
@@ -158,7 +158,7 @@ impl Usage {
                 .child(small(quota_text(entry, now)))
         });
         let account = body(false)
-            .child(head(format!("{} 계정", self.account)))
+            .child(head(t!("{account} account", account = self.account)))
             .children(self.identity.clone().map(|identity| small(identity).mt(px(-2.)).mb(px(6.))))
             .children(none.map(|text| small(text.into())))
             .children(quotas);
@@ -179,7 +179,7 @@ pub fn usage_ring(store: &Store, session: &Session, cx: &App) -> Popover {
     let full = ratio(usage.context.as_ref());
     let alert = usage.entries.iter().flatten().any(|entry| entry.status != QuotaStatus::Ok);
     let color = if full > CONTEXT_WARN || alert { t.warn } else { t.accent };
-    let mut trigger = Trigger::new("composer-usage").relative().size(px(28.)).justify_center().rounded(px(8.)).named("사용량");
+    let mut trigger = Trigger::new("composer-usage").relative().size(px(28.)).justify_center().rounded(px(8.)).named(t!("Usage"));
     trigger.hovered = Some((t.hover.into(), t.text.into()));
     let dot = div().absolute().top(px(3.)).right(px(3.)).size(px(6.)).rounded(px(3.)).bg(t.warn);
     let trigger = trigger.child(ring(full, t.surface_3, color)).when(alert, |d| d.child(dot));
@@ -231,7 +231,7 @@ mod tests {
         let turn: TurnStats = serde_json::from_str(r#"{ "durationMs": 2440 }"#).unwrap();
         assert_eq!(turn_text(&turn), "2.4s");
         let turn = TurnStats { input_tokens: Some(1200), output_tokens: Some(300), ..turn };
-        assert_eq!(turn_text(&turn), "2.4s · 입력 1.2K · 출력 300");
+        assert_eq!(turn_text(&turn), "2.4s · 1.2K in · 300 out");
 
         let entry = QuotaEntry {
             id: "5h".into(),
@@ -241,6 +241,6 @@ mod tests {
             resets_at: Some(1000 + 2 * 3_600_000),
             detail: Some("Max".into()),
         };
-        assert_eq!(quota_text(&entry, 1000), "42% 사용 · 2시간 뒤 초기화 · Max");
+        assert_eq!(quota_text(&entry, 1000), "42% used · Resets in 2h · Max");
     }
 }

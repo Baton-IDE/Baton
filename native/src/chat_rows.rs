@@ -1,7 +1,7 @@
 //! Which rows a conversation is shown as. Pure logic.
 //!
 //! Every turn is flattened into rows (message, process header, one row per step, answer, …), so an
-//! expanded "작업 과정" with hundreds of tool calls stays virtualised too.
+//! expanded "Work steps" with hundreds of tool calls stays virtualised too.
 
 use std::{collections::HashMap, ops::Range};
 
@@ -19,7 +19,7 @@ pub enum Row {
     Tasks(usize),
     Answer(usize),
     Notice(usize, usize),
-    /// "응답 중…": the agent works and has nothing to show yet.
+    /// "Responding…": the agent works and has nothing to show yet.
     Typing(usize),
     /// The permission requests and questions that wait, at the end of the transcript.
     Pending,

@@ -24,15 +24,15 @@ use crate::{
 
 actions!(baton_import, [OpenImport]);
 
-const TITLE: &str = "기존 Baton에서 가져오기";
+const TITLE: &str = mark!("Import from the previous Baton");
 const EXPLANATION: &str = if edition::SHIPPING {
     // This app took the old one's place: there is no second app to go on in.
-    "원본은 그대로 두고 복사해요."
+    mark!("This makes copies; the originals stay as they are.")
 } else {
-    "원본은 그대로 두고 복사해요. 가져온 대화를 두 앱에서 동시에 이어 가면 내용이 섞일 수 있으니 한쪽에서만 이어 가 주세요."
+    mark!("This makes copies; the originals stay as they are. Continuing an imported chat in both apps can mix up its contents, so continue it in only one.")
 };
-const LEFT_OUT: &str = "두 앱에서 모두 이어 쓴 대화는 가져오지 않아요.";
-const NOTHING: &str = "가져올 새 대화가 없어요.";
+const LEFT_OUT: &str = mark!("Chats continued in both apps aren't imported.");
+const NOTHING: &str = mark!("No new chats to import.");
 const ROW_HEIGHT: Pixels = px(32.);
 
 enum Stage {
@@ -89,7 +89,7 @@ pub fn open(frame: &Entity<Frame>, window: &mut Window, cx: &mut App) {
         let (confirmed, closed) = (shown.clone(), shown.clone());
         dialog
             .w(px(560.))
-            .title(TITLE)
+            .title(baton_i18n::text(TITLE))
             .child(shown.clone())
             .on_ok(move |_, window, cx| {
                 confirmed.update(cx, |view, cx| view.confirm(window, cx));
@@ -107,17 +107,19 @@ fn can_choose(folder: &FolderPreview) -> bool {
     folder.new + folder.updated > 0
 }
 
-/// "새 대화 12개 · 업데이트 3개"
+/// "12 new chats · 3 updated"
 fn counts(folder: &FolderPreview) -> String {
-    let parts = [("새 대화", folder.new), ("업데이트", folder.updated), ("제외", folder.diverged)];
-    let parts = parts.iter().filter(|(_, n)| *n > 0).map(|(name, n)| format!("{name} {n}개"));
-    parts.collect::<Vec<_>>().join(" · ")
+    let new = (folder.new > 0).then(|| tn!(folder.new, "{n} new chat", "{n} new chats"));
+    let updated = (folder.updated > 0).then(|| tn!(folder.updated, "{n} updated", "{n} updated"));
+    let left_out = (folder.diverged > 0).then(|| tn!(folder.diverged, "{n} left out", "{n} left out"));
+    [new, updated, left_out].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
-/// "계정 2개, 팀 1개", if there are any.
+/// "2 accounts, 1 team", if there are any.
 fn extras(accounts: usize, teams: usize) -> Option<String> {
-    let parts = [("계정", accounts), ("팀", teams)].into_iter().filter(|(_, n)| *n > 0);
-    let parts: Vec<_> = parts.map(|(name, n)| format!("{name} {n}개")).collect();
+    let accounts = (accounts > 0).then(|| tn!(accounts, "{n} account", "{n} accounts"));
+    let teams = (teams > 0).then(|| tn!(teams, "{n} team", "{n} teams"));
+    let parts: Vec<_> = [accounts, teams].into_iter().flatten().collect();
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
@@ -128,15 +130,15 @@ pub fn outcome(done: &Imported) -> (String, Vec<String>) {
     let extras = extras(done.accounts, done.teams);
     let mut more = Vec::new();
     let title = match (chats, extras) {
-        (0, None) => "가져온 대화가 없어요.".into(),
-        (0, Some(extras)) => format!("{extras}를 가져왔어요."),
+        (0, None) => t!("No chats were imported.").into(),
+        (0, Some(extras)) => t!("Imported {extras}.", extras),
         (n, extras) => {
-            more.extend(extras.map(|extras| format!("{extras}도 함께 가져왔어요.")));
-            format!("대화 {n}개를 가져왔어요.")
+            more.extend(extras.map(|extras| t!("Also imported {extras}.", extras)));
+            tn!(n, "Imported {n} chat.", "Imported {n} chats.")
         }
     };
     if left_out > 0 {
-        more.push(format!("대화 {left_out}개는 두 앱에서 모두 이어 썼거나 지금 열려 있어서 건너뛰었어요."));
+        more.push(tn!(left_out, "Skipped {n} chat that was continued in both apps or is open now.", "Skipped {n} chats that were continued in both apps or are open now."));
     }
     (title, more)
 }
@@ -147,7 +149,7 @@ pub fn note(result: &Result<Imported, String>) -> Notification {
         Ok(done) if done.failed.is_empty() => Notification::success(outcome(done).0),
         Ok(done) => {
             let failed = done.failed.len();
-            Notification::warning(format!("{} 가져오지 못한 항목이 {failed}개 있어요.", outcome(done).0))
+            Notification::warning(tn!(failed, "{title} Couldn't import {n} item.", "{title} Couldn't import {n} items.", title = outcome(done).0))
         }
         Err(error) => Notification::error(error.clone()),
     }
@@ -217,13 +219,13 @@ impl ImportDialog {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("폴더 추가".into()),
+            prompt: Some(t!("Add folder").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let path = match picked.await {
                 Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
                 Ok(Err(error)) => {
-                    let message = format!("폴더 선택 창을 열 수 없어요: {error}");
+                    let message = t!("Couldn't open the folder picker: {error}", error);
                     let _ = cx.update(|window, cx| toast::push(window, Notification::error(message), cx));
                     return;
                 }
@@ -241,7 +243,7 @@ impl ImportDialog {
             return;
         }
         let Ok(path) = path.into_os_string().into_string() else {
-            self.note = Some("폴더 이름에 읽을 수 없는 글자가 있어서 추가할 수 없어요.".into());
+            self.note = Some(t!("Couldn't add the folder: its name has unreadable characters.").into());
             return cx.notify();
         };
         self.unchecked.remove(&path);
@@ -256,7 +258,7 @@ impl ImportDialog {
     fn empty_folder(&self) -> Option<String> {
         let path = self.also.last()?;
         let found = self.found.folders.iter().any(|folder| &folder.path == path);
-        (!found).then(|| format!("‘{}’ 폴더에는 가져올 대화가 없어요.", base_name(path)))
+        (!found).then(|| t!("No chats to import in the “{name}” folder.", name = base_name(path)))
     }
 
     fn is_checked(&self, folder: &FolderPreview) -> bool {
@@ -368,7 +370,7 @@ impl ImportDialog {
             .flex_none()
             .text_size(text(12.))
             .text_color(if can_choose(folder) { t.text_2 } else { t.muted })
-            .when(folder.diverged > 0, |counts| counts.tooltip(tip(LEFT_OUT)))
+            .when(folder.diverged > 0, |counts| counts.tooltip(tip(baton_i18n::text(LEFT_OUT))))
             .child(counts(folder));
         div()
             .debug_selector(move || format!("import-row-{at}"))
@@ -394,7 +396,7 @@ impl ImportDialog {
             div().px(px(13.)).child(
                 Checkbox::new("import-all")
                     .debug_selector(|| "import-all".into())
-                    .label("모두 선택")
+                    .label(t!("Select all"))
                     .checked(checked == usable)
                     .indeterminate(checked > 0 && checked < usable)
                     .disabled(locked)
@@ -425,9 +427,9 @@ impl ImportDialog {
             .children(all)
             .children(list)
             .when(usable == 0, |column| {
-                column.child(div().debug_selector(|| "import-nothing".into()).child(NOTHING))
+                column.child(div().debug_selector(|| "import-nothing".into()).child(baton_i18n::text(NOTHING)))
             })
-            .children(extras.map(|extras| muted(format!("{extras}도 함께 가져와요.").into())))
+            .children(extras.map(|extras| muted(t!("Also imports {extras}.", extras).into())))
             .children(self.note.clone().or_else(|| self.empty_folder().map(Into::into)).map(muted))
     }
 
@@ -439,7 +441,7 @@ impl ImportDialog {
                 .debug_selector(|| "import-copy".into())
                 .ghost()
                 .small()
-                .label("복사")
+                .label(t!("Copy"))
                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())));
             let lines = done.failed.iter().map(|line| div().flex_none().child(line.clone()));
             div()
@@ -452,7 +454,7 @@ impl ImportDialog {
                         .items_center()
                         .justify_between()
                         .text_color(t.danger)
-                        .child(format!("가져오지 못한 항목 {}개", done.failed.len()))
+                        .child(tn!(done.failed.len(), "{n} item not imported", "{n} items not imported"))
                         .child(copy),
                 )
                 .child(
@@ -496,19 +498,19 @@ impl ImportDialog {
         };
         let row = div().flex().items_center().justify_end().gap(px(8.));
         match self.stage {
-            Stage::Searching => row.child(close("취소", cx)),
-            Stage::NoSource | Stage::Done(_) => row.child(main("닫기", cx)),
+            Stage::Searching => row.child(close(t!("Cancel"), cx)),
+            Stage::NoSource | Stage::Done(_) => row.child(main(t!("Close"), cx)),
             Stage::Choosing => {
                 let add = Button::new("import-add")
                     .debug_selector(|| "import-add".into())
                     .ghost()
-                    .label("다른 폴더 추가…")
+                    .label(t!("Add another folder…"))
                     .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx)));
-                let import = main("가져오기", cx).disabled(!self.can_import());
-                row.child(add).child(div().flex_1()).child(close("취소", cx)).child(import)
+                let import = main(t!("Import"), cx).disabled(!self.can_import());
+                row.child(add).child(div().flex_1()).child(close(t!("Cancel"), cx)).child(import)
             }
-            Stage::Copying => row.child(close("닫기", cx)).child(main("가져오는 중…", cx).loading(true)),
-            Stage::Failed(_) => row.child(close("닫기", cx)).child(main("다시 시도", cx)),
+            Stage::Copying => row.child(close(t!("Close"), cx)).child(main(t!("Importing…"), cx).loading(true)),
+            Stage::Failed(_) => row.child(close(t!("Close"), cx)).child(main(t!("Try again"), cx)),
         }
     }
 }
@@ -529,9 +531,9 @@ impl Render for ImportDialog {
                 .py(px(12.))
                 .text_color(t.muted)
                 .child(Spinner::new().small())
-                .child("대화를 찾고 있어요…"),
+                .child(t!("Looking for chats…")),
             Stage::NoSource => {
-                div().debug_selector(|| "import-no-source".into()).child("이 컴퓨터에서 기존 Baton을 찾지 못했어요.")
+                div().debug_selector(|| "import-no-source".into()).child(t!("Couldn't find the previous Baton on this computer."))
             }
             Stage::Choosing => self.choices(height, false, &t, cx),
             Stage::Copying => self.choices(height, true, &t, cx),
@@ -548,7 +550,7 @@ impl Render for ImportDialog {
             .gap(px(14.))
             .text_size(text(13.))
             .text_color(t.text)
-            .when(explain, |view| view.child(div().text_color(t.muted).line_height(relative(1.5)).child(EXPLANATION)))
+            .when(explain, |view| view.child(div().text_color(t.muted).line_height(relative(1.5)).child(baton_i18n::text(EXPLANATION))))
             .child(body)
             .child(self.buttons(cx))
     }
@@ -628,20 +630,20 @@ mod tests {
 
     #[test]
     fn counts_and_results_are_told_in_words() {
-        assert_eq!(counts(&counted("/a", 12, 3, 0)), "새 대화 12개 · 업데이트 3개");
-        assert_eq!(counts(&counted("/a", 0, 0, 2)), "제외 2개");
-        assert_eq!(extras(2, 1).as_deref(), Some("계정 2개, 팀 1개"));
+        assert_eq!(counts(&counted("/a", 12, 3, 0)), "12 new chats · 3 updated");
+        assert_eq!(counts(&counted("/a", 0, 0, 2)), "2 left out");
+        assert_eq!(extras(2, 1).as_deref(), Some("2 accounts, 1 team"));
         assert_eq!(extras(0, 0), None);
 
         let done = Imported { folders: vec![counted("/a", 12, 3, 0)], ..Imported::default() };
-        assert_eq!(outcome(&done), ("대화 15개를 가져왔어요.".into(), vec![]));
+        assert_eq!(outcome(&done), ("Imported 15 chats.".into(), vec![]));
         let done = Imported { folders: vec![counted("/a", 1, 0, 2)], accounts: 1, ..Imported::default() };
         let (title, more) = outcome(&done);
-        assert_eq!(title, "대화 1개를 가져왔어요.");
-        assert_eq!(more[0], "계정 1개도 함께 가져왔어요.");
-        assert!(more[1].starts_with("대화 2개는"));
-        assert_eq!(outcome(&Imported { teams: 2, ..Imported::default() }).0, "팀 2개를 가져왔어요.");
-        assert_eq!(outcome(&Imported::default()).0, "가져온 대화가 없어요.");
+        assert_eq!(title, "Imported 1 chat.");
+        assert_eq!(more[0], "Also imported 1 account.");
+        assert!(more[1].starts_with("Skipped 2 chats"));
+        assert_eq!(outcome(&Imported { teams: 2, ..Imported::default() }).0, "Imported 2 teams.");
+        assert_eq!(outcome(&Imported::default()).0, "No chats were imported.");
     }
 
     #[gpui::test]

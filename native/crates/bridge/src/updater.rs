@@ -21,11 +21,11 @@ use cargo_packager_updater::{Config, Error, RemoteRelease, Update, UpdateFormat}
 const PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU5OUU4Qzk0ODc4MkU1QjIKUldTeTVZS0hsSXllV1UwU3BQdDk5VFBXTXY4NnlqME5TUXplU2tvUUhqQndIak1ob2NKd3ltTFAK";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 
-const NOT_CHECKED: &str = "업데이트를 확인하지 못했어요.";
-const BAD_MANIFEST: &str = "업데이트 정보를 읽지 못했어요.";
-const NOT_DOWNLOADED: &str = "새 버전을 내려받지 못했어요.";
-const NOT_INSTALLED: &str = "새 버전을 설치하지 못했어요.";
-const READ_ONLY: &str = "지금 위치에서는 업데이트할 수 없어요. 이 앱을 응용 프로그램 폴더로 옮긴 다음 다시 열어 주세요.";
+const NOT_CHECKED: &str = mark!("Couldn't check for updates.");
+const BAD_MANIFEST: &str = mark!("Couldn't read the update information.");
+const NOT_DOWNLOADED: &str = mark!("Couldn't download the new version.");
+const NOT_INSTALLED: &str = mark!("Couldn't install the new version.");
+const READ_ONLY: &str = mark!("Can't update from this location. Move the app to the Applications folder and open it again.");
 
 /// How the running app got onto this computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,7 +114,7 @@ pub struct Downloading(async_channel::Receiver<Download>);
 
 impl Downloading {
     pub async fn next(&self) -> Download {
-        self.0.recv().await.unwrap_or_else(|_| Download::Done(Err(NOT_DOWNLOADED.into())))
+        self.0.recv().await.unwrap_or_else(|_| Download::Done(Err(baton_i18n::text(NOT_DOWNLOADED).into())))
     }
 }
 
@@ -178,7 +178,7 @@ impl Updater {
     /// The newer release, if there is one.
     pub fn check(&self) -> impl Future<Output = Result<Option<Release>, String>> + Send + 'static {
         let this = self.clone();
-        reply(NOT_CHECKED, move || {
+        reply(baton_i18n::text(NOT_CHECKED), move || {
             let found = this.find()?;
             let release = found.as_ref().map(|(release, _)| release.clone());
             this.found().update = found.and_then(|(_, update)| update);
@@ -203,8 +203,8 @@ impl Updater {
     /// comes back with an error.
     pub fn install(&self) -> impl Future<Output = Result<(), String>> + Send + 'static {
         let this = self.clone();
-        reply(NOT_INSTALLED, move || {
-            let (update, package) = this.found().package.take().ok_or(NOT_INSTALLED)?;
+        reply(baton_i18n::text(NOT_INSTALLED), move || {
+            let (update, package) = this.found().package.take().ok_or(baton_i18n::text(NOT_INSTALLED))?;
             check_place(&update.extract_path)?;
             let place = update.extract_path.clone();
             update.install(package).map_err(|error| install_error(&error))?;
@@ -226,12 +226,12 @@ impl Updater {
         let response = request.send().map_err(|error| failed(error.into()))?;
         match response.status() {
             StatusCode::NOT_FOUND | StatusCode::NO_CONTENT => return Ok(None),
-            status if !status.is_success() => return Err(format!("업데이트 서버가 응답하지 않아요 ({}).", status.as_u16())),
+            status if !status.is_success() => return Err(t!("The update server isn't responding ({status}).", status = status.as_u16())),
             _ => {}
         }
         let text = response.text().map_err(|error| failed(error.into()))?;
         let remote: RemoteRelease = serde_json::from_str(&text).map_err(|error| failed(error.into()))?;
-        let current: Version = self.version.parse().map_err(|_| NOT_CHECKED)?;
+        let current: Version = self.version.parse().map_err(|_| baton_i18n::text(NOT_CHECKED))?;
         if remote.version <= current {
             return Ok(None);
         }
@@ -246,14 +246,14 @@ impl Updater {
     /// The release's package for this computer.
     fn update(&self, remote: &RemoteRelease, target: &Path) -> Result<Update, String> {
         let missing = |error| check_error(&error);
-        let platform = cargo_packager_updater::target().ok_or("이 컴퓨터에서는 업데이트할 수 없어요.")?;
+        let platform = cargo_packager_updater::target().ok_or(t!("This computer can't be updated."))?;
         let format = remote.format(&platform).map_err(missing)?;
         // Installing would notice only after the app has shut down.
         if !matches!(
             (OS, format),
             (Os::Mac, UpdateFormat::App) | (Os::Windows, UpdateFormat::Nsis) | (Os::Linux, UpdateFormat::AppImage)
         ) {
-            return Err(BAD_MANIFEST.into());
+            return Err(baton_i18n::text(BAD_MANIFEST).into());
         }
         Ok(Update {
             config: Config { pubkey: self.public_key.clone(), ..Config::default() },
@@ -273,7 +273,7 @@ impl Updater {
     }
 
     fn fetch(&self, progress: impl Fn(Option<u8>)) -> Result<(), String> {
-        let update = self.found().update.clone().ok_or(NOT_DOWNLOADED)?;
+        let update = self.found().update.clone().ok_or(baton_i18n::text(NOT_DOWNLOADED))?;
         // Better known before a long download.
         check_place(&update.extract_path)?;
         let (received, shown) = (Cell::new(0), Cell::new(None));
@@ -328,11 +328,11 @@ fn check_place(target: &Path) -> Result<(), String> {
         Err(error) => error.kind() == ErrorKind::ReadOnlyFilesystem,
     };
     if read_only || is_translocated(target) {
-        return Err(READ_ONLY.into());
+        return Err(baton_i18n::text(READ_ONLY).into());
     }
     // The crate puts the path into a shell command that runs as the administrator.
     if target.to_string_lossy().contains(['\'', '"', '\\']) {
-        return Err("이 앱이 있는 폴더 이름에 따옴표나 역슬래시가 있어서 업데이트할 수 없어요.".into());
+        return Err(t!("Can't update because the name of the folder this app is in has a quote or a backslash.").into());
     }
     Ok(())
 }
@@ -355,11 +355,11 @@ fn open_to_everyone(place: &Path) {
 fn check_error(error: &Error) -> String {
     match error {
         Error::Reqwest(error) if error.is_timeout() || error.is_connect() || error.is_request() => {
-            "업데이트 서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요."
+            t!("Couldn't connect to the update server. Check your internet connection.")
         }
-        Error::Serialization(_) => BAD_MANIFEST,
-        Error::TargetNotFound(_) => "이 컴퓨터에 맞는 새 버전이 아직 없어요.",
-        _ => NOT_CHECKED,
+        Error::Serialization(_) => baton_i18n::text(BAD_MANIFEST),
+        Error::TargetNotFound(_) => t!("There is no new version for this computer yet."),
+        _ => baton_i18n::text(NOT_CHECKED),
     }
     .into()
 }
@@ -367,11 +367,11 @@ fn check_error(error: &Error) -> String {
 fn download_error(error: &Error) -> String {
     match error {
         Error::Minisign(_) | Error::Base64(_) | Error::SignatureUtf8(_) => {
-            "내려받은 파일의 서명이 맞지 않아서 설치하지 않았어요."
+            t!("The downloaded file wasn't installed because its signature doesn't match.")
         }
-        Error::Network(_) => "새 버전 파일을 찾지 못했어요. 잠시 뒤 다시 시도해 주세요.",
-        Error::Reqwest(_) | Error::Io(_) => "내려받다가 연결이 끊겼어요. 인터넷 연결을 확인해 주세요.",
-        _ => NOT_DOWNLOADED,
+        Error::Network(_) => t!("Couldn't find the new version file. Try again in a moment."),
+        Error::Reqwest(_) | Error::Io(_) => t!("The connection was lost while downloading. Check your internet connection."),
+        _ => baton_i18n::text(NOT_DOWNLOADED),
     }
     .into()
 }
@@ -379,12 +379,12 @@ fn download_error(error: &Error) -> String {
 fn install_error(error: &Error) -> String {
     match error {
         Error::Io(error) if error.kind() == ErrorKind::PermissionDenied => {
-            "이 앱이 있는 폴더에 쓸 수 없어서 설치하지 못했어요."
+            t!("Couldn't install because the folder this app is in isn't writable.")
         }
-        Error::Io(error) if error.kind() == ErrorKind::ReadOnlyFilesystem => READ_ONLY,
-        Error::Io(error) if error.kind() == ErrorKind::StorageFull => "디스크에 남은 공간이 없어서 설치하지 못했어요.",
-        Error::Io(error) if error.kind() == ErrorKind::CrossesDevices && matches!(OS, Os::Mac) => READ_ONLY,
-        _ => NOT_INSTALLED,
+        Error::Io(error) if error.kind() == ErrorKind::ReadOnlyFilesystem => baton_i18n::text(READ_ONLY),
+        Error::Io(error) if error.kind() == ErrorKind::StorageFull => t!("Couldn't install because the disk is full."),
+        Error::Io(error) if error.kind() == ErrorKind::CrossesDevices && matches!(OS, Os::Mac) => baton_i18n::text(READ_ONLY),
+        _ => baton_i18n::text(NOT_INSTALLED),
     }
     .into()
 }

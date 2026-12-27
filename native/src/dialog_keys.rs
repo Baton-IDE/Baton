@@ -1,5 +1,5 @@
 //! Enter in a dialog presses the control that has the focus. gpui-base binds Enter to the dialog's OK
-//! for everything inside it, which would run a destructive action while the focus ring is on "취소".
+//! for everything inside it, which would run a destructive action while the focus ring is on "Cancel".
 //! A button clicks on Enter only if no binding takes the key, and whether one does cannot depend on
 //! the focus, so the dialog's binding is lifted for just the keystrokes that are a control's.
 
@@ -125,11 +125,11 @@ mod tests {
             window.open_alert_dialog(cx, move |dialog, _, _| {
                 let (ok, cancel, check) = (counted.clone(), counted.clone(), counted.clone());
                 dialog
-                    .title("삭제")
+                    .title("Delete")
                     .confirm()
-                    .ok_text("삭제")
+                    .ok_text("Delete")
                     .ok_variant(ButtonVariant::Danger)
-                    .cancel_text("취소")
+                    .cancel_text("Cancel")
                     .on_ok(move |_, _, _| {
                         ok.ok.set(ok.ok.get() + 1);
                         true

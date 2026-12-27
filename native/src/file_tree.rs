@@ -76,22 +76,22 @@ pub fn bind_keys(cx: &mut App) {
 /// Shows an entry in its folder.
 fn reveal_label() -> &'static str {
     if cfg!(target_os = "macos") {
-        "Finder에서 보기"
+        t!("Reveal in Finder")
     } else if cfg!(target_os = "windows") {
-        "탐색기에서 보기"
+        t!("Reveal in File Explorer")
     } else {
-        "파일 관리자에서 보기"
+        t!("Reveal in file manager")
     }
 }
 
 /// The same for the folder that is open.
 fn open_folder_label() -> &'static str {
     if cfg!(target_os = "macos") {
-        "Finder에서 열기"
+        t!("Open in Finder")
     } else if cfg!(target_os = "windows") {
-        "탐색기에서 열기"
+        t!("Open in File Explorer")
     } else {
-        "파일 관리자에서 열기"
+        t!("Open in file manager")
     }
 }
 
@@ -663,8 +663,8 @@ impl FileTree {
             (target_dir, to_load)
         };
         let placeholder = match kind {
-            CreateKind::File => "파일 이름",
-            CreateKind::Folder => "폴더 이름",
+            CreateKind::File => t!("File name"),
+            CreateKind::Folder => t!("Folder name"),
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let subscription = self.subscribe_inline(&input, window, cx);
@@ -902,7 +902,7 @@ impl FileTree {
             return;
         }
         if !can_drop(&src_path, src_dir, &target_dir) {
-            self.report_problem("폴더를 자기 자신이나 하위 폴더로 옮길 수 없어요.", cx);
+            self.report_problem(t!("A folder can't be moved into itself or its subfolders."), cx);
             return;
         }
         let dest = join_rel(&target_dir, base_name(&src_path));
@@ -1007,21 +1007,21 @@ impl FileTree {
     fn confirm_trash(&mut self, entry: SelectedEntry, window: &mut Window, cx: &mut Context<Self>) {
         let name = base_name(&entry.path);
         let message = if entry.dir {
-            format!("'{name}'을(를) 휴지통으로 옮길까요?\n폴더 안의 파일도 함께 옮겨져요.")
+            t!("Move “{name}” to the trash?\nThe files inside the folder are moved too.", name)
         } else {
-            format!("'{name}'을(를) 휴지통으로 옮길까요?")
+            t!("Move “{name}” to the trash?", name)
         };
         let tree = cx.weak_entity();
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let (tree, entry) = (tree.clone(), entry.clone());
             dialog
                 .centered()
-                .title("휴지통으로 옮기기")
+                .title(t!("Move to trash"))
                 .description(message.clone())
                 .confirm()
-                .ok_text("휴지통으로 옮기기")
+                .ok_text(t!("Move to trash"))
                 .ok_variant(ButtonVariant::Danger)
-                .cancel_text("취소")
+                .cancel_text(t!("Cancel"))
                 .on_ok(move |_, _, cx| {
                     let _ = tree.update(cx, |tree, cx| tree.trash_now(entry.clone(), cx));
                     true
@@ -1136,41 +1136,41 @@ impl FileTree {
 
         let menu = menu
             .min_w(px(210.))
-            .item(on_tree(plain("새 파일…"), &tree, move |t, w, cx| t.start_create(CreateKind::File, Some(e_file.clone()), w, cx)))
-            .item(on_tree(plain("새 폴더…"), &tree, move |t, w, cx| t.start_create(CreateKind::Folder, Some(e_dir.clone()), w, cx)))
+            .item(on_tree(plain(t!("New file…")), &tree, move |t, w, cx| t.start_create(CreateKind::File, Some(e_file.clone()), w, cx)))
+            .item(on_tree(plain(t!("New folder…")), &tree, move |t, w, cx| t.start_create(CreateKind::Folder, Some(e_dir.clone()), w, cx)))
             .separator()
             .item(on_tree(
-                menu_item("잘라내기", cut_key, false, false),
+                menu_item(t!("Cut"), cut_key, false, false),
                 &tree,
                 move |t, _, cx| t.set_clipboard(ClipMode::Cut, e_cut.clone(), cx),
             ))
             .item(on_tree(
-                menu_item("복사", copy_key, false, false),
+                menu_item(t!("Copy"), copy_key, false, false),
                 &tree,
                 move |t, _, cx| t.set_clipboard(ClipMode::Copy, e_copy.clone(), cx),
             ))
             .item(on_tree(
-                menu_item("붙여넣기", paste_key, false, !has_clip),
+                menu_item(t!("Paste"), paste_key, false, !has_clip),
                 &tree,
                 move |t, _, cx| t.paste(e_paste.clone(), cx),
             ))
-            .item(on_tree(plain("복제"), &tree, move |t, _, cx| t.duplicate(e_double.clone(), cx)))
+            .item(on_tree(plain(t!("Duplicate")), &tree, move |t, _, cx| t.duplicate(e_double.clone(), cx)))
             .separator()
             .item(on_tree(
-                menu_item("이름 바꾸기…", "F2", false, false),
+                menu_item(t!("Rename…"), "F2", false, false),
                 &tree,
                 move |t, w, cx| t.start_rename(e_rename.clone(), w, cx),
             ))
             .item(on_tree(
-                menu_item("삭제", delete_key, true, false),
+                menu_item(t!("Delete"), delete_key, true, false),
                 &tree,
                 move |t, w, cx| t.confirm_trash(e_trash.clone(), w, cx),
             ))
             .separator()
-            .item(plain("경로 복사").on_click(move |_, _, cx| {
+            .item(plain(t!("Copy path")).on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(abs_text.clone()));
             }))
-            .item(plain("상대 경로 복사").on_click(move |_, _, cx| {
+            .item(plain(t!("Copy relative path")).on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(rel_text.clone()));
             }))
             .item(plain(reveal_label()).on_click({
@@ -1180,7 +1180,7 @@ impl FileTree {
         if entry.dir {
             return menu;
         }
-        menu.item(plain("채팅에 첨부").on_click(move |_, _, cx| attach_to_chat(vec![abs.clone()], cx)))
+        menu.item(plain(t!("Attach to chat")).on_click(move |_, _, cx| attach_to_chat(vec![abs.clone()], cx)))
     }
 
     /// The menu of the space beside the rows.
@@ -1191,16 +1191,16 @@ impl FileTree {
         let paste_key = if MAC { "⌘V" } else { "Ctrl+V" };
         let (root, path_text) = (PathBuf::from(&folder), folder.clone());
         menu.min_w(px(210.))
-            .item(on_tree(plain("새 파일…"), &tree, |t, w, cx| t.start_create(CreateKind::File, Some(String::new()), w, cx)))
-            .item(on_tree(plain("새 폴더…"), &tree, |t, w, cx| t.start_create(CreateKind::Folder, Some(String::new()), w, cx)))
+            .item(on_tree(plain(t!("New file…")), &tree, |t, w, cx| t.start_create(CreateKind::File, Some(String::new()), w, cx)))
+            .item(on_tree(plain(t!("New folder…")), &tree, |t, w, cx| t.start_create(CreateKind::Folder, Some(String::new()), w, cx)))
             .separator()
-            .item(on_tree(menu_item("붙여넣기", paste_key, false, !has_clip), &tree, |t, _, cx| t.paste(String::new(), cx)))
+            .item(on_tree(menu_item(t!("Paste"), paste_key, false, !has_clip), &tree, |t, _, cx| t.paste(String::new(), cx)))
             .separator()
-            .item(on_tree(plain("새로고침"), &tree, |t, _, cx| t.request_reload(cx)))
-            .item(on_tree(plain("모두 접기"), &tree, |t, _, cx| t.collapse_all(cx)))
+            .item(on_tree(plain(t!("Refresh")), &tree, |t, _, cx| t.request_reload(cx)))
+            .item(on_tree(plain(t!("Collapse all")), &tree, |t, _, cx| t.collapse_all(cx)))
             .separator()
             .item(plain(open_folder_label()).on_click(move |_, _, cx| cx.reveal_path(&root)))
-            .item(plain("경로 복사").on_click(move |_, _, cx| {
+            .item(plain(t!("Copy path")).on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(path_text.clone()));
             }))
     }
@@ -1277,10 +1277,10 @@ impl FileTree {
                 self.render_inline_row(id, depth, None, dir, icon_el, &input, cx)
             }
             TreeRow::Loading { dir, depth } => {
-                status_row(format!("tree-loading-{dir}"), depth, t).child("불러오는 중...").into_any_element()
+                status_row(format!("tree-loading-{dir}"), depth, t).child(t!("Loading…")).into_any_element()
             }
             TreeRow::EmptyDir { dir, depth } => {
-                status_row(format!("tree-empty-{dir}"), depth, t).child("비어 있어요").into_any_element()
+                status_row(format!("tree-empty-{dir}"), depth, t).child(t!("Empty")).into_any_element()
             }
             TreeRow::InputError { depth, message } => div()
                 .id("tree-input-error")
@@ -1462,16 +1462,16 @@ impl FileTree {
         let t = tokens(cx);
         // Nothing can be made in a folder that cannot be read.
         let broken = self.current_data().is_some_and(|data| data.root_error.is_some());
-        let new_file = head_button("tree-new-file", IconName::FilePlus, "새 파일", !broken, cx).when(!broken, |d| {
+        let new_file = head_button("tree-new-file", IconName::FilePlus, t!("New file"), !broken, cx).when(!broken, |d| {
             d.on_click(cx.listener(|this, _, window, cx| this.start_create(CreateKind::File, None, window, cx)))
         });
         let new_folder =
-            head_button("tree-new-folder", IconName::FolderPlus, "새 폴더", !broken, cx).when(!broken, |d| {
+            head_button("tree-new-folder", IconName::FolderPlus, t!("New folder"), !broken, cx).when(!broken, |d| {
                 d.on_click(cx.listener(|this, _, window, cx| this.start_create(CreateKind::Folder, None, window, cx)))
             });
-        let refresh = head_button("tree-refresh", IconName::RefreshCw, "새로고침", true, cx)
+        let refresh = head_button("tree-refresh", IconName::RefreshCw, t!("Refresh"), true, cx)
             .on_click(cx.listener(|this, _, _, cx| this.request_reload(cx)));
-        let name = self.folder.as_deref().map(|path| base_name(path).to_owned()).unwrap_or("파일".into());
+        let name = self.folder.as_deref().map(|path| base_name(path).to_owned()).unwrap_or(t!("Files").into());
         let mut title = Trigger::new("folders").min_w_0().h(px(22.)).px(px(6.)).gap(px(3.)).rounded(px(5.));
         title.hovered = Some((t.hover.into(), t.text.into()));
         let title = title
@@ -1480,7 +1480,7 @@ impl FileTree {
             .text_size(text(12.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(t.text_2)
-            .named("폴더 바꾸기")
+            .named(t!("Switch folder"))
             .child(div().min_w_0().truncate().child(name))
             .child(Icon::new(IconName::ChevronDown).size(px(12.)).flex_none().text_color(t.muted));
         let title = match self.frame.clone() {
@@ -1502,16 +1502,16 @@ impl FileTree {
         let t = tokens(cx);
         let status = |words: String, color: Rgba| side_ui::note(words, color).into_any_element();
         let Some(data) = self.current_data() else {
-            return status("열린 폴더가 없어요.".into(), t.muted);
+            return status(t!("No folder is open.").into(), t.muted);
         };
         if let Some(error) = &data.root_error {
             return status(error.clone(), t.danger);
         }
         if !data.children.contains_key("") {
-            return status("불러오는 중...".into(), t.muted);
+            return status(t!("Loading…").into(), t.muted);
         }
         if self.rows.is_empty() {
-            return status("표시할 파일이 없어요.".into(), t.muted);
+            return status(t!("No files to show.").into(), t.muted);
         }
         uniform_list(
             "file-tree-rows",
@@ -1981,7 +1981,7 @@ mod tests {
         assert_eq!(error(cx), None, "typing clears it");
         input.update(cx, |_, cx| cx.emit(InputEvent::PressEnter { secondary: false, shift: false }));
         cx.run_until_parked();
-        assert_eq!(error(cx).as_deref(), Some("'.'이나 '..'은 사용할 수 없어요."));
+        assert_eq!(error(cx).as_deref(), Some("“.” and “..” can't be used."));
         tree.update_in(cx, |tree, window, cx| tree.cancel_inline(true, window, cx));
         cx.run_until_parked();
 

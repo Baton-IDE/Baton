@@ -440,7 +440,7 @@ fn a_found_message_is_scrolled_to_in_the_tab_and_in_the_dock(cx: &mut TestAppCon
 fn split_mode_without_a_file_shows_no_doc_and_restores_behind_doc(cx: &mut TestAppContext) {
     let folder = two_files("panes-dock-no-doc");
     let mut state = sample_in(&folder);
-    let second = "/예시/website";
+    let second = "/example/website";
     state.sessions.push(crate::shell_demo::session("claude:web", second, 1));
     let (app, cx) = open(state, cx);
     resize(1400., cx);
@@ -584,7 +584,7 @@ fn new_chat_in_split_mode_connects_in_the_dock_and_keeps_the_document(cx: &mut T
     app.open_file("a.rs", cx);
     assert_eq!(app.dock_body(cx), Some(PaneBody::NoChat));
 
-    // Start from the empty-dock "새 대화" button.
+    // Start from the empty-dock "New chat" button.
     app.click("first-chat", MouseButton::Left, cx);
     assert!(matches!(app.dock_body(cx), Some(PaneBody::Connecting { compact: true, .. })));
     assert_eq!(app.doc_home_body(cx), Some(PaneBody::Doc(Doc::file("a.rs"))));
@@ -761,7 +761,7 @@ fn send_to_chat_works_in_single_strip_docked_and_warns_without_chat(cx: &mut Tes
     cx.simulate_keystrokes(key);
     cx.run_until_parked();
     assert_eq!(app.content(cx), Content::Chat(CHAT.into()));
-    let expected_first = "확인해 주세요\n\n`a.rs` 1번째 줄\n```rust\nfn a() {}\n```";
+    let expected_first = "확인해 주세요\n\n`a.rs` line 1\n```rust\nfn a() {}\n```";
     assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), expected_first);
     assert_eq!(input.read_with(cx, |i, _| i.cursor()), expected_first.len());
     assert_eq!(app.keys(CHAT, cx), (false, true));
@@ -774,7 +774,7 @@ fn send_to_chat_works_in_single_strip_docked_and_warns_without_chat(cx: &mut Tes
     cx.simulate_keystrokes(key);
     cx.run_until_parked();
     assert_eq!(app.doc_home_body(cx), Some(PaneBody::Doc(Doc::file("b.rs"))));
-    let expected_second = format!("{expected_first}\n\n`b.rs` 1번째 줄\n```rust\nfn b() {{}}\n```");
+    let expected_second = format!("{expected_first}\n\n`b.rs` line 1\n```rust\nfn b() {{}}\n```");
     assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), expected_second);
     assert_eq!(input.read_with(cx, |i, _| i.cursor()), expected_second.len());
     assert_eq!(app.keys(CHAT, cx), (false, true));
@@ -784,7 +784,7 @@ fn send_to_chat_works_in_single_strip_docked_and_warns_without_chat(cx: &mut Tes
     app.open_file("b.rs", cx);
     cx.simulate_keystrokes(key);
     cx.run_until_parked();
-    assert_eq!(problems.borrow().as_slice(), ["채팅을 먼저 열어 주세요."]);
+    assert_eq!(problems.borrow().as_slice(), ["Open a chat first."]);
 }
 
 // ---- new split-pane tests ----
@@ -1261,7 +1261,7 @@ fn tab_menu_and_palette_split_right_and_down(cx: &mut TestAppContext) {
     assert!(!has_cmd("tab.splitRight", cx));
     assert!(!has_cmd("tab.splitDown", cx));
 
-    // Open b.rs in the active doc group, then use the tab menu "아래로 나누기" (last enabled item: 6 downs, since 오른쪽 닫기 is disabled).
+    // Open b.rs in the active doc group, then use the tab menu "Split down" (last enabled item: 6 downs, since Close to the right is disabled).
     app.open_file("b.rs", cx);
     tab_menu_pick(&app, "doc-b.rs", "down down down down down down enter", cx);
     assert_eq!(app.group_ids(cx).len(), 3);

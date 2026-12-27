@@ -71,15 +71,15 @@ fn go_files_require_package_main_and_skip_tests() {
 
     assert_eq!(
         default_command_or_reason("cmd/server/main_test.go", main_src, &facts, RunShell::Posix),
-        Err("테스트 파일이에요")
+        Err("This is a test file")
     );
     assert_eq!(
         default_command_or_reason("pkg/lib.go", "// package main\npackage pkg\n", &facts, RunShell::Posix),
-        Err("package main이 없어요")
+        Err("No package main")
     );
     assert_eq!(
         default_command_or_reason("pkg/a.go", "package main2\n", &facts, RunShell::Posix),
-        Err("package main이 없어요")
+        Err("No package main")
     );
     assert!(has_package_main("\u{feff}  /* a */ package /* b */ main;"));
 }
@@ -122,16 +122,16 @@ fn rust_files_require_cargo_package_and_target_layout() {
             cwd: String::new()
         })
     );
-    assert_eq!(default_command_or_reason("src/lib.rs", "", &root_pkg, RunShell::Posix), Err("실행 대상이 아니에요"));
+    assert_eq!(default_command_or_reason("src/lib.rs", "", &root_pkg, RunShell::Posix), Err("Not a run target"));
     assert_eq!(
         default_command_or_reason("src/bin/worker/helper.rs", "", &root_pkg, RunShell::Posix),
-        Err("실행 대상이 아니에요")
+        Err("Not a run target")
     );
     assert_eq!(
         default_command_or_reason("examples/nested/demo.rs", "", &root_pkg, RunShell::Posix),
-        Err("실행 대상이 아니에요")
+        Err("Not a run target")
     );
-    assert_eq!(default_command_or_reason("src/main.rs", "", &no_pkg, RunShell::Posix), Err("Cargo.toml이 없어요"));
+    assert_eq!(default_command_or_reason("src/main.rs", "", &no_pkg, RunShell::Posix), Err("No Cargo.toml"));
 
     assert_eq!(
         cargo_toml_candidates("crates/cli/src/main.rs"),

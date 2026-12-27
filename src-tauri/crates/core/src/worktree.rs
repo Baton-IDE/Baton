@@ -84,7 +84,7 @@ pub(crate) fn hide_window(cmd: &mut Command) {
 }
 
 pub(crate) fn run(cmd: &mut Command) -> Result<Vec<u8>, String> {
-    let out = cmd.output().map_err(|e| format!("git를 실행하지 못했어요: {e}"))?;
+    let out = cmd.output().map_err(|e| t!("Couldn't run git: {e}", e))?;
     if out.status.success() {
         Ok(out.stdout)
     } else {
@@ -149,7 +149,7 @@ fn snapshot(dir: &Path, exclude: &[String], label: &str) -> Result<String, Strin
 
 /// Create a worktree for a task from the workspace's current state.
 pub fn create(workspace: &Path, worktrees_dir: &Path, task_id: &str) -> Result<Sandbox, String> {
-    let repo = repo_root(workspace).ok_or("git 저장소가 아니에요")?;
+    let repo = repo_root(workspace).ok_or(t!("Not a git repository"))?;
     let base = snapshot(&repo, &[], &format!("{task_id}-base"))?;
     let name = repo.file_name().and_then(|n| n.to_str()).unwrap_or("repo");
     let path = worktrees_dir.join(format!("{name}-{task_id}-{}", &base[..8.min(base.len())]));
@@ -159,11 +159,11 @@ pub fn create(workspace: &Path, worktrees_dir: &Path, task_id: &str) -> Result<S
 /// Like `create`, but at exactly `path` (which must not exist yet): a continued
 /// task's session keeps the folder it was created in.
 pub fn create_at(workspace: &Path, path: &Path, label: &str) -> Result<Sandbox, String> {
-    let repo = repo_root(workspace).ok_or("git 저장소가 아니에요")?;
+    let repo = repo_root(workspace).ok_or(t!("Not a git repository"))?;
     if path.exists() {
         clear_leftover(&repo, path);
         if path.exists() && !is_empty_dir(path) {
-            return Err(format!("{} 폴더가 다른 프로그램에서 사용 중이라 지우지 못했어요", path.display()));
+            return Err(t!("Couldn't delete the folder {path} because another program is using it", path = path.display()));
         }
     }
     let base = snapshot(&repo, &[], &format!("{label}-base"))?;
@@ -536,10 +536,10 @@ fn unmerged_dir(workspace: &Path) -> Option<PathBuf> {
 fn patch_path(workspace: &Path, file: &str) -> Result<PathBuf, String> {
     let plain = !file.is_empty() && !file.contains(['/', '\\']) && !file.contains("..");
     if !plain || !file.ends_with(".patch") {
-        return Err(format!("올바르지 않은 파일 이름이에요: {file}"));
+        return Err(t!("The file name isn't valid: {file}", file));
     }
-    let path = unmerged_dir(workspace).ok_or("git 저장소가 아니에요")?.join(file);
-    if path.is_file() { Ok(path) } else { Err(format!("패치 파일이 없어요: {file}")) }
+    let path = unmerged_dir(workspace).ok_or(t!("Not a git repository"))?.join(file);
+    if path.is_file() { Ok(path) } else { Err(t!("Patch file not found: {file}", file)) }
 }
 
 /// Leftover patches in the workspace's repository, newest first.
@@ -591,7 +591,7 @@ fn three_way(root: &Path, patch: &Path) -> Result<std::process::Output, String> 
         with_index(&["apply", "--3way"])
             .arg(patch)
             .output()
-            .map_err(|e| format!("git를 실행하지 못했어요: {e}"))
+            .map_err(|e| t!("Couldn't run git: {e}", e))
     })();
     let _ = std::fs::remove_file(&index);
     result
@@ -602,17 +602,17 @@ fn three_way(root: &Path, patch: &Path) -> Result<std::process::Output, String> 
 /// deleted only after a clean apply.
 pub fn apply_unmerged(workspace: &Path, file: &str) -> Result<ApplyOutcome, String> {
     let path = patch_path(workspace, file)?;
-    let root = repo_root(workspace).ok_or("git 저장소가 아니에요")?;
-    let io = |e: std::io::Error| format!("git를 실행하지 못했어요: {e}");
+    let root = repo_root(workspace).ok_or(t!("Not a git repository"))?;
+    let io = |e: std::io::Error| t!("Couldn't run git: {e}", e);
     if git(&root).arg("apply").arg(&path).output().map_err(io)?.status.success() {
         let _ = std::fs::remove_file(&path);
-        return Ok(ApplyOutcome { applied: true, message: "그대로 적용했어요".into(), ..Default::default() });
+        return Ok(ApplyOutcome { applied: true, message: t!("Applied as is").into(), ..Default::default() });
     }
     let out = three_way(&root, &path)?;
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if out.status.success() {
         let _ = std::fs::remove_file(&path);
-        return Ok(ApplyOutcome { applied: true, message: "변경된 부분을 합쳐서 적용했어요".into(), ..Default::default() });
+        return Ok(ApplyOutcome { applied: true, message: t!("Merged with the newer changes and applied").into(), ..Default::default() });
     }
     // "Applied patch to 'x' with conflicts." for each file left with markers.
     let conflicts: Vec<String> = stderr
@@ -620,7 +620,7 @@ pub fn apply_unmerged(workspace: &Path, file: &str) -> Result<ApplyOutcome, Stri
         .filter_map(|l| l.strip_prefix("Applied patch to '")?.strip_suffix("' with conflicts."))
         .map(str::to_string)
         .collect();
-    let message = if conflicts.is_empty() { stderr } else { "충돌이 있어요".into() };
+    let message = if conflicts.is_empty() { stderr } else { t!("There are conflicts").into() };
     Ok(ApplyOutcome { applied: false, conflicts, message })
 }
 

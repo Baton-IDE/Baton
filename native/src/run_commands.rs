@@ -49,7 +49,7 @@ pub struct SavedCommand {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FolderCommands {
     pub commands: Vec<SavedCommand>,
-    /// Selected saved command id, or `None` for "현재 파일".
+    /// Selected saved command id, or `None` for "Current file".
     pub selected: Option<String>,
 }
 
@@ -179,11 +179,11 @@ pub fn default_command_or_reason(
 ) -> Result<RunCommand, &'static str> {
     let path = normalize_file_path(path_in_folder);
     if path.is_empty() {
-        return Err("기본 실행 명령이 없어요");
+        return Err(t!("No default run command"));
     }
     let file_name = path.rsplit('/').next().unwrap_or(&path);
     let Some((_, ext)) = file_name.rsplit_once('.') else {
-        return Err("기본 실행 명령이 없어요");
+        return Err(t!("No default run command"));
     };
     let ext_lower = ext.to_ascii_lowercase();
     let script = |runner: &str| {
@@ -207,10 +207,10 @@ pub fn default_command_or_reason(
         "ps1" => script("pwsh -File"),
         "go" => {
             if file_name.to_ascii_lowercase().ends_with("_test.go") {
-                return Err("테스트 파일이에요");
+                return Err(t!("This is a test file"));
             }
             if !has_package_main(text) {
-                return Err("package main이 없어요");
+                return Err(t!("No package main"));
             }
             Ok(RunCommand {
                 name: "go run .".into(),
@@ -220,14 +220,14 @@ pub fn default_command_or_reason(
         }
         "rs" => {
             let Some(raw_cargo_dir) = facts.cargo_dir.as_deref() else {
-                return Err("Cargo.toml이 없어요");
+                return Err(t!("No Cargo.toml"));
             };
             let cargo_dir = normalize_file_path(raw_cargo_dir);
             let rel = if cargo_dir.is_empty() {
                 path.as_str()
             } else {
                 let Some(rest) = path.strip_prefix(&cargo_dir).and_then(|r| r.strip_prefix('/')) else {
-                    return Err("Cargo.toml이 없어요");
+                    return Err(t!("No Cargo.toml"));
                 };
                 rest
             };
@@ -262,9 +262,9 @@ pub fn default_command_or_reason(
                     cwd: cargo_dir,
                 });
             }
-            Err("실행 대상이 아니에요")
+            Err(t!("Not a run target"))
         }
-        _ => Err("기본 실행 명령이 없어요"),
+        _ => Err(t!("No default run command")),
     }
 }
 
@@ -329,7 +329,7 @@ pub fn expand_placeholders(
         return Ok(command.to_owned());
     }
     let Some(file_path) = file_path_in_folder.map(normalize_file_path).filter(|p| !p.is_empty()) else {
-        return Err("열린 파일이 없어서 {file}이나 {name}을 채울 수 없어요.");
+        return Err(t!("No file is open, so {file} and {name} can't be filled in."));
     };
     let cwd_norm = normalize_file_path(cwd);
     let rel_file = relative_path(&cwd_norm, &file_path);
@@ -393,14 +393,14 @@ pub fn validate_rel_cwd(raw: &str) -> Result<String, &'static str> {
         return Ok(String::new());
     }
     if trimmed.contains('\0') {
-        return Err("올바르지 않은 경로예요.");
+        return Err(t!("The path isn't valid."));
     }
     if trimmed.starts_with('/') || trimmed.starts_with('\\') {
-        return Err("작업 폴더 기준의 상대 경로만 입력할 수 있어요.");
+        return Err(t!("Use a path relative to the folder."));
     }
     let bytes = trimmed.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        return Err("작업 폴더 기준의 상대 경로만 입력할 수 있어요.");
+        return Err(t!("Use a path relative to the folder."));
     }
     let mut segments = Vec::new();
     for seg in trimmed.split(['/', '\\']) {
@@ -408,7 +408,7 @@ pub fn validate_rel_cwd(raw: &str) -> Result<String, &'static str> {
             continue;
         }
         if seg == ".." {
-            return Err("작업 폴더 밖의 경로는 사용할 수 없어요.");
+            return Err(t!("Paths outside the folder can't be used."));
         }
         segments.push(seg);
     }
@@ -426,21 +426,21 @@ pub fn validate_draft(
     let mut errors = DraftErrors::default();
     let name = name.trim();
     if name.is_empty() {
-        errors.name = Some("이름을 입력해 주세요.");
+        errors.name = Some(t!("Enter a name."));
     } else if name.chars().count() > MAX_NAME_CHARS {
-        errors.name = Some("이름은 120자 이하로 입력해 주세요.");
+        errors.name = Some(t!("Keep the name to 120 characters or fewer."));
     }
     let command = command.trim();
     if command.is_empty() {
-        errors.command = Some("실행할 명령을 입력해 주세요.");
+        errors.command = Some(t!("Enter the command to run."));
     } else if command.chars().count() > MAX_COMMAND_CHARS {
-        errors.command = Some("명령은 2000자 이하로 입력해 주세요.");
+        errors.command = Some(t!("Keep the command to 2,000 characters or fewer."));
     }
     if let Err(msg) = validate_rel_cwd(cwd) {
         errors.cwd = Some(msg.to_owned());
     }
     if is_new && existing_count >= MAX_COMMANDS_PER_FOLDER {
-        errors.general = Some("폴더당 실행 명령은 최대 50개까지 저장할 수 있어요.");
+        errors.general = Some(t!("A folder can have up to 50 run commands."));
     }
     errors
 }
@@ -458,7 +458,7 @@ pub fn next_command_id(existing: &[SavedCommand]) -> String {
     }
 }
 
-/// Key identifying a run terminal tab for a default (`현재 파일`) command.
+/// Key identifying a run terminal tab for a default ("Current file") command.
 pub fn run_key_for_default(cmd: &RunCommand) -> String {
     format!("default:{}\0{}", cmd.cwd, cmd.command)
 }
@@ -585,7 +585,7 @@ pub fn save_folder(folder: &str, entry: &FolderCommands, cx: &mut App) {
     Prefs::set(PREF_KEY, to_value(&all), cx);
 }
 
-/// Persists `selected` (`None` = 현재 파일) for `folder` in [`Prefs`].
+/// Persists `selected` (`None` = the current file) for `folder` in [`Prefs`].
 pub fn select_folder(folder: &str, selected: Option<String>, cx: &mut App) {
     let mut entry = load_folder(folder, cx);
     if entry.commands.is_empty() {

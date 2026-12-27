@@ -96,7 +96,7 @@ impl UiFile {
         let folder = self.path.parent().map_or(Ok(()), std::fs::create_dir_all);
         match folder.and_then(|()| write_atomic_bytes(&self.path, ui.to_value().to_string().as_bytes())) {
             Ok(()) => *written = version,
-            Err(error) => eprintln!("화면 상태를 저장하지 못했어요: {error}"),
+            Err(error) => eprintln!("Couldn't save the window state: {error}"),
         }
     }
 }

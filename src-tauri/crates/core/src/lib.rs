@@ -3,6 +3,9 @@
 //! toolkit (it must not depend on tauri); front ends call [`start`] and get
 //! events through an [`EventSink`].
 
+#[macro_use]
+extern crate baton_i18n;
+
 pub mod acp;
 pub mod agents;
 pub mod atomic;
@@ -64,7 +67,7 @@ pub fn start(
     let core = Core::new(dirs, version, sink, handle, options);
     let dir = core.config_dir();
     let defs = agents::load_or_init(dir).unwrap_or_else(|e| {
-        eprintln!("agents.json 로드 실패, 기본값 사용: {e}");
+        eprintln!("couldn't load agents.json, using the defaults: {e}");
         agents::default_agents()
     });
     let profiles = Arc::new(Profiles::load(dir, core.data_dir()));

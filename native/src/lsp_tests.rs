@@ -307,7 +307,7 @@ fn long_files_stay_without_servers(cx: &mut TestAppContext) {
     lsp.read_with(cx, |lsp, _| {
         assert!(!lsp.is_open("/p", "a.rs"));
         assert_eq!(lsp.capabilities("/p", "a.rs"), Capabilities::default());
-        assert_eq!(lsp.missing("/p", "a.rs"), NO_SERVER);
+        assert_eq!(lsp.missing("/p", "a.rs"), no_server());
     });
     lsp.update(cx, |lsp, cx| lsp.open("/p", "b.rs", Rope::from("b"), cx));
     cx.run_until_parked();
@@ -349,7 +349,7 @@ fn the_state_of_a_document_is_that_of_its_servers(cx: &mut TestAppContext) {
     let (lsp, _) = install(cx);
     let state = |path: &str, cx: &mut TestAppContext| lsp.read_with(cx, |lsp, _| lsp.doc_state("/p", path));
     status(&lsp, "/p", ServerState::Starting, cx);
-    assert_eq!(state("a.rs", cx), Some(DocState::Working("rust-analyzer: 시작하고 있어요".into())));
+    assert_eq!(state("a.rs", cx), Some(DocState::Working("rust-analyzer: starting".into())));
     assert_eq!(state("a.py", cx), None, "not its language");
     status(&lsp, "/p", ServerState::Busy("Indexing 3/9".into()), cx);
     assert_eq!(state("a.rs", cx), Some(DocState::Working("rust-analyzer: Indexing 3/9".into())));

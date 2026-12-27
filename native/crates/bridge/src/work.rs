@@ -71,7 +71,7 @@ impl Work {
             Some(handle) => drop(handle.spawn_blocking(work)),
             None => work(),
         }
-        async move { rx.recv().await.unwrap_or_else(|_| Err(stopped(SHUTDOWN_MESSAGE.into()))) }
+        async move { rx.recv().await.unwrap_or_else(|_| Err(stopped(baton_i18n::text(SHUTDOWN_MESSAGE).into()))) }
     }
 
     fn fs<T, F>(&self, work: F) -> impl Future<Output = Result<T, FsError>> + Send + use<T, F>

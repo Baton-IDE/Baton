@@ -45,7 +45,7 @@ pub(crate) fn sessions_dir(workspace: &str, dir_name: &str) -> PathBuf {
 /// out of git. Never creates the folder itself: a deleted project stays deleted.
 pub fn baton_subdir(folder: &Path, sub: &str) -> Result<PathBuf, String> {
     if !folder.is_dir() {
-        return Err(format!("작업 폴더가 없어요: {}", folder.display()));
+        return Err(t!("Working folder not found: {path}", path = folder.display()));
     }
     let dir = folder.join(BATON_DIR).join(sub);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -116,7 +116,7 @@ fn migrate_from(dir: &Path, dir_name: &str) {
 
 pub async fn save_session(core: &Core, workspace: String, key: String, data: Value) -> Result<(), String> {
     let dir_name = core.options().sessions_dir;
-    run_blocking(core, "대화를 저장하지 못했어요", move || save_in(&workspace, dir_name, &key, &data)).await
+    run_blocking(core, t!("Couldn't save the chat"), move || save_in(&workspace, dir_name, &key, &data)).await
 }
 
 fn save_in(workspace: &str, dir_name: &str, key: &str, data: &Value) -> Result<(), String> {
@@ -129,7 +129,7 @@ fn save_in(workspace: &str, dir_name: &str, key: &str, data: &Value) -> Result<(
 pub async fn load_sessions(core: &Core, workspaces: Vec<String>) -> Result<Vec<Value>, String> {
     let legacy = legacy_dir(core);
     let dir_name = core.options().sessions_dir;
-    run_blocking(core, "대화를 불러오지 못했어요", move || Ok(load_in(legacy.as_deref(), dir_name, &workspaces))).await
+    run_blocking(core, t!("Couldn't load the chat"), move || Ok(load_in(legacy.as_deref(), dir_name, &workspaces))).await
 }
 
 fn load_in(legacy: Option<&Path>, dir_name: &str, workspaces: &[String]) -> Vec<Value> {
@@ -150,7 +150,7 @@ fn load_in(legacy: Option<&Path>, dir_name: &str, workspaces: &[String]) -> Vec<
 pub async fn delete_session(core: &Core, workspace: String, key: String) -> Result<(), String> {
     let legacy = legacy_dir(core);
     let dir_name = core.options().sessions_dir;
-    run_blocking(core, "대화를 삭제하지 못했어요", move || {
+    run_blocking(core, t!("Couldn't delete the chat"), move || {
         delete_in(&workspace, dir_name, &key, legacy.as_deref())
     })
     .await

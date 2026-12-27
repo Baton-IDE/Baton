@@ -676,7 +676,7 @@ async fn wrong_checksum_or_size_keeps_old_version() {
         }]),
     );
     let err = install_server_inner(&data, "lang-dl", "srv", None, Some(plat)).await.unwrap_err();
-    assert!(err.message.contains("변조"));
+    assert!(err.message.contains("tampered"));
 
     // v1 is untouched
     let dir = server_dir(&data, "lang-dl", "srv");
@@ -702,7 +702,7 @@ async fn wrong_checksum_or_size_keeps_old_version() {
         }]),
     );
     let err = install_server_inner(&data, "lang-dl", "srv", None, Some(plat)).await.unwrap_err();
-    assert!(err.message.contains("예상보다 커요"));
+    assert!(err.message.contains("larger than expected"));
     assert_eq!(std::fs::read(dir.join("srv")).unwrap(), v1);
 
     // No temp dir leftovers

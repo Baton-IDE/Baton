@@ -53,7 +53,7 @@ pub struct Team {
     /// own copy, merged back on request) or "shared" (one at a time in place).
     #[serde(default = "default_isolation")]
     pub isolation: String,
-    /// The user's one-line 팀 사용 수칙: which members the lead should use and
+    /// The user's one-line team rules: which members the lead should use and
     /// when. Empty by default; see `clean_rules`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub rules: String,
@@ -127,8 +127,8 @@ fn codex_team() -> Team {
         "preset-codex",
         "Codex",
         vec![
-            member("codex-deep", "Codex · 깊게", "codex", json!({ "reasoning_effort": "high" }), DEEP_ROLE),
-            member("codex-quick", "Codex · 빠르게", "codex", json!({ "reasoning_effort": "low" }), QUICK_ROLE),
+            member("codex-deep", t!("Codex · Deep"), "codex", json!({ "reasoning_effort": "high" }), DEEP_ROLE),
+            member("codex-quick", t!("Codex · Quick"), "codex", json!({ "reasoning_effort": "low" }), QUICK_ROLE),
         ],
     )
 }
@@ -140,8 +140,8 @@ fn antigravity_team() -> Team {
         "preset-antigravity",
         "Antigravity",
         vec![
-            member("antigravity-deep", "Antigravity · 깊게", "antigravity", json!({ "thought_level": "high" }), DEEP_ROLE),
-            member("antigravity-quick", "Antigravity · 빠르게", "antigravity", json!({ "thought_level": "low" }), QUICK_ROLE),
+            member("antigravity-deep", t!("Antigravity · Deep"), "antigravity", json!({ "thought_level": "high" }), DEEP_ROLE),
+            member("antigravity-quick", t!("Antigravity · Quick"), "antigravity", json!({ "thought_level": "low" }), QUICK_ROLE),
         ],
     )
 }
@@ -174,7 +174,7 @@ fn deepseek_team() -> Team {
 pub fn auto_team() -> Team {
     Team {
         id: AUTO_TEAM.into(),
-        name: "자동".into(),
+        name: t!("Auto").into(),
         max_parallel: 3,
         isolation: default_isolation(),
         rules: String::new(),
@@ -307,7 +307,7 @@ impl Teams {
     /// Insert or replace a user team (the auto team cannot be overwritten).
     pub fn save_team(&self, team: Team) -> Result<Team, String> {
         if builtin_teams().iter().any(|t| t.id == team.id) {
-            return Err("기본 제공 팀은 바꿀 수 없어요. 복제해서 새 팀으로 만들어 주세요.".into());
+            return Err(t!("Built-in teams can't be changed. Duplicate it to make your own.").into());
         }
         let team = Team { builtin: false, rules: clean_rules(&team.rules), ..team };
         let mut list = self.list.lock().unwrap();
@@ -339,14 +339,18 @@ pub const TEAM_FILE_FORMAT: &str = "baton-team";
 pub const TEAM_FILE_VERSION: u64 = 1;
 /// Largest team file the importer reads.
 const MAX_TEAM_FILE_BYTES: u64 = 1024 * 1024;
-const TEAM_FORMAT_ERROR: &str = "팀 파일 형식이 아니에요.";
+const TEAM_FORMAT_ERROR: &str = mark!("This isn't a team file.");
+
+fn format_error() -> String {
+    baton_i18n::text(TEAM_FORMAT_ERROR).to_owned()
+}
 
 /// Serialize teams as a team file. Built-in teams can be exported too, but
 /// `builtin` is left out: an import always makes a team the user's own.
 pub fn team_file_bytes(teams: &[Team], exported_at: &str) -> Result<Vec<u8>, String> {
     let mut list = Vec::with_capacity(teams.len());
     for team in teams {
-        let mut value = serde_json::to_value(team).map_err(|_| "팀 파일을 만들지 못했어요.".to_string())?;
+        let mut value = serde_json::to_value(team).map_err(|_| t!("Couldn't create the team file.").to_string())?;
         if let Some(object) = value.as_object_mut() {
             object.remove("builtin");
         }
@@ -358,13 +362,13 @@ pub fn team_file_bytes(teams: &[Team], exported_at: &str) -> Result<Vec<u8>, Str
         "exportedAt": exported_at,
         "teams": list,
     });
-    serde_json::to_vec_pretty(&file).map_err(|_| "팀 파일을 만들지 못했어요.".to_string())
+    serde_json::to_vec_pretty(&file).map_err(|_| t!("Couldn't create the team file.").to_string())
 }
 
 /// Write to a sibling temp file, then rename over the target, so a failed
 /// write never leaves a truncated team file behind.
 pub fn write_team_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    crate::atomic::write_atomic_bytes(path, bytes).map_err(|e| format!("팀 파일을 저장하지 못했어요: {e}"))
+    crate::atomic::write_atomic_bytes(path, bytes).map_err(|e| t!("Couldn't save the team file: {e}", e))
 }
 
 /// Read and validate a team file. Unknown fields are ignored; the ids in the
@@ -372,27 +376,27 @@ pub fn write_team_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 pub fn read_team_file(path: &Path) -> Result<Vec<Team>, String> {
     let len = std::fs::metadata(path)
         .map(|m| m.len())
-        .map_err(|e| format!("팀 파일을 읽지 못했어요: {e}"))?;
+        .map_err(|e| t!("Couldn't read the team file: {e}", e))?;
     if len > MAX_TEAM_FILE_BYTES {
-        return Err("팀 파일이 너무 커요. 1MB 이하 파일만 가져올 수 있어요.".into());
+        return Err(t!("The team file is too large. Only files up to 1 MB can be imported.").into());
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("팀 파일을 읽지 못했어요: {e}"))?;
+    let bytes = std::fs::read(path).map_err(|e| t!("Couldn't read the team file: {e}", e))?;
     parse_team_file(&bytes)
 }
 
 pub fn parse_team_file(bytes: &[u8]) -> Result<Vec<Team>, String> {
-    let file: Value = serde_json::from_slice(bytes).map_err(|_| TEAM_FORMAT_ERROR.to_string())?;
+    let file: Value = serde_json::from_slice(bytes).map_err(|_| format_error())?;
     if file["format"].as_str() != Some(TEAM_FILE_FORMAT) {
-        return Err(TEAM_FORMAT_ERROR.into());
+        return Err(format_error());
     }
     match file["version"].as_u64() {
         Some(TEAM_FILE_VERSION) => {}
-        Some(v) if v > TEAM_FILE_VERSION => return Err("이 버전의 Baton보다 새로운 팀 파일이에요.".into()),
-        _ => return Err(TEAM_FORMAT_ERROR.into()),
+        Some(v) if v > TEAM_FILE_VERSION => return Err(t!("This team file is newer than this version of Baton.").into()),
+        _ => return Err(format_error()),
     }
-    let list = file["teams"].as_array().ok_or_else(|| TEAM_FORMAT_ERROR.to_string())?;
+    let list = file["teams"].as_array().ok_or_else(format_error)?;
     if list.is_empty() {
-        return Err("가져올 팀이 없어요.".into());
+        return Err(t!("There are no teams to import.").into());
     }
     list.iter().map(check_team).collect()
 }
@@ -401,9 +405,9 @@ fn check_team(value: &Value) -> Result<Team, String> {
     let name = value["name"].as_str().map(str::trim).unwrap_or_default().to_string();
     let missing = || {
         if name.is_empty() {
-            TEAM_FORMAT_ERROR.to_string()
+            format_error()
         } else {
-            format!("{TEAM_FORMAT_ERROR} ('{name}' 팀의 정보가 부족해요)")
+            t!("{error} The team “{name}” is missing information.", error = format_error(), name)
         }
     };
     let members = value["members"].as_array().filter(|m| !m.is_empty()).ok_or_else(missing)?;
@@ -504,17 +508,17 @@ mod tests {
         assert_eq!(err(json!({ "format": "other", "version": 1, "teams": [team] })), TEAM_FORMAT_ERROR);
         assert_eq!(err(json!({ "format": "baton-team", "teams": [team] })), TEAM_FORMAT_ERROR, "no version");
         assert_eq!(err(json!({ "format": "baton-team", "version": 0, "teams": [team] })), TEAM_FORMAT_ERROR);
-        assert!(err(json!({ "format": "baton-team", "version": 2, "teams": [team] })).contains("새로운"));
-        assert_eq!(err(json!({ "format": "baton-team", "version": 1, "teams": [] })), "가져올 팀이 없어요.");
+        assert!(err(json!({ "format": "baton-team", "version": 2, "teams": [team] })).contains("newer"));
+        assert_eq!(err(json!({ "format": "baton-team", "version": 1, "teams": [] })), "There are no teams to import.");
         assert_eq!(parse_team_file(b"not json").unwrap_err(), TEAM_FORMAT_ERROR);
         let no_agent = json!({ "name": "T", "members": [{ "id": "m", "name": "M" }] });
         let msg = err(json!({ "format": "baton-team", "version": 1, "teams": [no_agent] }));
-        assert!(msg.contains("'T' 팀"), "{msg}");
+        assert!(msg.contains("team “T”"), "{msg}");
         let no_name = json!({ "members": [{ "id": "m", "name": "M", "agentId": "claude" }] });
         assert_eq!(err(json!({ "format": "baton-team", "version": 1, "teams": [no_name] })), TEAM_FORMAT_ERROR);
         let no_members = json!({ "name": "T", "members": [] });
         let msg = err(json!({ "format": "baton-team", "version": 1, "teams": [no_members] }));
-        assert!(msg.contains("'T' 팀"), "{msg}");
+        assert!(msg.contains("team “T”"), "{msg}");
     }
 
     #[test]
@@ -545,8 +549,8 @@ mod tests {
 
         let big = dir.join("big.json");
         std::fs::write(&big, vec![b' '; (MAX_TEAM_FILE_BYTES + 1) as usize]).unwrap();
-        assert!(read_team_file(&big).unwrap_err().contains("1MB"));
-        assert!(read_team_file(&dir.join("missing.json")).unwrap_err().contains("읽지 못했어요"));
+        assert!(read_team_file(&big).unwrap_err().contains("1 MB"));
+        assert!(read_team_file(&dir.join("missing.json")).unwrap_err().contains("Couldn't read"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -670,7 +674,7 @@ mod tests {
         let rules = file(json!(long)).unwrap().remove(0).rules;
         assert!(rules.starts_with("첫 줄 가"));
         assert_eq!(rules.chars().count(), MAX_RULES);
-        assert!(file(json!(["x"])).unwrap_err().contains("'T' 팀"));
+        assert!(file(json!(["x"])).unwrap_err().contains("team “T”"));
     }
 
     #[test]

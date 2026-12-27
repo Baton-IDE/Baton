@@ -1,4 +1,4 @@
-//! Source control for the pro mode 깃 panel: status, staging, commits,
+//! Source control for the pro mode Git panel: status, staging, commits,
 //! branches and sync, run with the user's own git config and identity.
 //!
 //! Every command runs from the repository root with terminal prompts turned
@@ -136,7 +136,7 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
 /// Run a command, killing it once `timeout` passes.
 fn exec(cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("git를 실행하지 못했어요: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| t!("Couldn't run git: {e}", e))?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let deadline = Instant::now() + timeout;
@@ -146,13 +146,10 @@ fn exec(cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "git 명령이 {}초 안에 끝나지 않아 멈췄어요. 인증이나 네트워크 상태를 확인해 주세요.",
-                    timeout.as_secs()
-                ));
+                return Err(t!("The git command didn't finish within {seconds} seconds and was stopped. Check your sign-in and network.", seconds = timeout.as_secs()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            Err(e) => return Err(format!("git 명령을 기다리지 못했어요: {e}")),
+            Err(e) => return Err(t!("Couldn't wait for the git command: {e}", e)),
         }
     };
     // A helper git started (an ssh master, say) may hold the pipes open; don't wait on it.
@@ -162,7 +159,7 @@ fn exec(cmd: &mut Command, timeout: Duration) -> Result<Output, String> {
     Ok(Output { success: status.success(), stdout, stderr: String::from_utf8_lossy(&stderr).trim().to_string() })
 }
 
-/// `what` (e.g. "스테이징하지 못했어요") followed by git's own message.
+/// `what` (e.g. "Couldn't stage") followed by git's own message.
 fn failure(what: &str, out: &Output) -> String {
     let detail =
         if out.stderr.is_empty() { String::from_utf8_lossy(&out.stdout).trim().to_string() } else { out.stderr.clone() };
@@ -193,7 +190,7 @@ fn run_paths(dir: &Path, args: &[&str], paths: &[String], what: &str) -> Result<
 fn open_repo(root: &str) -> Result<Option<(PathBuf, String)>, String> {
     let dir = Path::new(root);
     if !dir.is_dir() {
-        return Err("작업 폴더를 찾을 수 없어요.".into());
+        return Err(t!("Working folder not found.").into());
     }
     let out = exec(git(dir).args(["rev-parse", "--show-toplevel", "--show-prefix"]), LOCAL_TIMEOUT)?;
     if !out.success {
@@ -214,7 +211,7 @@ pub fn prefix(root: &str) -> Result<Option<String>, String> {
 }
 
 fn repo(root: &str) -> Result<PathBuf, String> {
-    open_repo(root)?.map(|(top, _)| top).ok_or_else(|| "git 저장소가 아니에요.".into())
+    open_repo(root)?.map(|(top, _)| top).ok_or_else(|| t!("Not a git repository.").into())
 }
 
 fn has_head(repo: &Path) -> bool {
@@ -239,19 +236,19 @@ fn validate_hash(hash: &str) -> Result<&str, String> {
     if (4..=64).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(h)
     } else {
-        Err(format!("올바르지 않은 커밋 해시예요: {hash}"))
+        Err(t!("The commit hash isn't valid: {hash}", hash))
     }
 }
 
 fn validate_branch_name<'a>(repo: &Path, branch: &'a str) -> Result<&'a str, String> {
     let name = branch.trim();
     if name.is_empty() {
-        return Err("브랜치 이름을 입력해 주세요.".into());
+        return Err(t!("Enter a branch name.").into());
     }
     let valid = !name.starts_with('-')
         && exec(git(repo).args(["check-ref-format", "--branch", name]), LOCAL_TIMEOUT)?.success;
     if !valid {
-        return Err(format!("쓸 수 없는 브랜치 이름이에요: {name}"));
+        return Err(t!("This branch name can't be used: {name}", name));
     }
     Ok(name)
 }
@@ -331,7 +328,7 @@ fn read_status(repo: &Path) -> Result<GitStatus, String> {
         repo,
         &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"],
         LOCAL_TIMEOUT,
-        "변경 사항을 읽지 못했어요",
+        t!("Couldn't read the changes"),
     )?;
     Ok(parse_status(&out))
 }
@@ -347,21 +344,21 @@ pub fn status(root: &str) -> Result<GitStatus, String> {
 pub fn stage(root: &str, paths: &[String]) -> Result<(), String> {
     let paths = clean_paths(paths)?;
     let repo = repo(root)?;
-    run_paths(&repo, &["add", "--"], &paths, "스테이징하지 못했어요")
+    run_paths(&repo, &["add", "--"], &paths, t!("Couldn't stage"))
 }
 
 pub fn unstage(root: &str, paths: &[String]) -> Result<(), String> {
     let paths = clean_paths(paths)?;
     let repo = repo(root)?;
     if has_head(&repo) {
-        run_paths(&repo, &["restore", "--staged", "--"], &paths, "스테이징을 취소하지 못했어요")
+        run_paths(&repo, &["restore", "--staged", "--"], &paths, t!("Couldn't unstage"))
     } else {
         // No commit yet: there is nothing to restore from, so just drop the entries.
         run_paths(
             &repo,
             &["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--"],
             &paths,
-            "스테이징을 취소하지 못했어요",
+            t!("Couldn't unstage"),
         )
     }
 }
@@ -377,7 +374,7 @@ pub fn discard(root: &str, paths: &[String]) -> Result<(), String> {
     let changed: HashSet<&str> = st.files.iter().filter(|f| !f.untracked).map(|f| f.path.as_str()).collect();
     let tracked: Vec<String> = paths.iter().filter(|p| changed.contains(p.as_str())).cloned().collect();
     // `restore --worktree` restores from the index by default.
-    run_paths(&repo, &["restore", "--worktree", "--"], &tracked, "변경을 되돌리지 못했어요")?;
+    run_paths(&repo, &["restore", "--worktree", "--"], &tracked, t!("Couldn't revert the changes"))?;
     let repo_text = repo.to_string_lossy();
     for path in paths.iter().filter(|p| untracked.contains(p.as_str())) {
         crate::files::trash_entry(&repo_text, path).map_err(|e| format!("{} ({path})", e.message))?;
@@ -388,15 +385,15 @@ pub fn discard(root: &str, paths: &[String]) -> Result<(), String> {
 /// Commit what is staged; returns the new commit's short hash.
 pub fn commit(root: &str, message: &str, amend: bool) -> Result<String, String> {
     if message.trim().is_empty() {
-        return Err("커밋 메시지를 입력해 주세요.".into());
+        return Err(t!("Enter a commit message.").into());
     }
     let repo = repo(root)?;
     let mut args = vec!["commit", "-m", message];
     if amend {
         args.push("--amend");
     }
-    run(&repo, &args, LONG_TIMEOUT, "커밋하지 못했어요")?;
-    run_text(&repo, &["rev-parse", "--short", "HEAD"], LOCAL_TIMEOUT, "커밋 해시를 읽지 못했어요")
+    run(&repo, &args, LONG_TIMEOUT, t!("Couldn't commit"))?;
+    run_text(&repo, &["rev-parse", "--short", "HEAD"], LOCAL_TIMEOUT, t!("Couldn't read the commit hash"))
 }
 
 fn parse_branches(out: &[u8]) -> Vec<Branch> {
@@ -435,7 +432,7 @@ pub fn branches(root: &str) -> Result<Vec<Branch>, String> {
             "refs/remotes",
         ],
         LOCAL_TIMEOUT,
-        "브랜치 목록을 읽지 못했어요",
+        t!("Couldn't read the branch list"),
     )?;
     Ok(parse_branches(&out))
 }
@@ -448,7 +445,7 @@ pub fn checkout(root: &str, branch: &str, create: bool) -> Result<(), String> {
     let name = validate_branch_name(&repo, branch)?;
     // `switch`, not `checkout`: a name that also matches a file must never restore that file.
     let args: &[&str] = if create { &["switch", "-c", name] } else { &["switch", name] };
-    let what = if create { "브랜치를 만들지 못했어요" } else { "브랜치를 바꾸지 못했어요" };
+    let what = if create { t!("Couldn't create the branch") } else { t!("Couldn't switch branches") };
     run(&repo, args, LOCAL_TIMEOUT, what).map(|_| ())
 }
 
@@ -457,7 +454,7 @@ pub fn branch_at(root: &str, name: &str, hash: &str) -> Result<(), String> {
     let hash = validate_hash(hash)?;
     let repo = repo(root)?;
     let name = validate_branch_name(&repo, name)?;
-    run(&repo, &["branch", name, hash], LOCAL_TIMEOUT, "브랜치를 만들지 못했어요").map(|_| ())
+    run(&repo, &["branch", name, hash], LOCAL_TIMEOUT, t!("Couldn't create the branch")).map(|_| ())
 }
 
 fn parse_log(out: &[u8]) -> Vec<Commit> {
@@ -510,13 +507,13 @@ pub fn log(root: &str, skip: u32, limit: u32) -> Result<Vec<Commit>, String> {
         ]),
         LOCAL_TIMEOUT,
     )
-    .map_err(|e| format!("커밋 기록을 읽지 못했어요: {e}"))?;
+    .map_err(|e| t!("Couldn't read the commit history: {e}", e))?;
     if !out.success {
         // Fresh repository with no commits yet.
         if !has_head(&repo) {
             return Ok(Vec::new());
         }
-        return Err(failure("커밋 기록을 읽지 못했어요", &out));
+        return Err(failure(t!("Couldn't read the commit history"), &out));
     }
     Ok(parse_log(&out.stdout))
 }
@@ -562,7 +559,7 @@ pub fn commit_files(root: &str, hash: &str) -> Result<Vec<CommitFile>, String> {
         &repo,
         &["show", "--name-status", "-z", "--format=", "--root", "-m", "--first-parent", &commit],
         LOCAL_TIMEOUT,
-        "커밋의 변경 파일을 읽지 못했어요",
+        t!("Couldn't read the commit's changed files"),
     )?;
     Ok(parse_commit_files(&out))
 }
@@ -613,7 +610,7 @@ pub fn diff_commit_texts(
         &repo,
         &["rev-parse", "--verify", "-q", &format!("{hash}^{{commit}}")],
         LOCAL_TIMEOUT,
-        "커밋을 찾지 못했어요",
+        t!("Couldn't find the commit"),
     )?;
     let parent = exec(git(&repo).args(["rev-parse", "--verify", "-q", &format!("{hash}^1")]), LOCAL_TIMEOUT)
         .ok()
@@ -661,25 +658,25 @@ pub fn refs_stamp(root: &str) -> Result<String, String> {
 
 pub fn fetch(root: &str) -> Result<(), String> {
     let repo = repo(root)?;
-    run(&repo, &["fetch"], LONG_TIMEOUT, "가져오지 못했어요").map(|_| ())
+    run(&repo, &["fetch"], LONG_TIMEOUT, t!("Couldn't fetch")).map(|_| ())
 }
 
 pub fn pull(root: &str) -> Result<(), String> {
     let repo = repo(root)?;
-    run(&repo, &["pull", "--ff-only"], LONG_TIMEOUT, "끌어오지 못했어요").map(|_| ())
+    run(&repo, &["pull", "--ff-only"], LONG_TIMEOUT, t!("Couldn't pull")).map(|_| ())
 }
 
 /// `origin`, or the only remote there is.
 fn default_remote(repo: &Path) -> Result<String, String> {
-    let list = run_text(repo, &["remote"], LOCAL_TIMEOUT, "원격 저장소 목록을 읽지 못했어요")?;
+    let list = run_text(repo, &["remote"], LOCAL_TIMEOUT, t!("Couldn't read the list of remotes"))?;
     let remotes: Vec<&str> = list.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
     if remotes.contains(&"origin") {
         return Ok("origin".into());
     }
     match remotes.as_slice() {
         [only] => Ok(only.to_string()),
-        [] => Err("원격 저장소가 없어요. 먼저 원격 저장소를 추가해 주세요.".into()),
-        _ => Err("origin 원격 저장소가 없어서 어디로 올릴지 정할 수 없어요.".into()),
+        [] => Err(t!("There is no remote. Add a remote first.").into()),
+        _ => Err(t!("There is no “origin” remote, so there's no telling where to push.").into()),
     }
 }
 
@@ -688,25 +685,25 @@ pub fn push(root: &str) -> Result<(), String> {
     let repo = repo(root)?;
     let st = read_status(&repo)?;
     if st.upstream.is_some() {
-        return run(&repo, &["push"], LONG_TIMEOUT, "올리지 못했어요").map(|_| ());
+        return run(&repo, &["push"], LONG_TIMEOUT, t!("Couldn't push")).map(|_| ());
     }
     if st.detached || st.branch.is_empty() {
-        return Err("브랜치에 있지 않아서 올릴 수 없어요.".into());
+        return Err(t!("Can't push because no branch is checked out.").into());
     }
     let remote = default_remote(&repo)?;
-    run(&repo, &["push", "-u", &remote, &st.branch], LONG_TIMEOUT, "올리지 못했어요").map(|_| ())
+    run(&repo, &["push", "-u", &remote, &st.branch], LONG_TIMEOUT, t!("Couldn't push")).map(|_| ())
 }
 
 pub fn init(root: &str) -> Result<(), String> {
     let dir = Path::new(root);
     if !dir.is_dir() {
-        return Err("작업 폴더를 찾을 수 없어요.".into());
+        return Err(t!("Working folder not found.").into());
     }
-    run(dir, &["init"], LOCAL_TIMEOUT, "저장소를 만들지 못했어요").map(|_| ())
+    run(dir, &["init"], LOCAL_TIMEOUT, t!("Couldn't create the repository")).map(|_| ())
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    tokio::task::spawn_blocking(f).await.map_err(|e| format!("작업 실행에 실패했어요: {e}"))?
+    tokio::task::spawn_blocking(f).await.map_err(|e| t!("Couldn't run the operation: {e}", e))?
 }
 
 pub async fn git_status(root: String) -> Result<GitStatus, String> {
@@ -905,7 +902,7 @@ mod tests {
         assert_eq!((a.index.as_str(), a.worktree.as_str()), ("U", "U"));
         // Git refuses to switch with an unresolved conflict and says why.
         let err = checkout(root(&dir), "side", false).unwrap_err();
-        assert!(err.starts_with("브랜치를 바꾸지 못했어요: "), "{err}");
+        assert!(err.starts_with("Couldn't switch branches: "), "{err}");
         // Staging the file marks it resolved.
         write(&dir, "a.txt", "resolved\n");
         stage(root(&dir), &paths(&["a.txt"])).unwrap();
@@ -1014,7 +1011,7 @@ mod tests {
 
         // Nothing staged: git's own message comes through.
         let err = commit(root(&dir), "empty", false).unwrap_err();
-        assert!(err.starts_with("커밋하지 못했어요"), "{err}");
+        assert!(err.starts_with("Couldn't commit"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1025,7 +1022,7 @@ mod tests {
         stage(root(&dir), &paths(&["a.txt"])).unwrap();
         for message in ["", "   ", "\n\t\n"] {
             let err = commit(root(&dir), message, false).unwrap_err();
-            assert!(err.contains("커밋 메시지"), "{err}");
+            assert!(err.contains("commit message"), "{err}");
         }
         assert_eq!(sh_text(&dir, &["rev-list", "--count", "HEAD"]), "1");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1052,7 +1049,7 @@ mod tests {
         // Local edits the switch would overwrite: refused with git's message, edit kept.
         write(&dir, "a.txt", "local\n");
         let err = checkout(root(&dir), "feature/x", false).unwrap_err();
-        assert!(err.starts_with("브랜치를 바꾸지 못했어요: "), "{err}");
+        assert!(err.starts_with("Couldn't switch branches: "), "{err}");
         assert_eq!(read(&dir, "a.txt"), "local\n");
         assert_eq!(status(root(&dir)).unwrap().branch, main);
 
@@ -1069,7 +1066,7 @@ mod tests {
         let remote = std::env::temp_dir().join(format!("baton-git-push-remote-{}.git", std::process::id()));
         let _ = std::fs::remove_dir_all(&remote);
         sh_ok(&dir, &["init", "-q", "--bare", remote.to_str().unwrap()]);
-        assert!(push(root(&dir)).unwrap_err().contains("원격 저장소가 없어요"));
+        assert!(push(root(&dir)).unwrap_err().contains("There is no remote"));
         sh_ok(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
 
         push(root(&dir)).unwrap();
@@ -1096,7 +1093,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let st = status(root(&dir)).unwrap();
         assert!(!st.repo && st.files.is_empty());
-        assert!(stage(root(&dir), &paths(&["a.txt"])).unwrap_err().contains("git 저장소가 아니에요"));
+        assert!(stage(root(&dir), &paths(&["a.txt"])).unwrap_err().contains("Not a git repository"));
         init(root(&dir)).unwrap();
         assert!(status(root(&dir)).unwrap().repo);
         assert!(status(root(&dir.join("missing"))).is_err());

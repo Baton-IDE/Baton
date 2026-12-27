@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use crate::handoff::is_limit_error;
 use crate::team::{MergeState, TaskInfo, TaskStatus, TaskUsage, Team};
 
-const LIMIT_FAILED_LABEL: &str = "한도 때문에 중단됨";
-const DISCARDED_EMPTY_LABEL: &str = "변경 없이 정리됨";
-const DISCARDED_CHANGES_LABEL: &str = "변경을 버렸어요";
+const LIMIT_FAILED_LABEL: &str = mark!("Stopped by usage limit");
+const DISCARDED_EMPTY_LABEL: &str = mark!("Cleared with no changes");
+const DISCARDED_CHANGES_LABEL: &str = mark!("Changes discarded");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskTone {
@@ -25,13 +25,13 @@ pub enum TaskTone {
 
 fn status_badge(status: TaskStatus) -> (&'static str, TaskTone) {
     match status {
-        TaskStatus::Queued => ("대기열", TaskTone::Lock),
-        TaskStatus::Starting => ("시작 중", TaskTone::Run),
-        TaskStatus::WaitingLock => ("대기", TaskTone::Lock),
-        TaskStatus::Running => ("실행 중", TaskTone::Run),
-        TaskStatus::Done => ("완료", TaskTone::Done),
-        TaskStatus::Failed => ("실패", TaskTone::Fail),
-        TaskStatus::Cancelled => ("중단됨", TaskTone::Lock),
+        TaskStatus::Queued => (t!("Queued"), TaskTone::Lock),
+        TaskStatus::Starting => (t!("Starting"), TaskTone::Run),
+        TaskStatus::WaitingLock => (t!("Waiting"), TaskTone::Lock),
+        TaskStatus::Running => (t!("Running"), TaskTone::Run),
+        TaskStatus::Done => (t!("Done"), TaskTone::Done),
+        TaskStatus::Failed => (t!("Failed"), TaskTone::Fail),
+        TaskStatus::Cancelled => (t!("Stopped"), TaskTone::Lock),
     }
 }
 
@@ -58,9 +58,9 @@ fn merge_progress(task: &TaskInfo) -> Option<String> {
         return None;
     }
     if !task.changes.is_empty() {
-        Some(format!("{merged}개 병합됨 · {}개 남음", task.changes.len()))
+        Some(t!("{merged} merged · {left} left", merged, left = task.changes.len()))
     } else {
-        Some(format!("{merged}개 병합됨"))
+        Some(t!("{merged} merged", merged))
     }
 }
 
@@ -71,29 +71,29 @@ fn merge_line(task: &TaskInfo, lead_busy: bool) -> Option<String> {
     let progress = merge_progress(task);
     let text = match task.merge_state {
         Some(MergeState::Pending) => {
-            let head = progress.unwrap_or_else(|| format!("{}개 파일 변경", task.changes.len()));
-            let tail = if lead_busy { "병합 검토 중" } else { "병합 대기" };
+            let head = progress.unwrap_or_else(|| tn!(task.changes.len(), "{n} file changed", "{n} files changed"));
+            let tail = if lead_busy { t!("Reviewing merge") } else { t!("Waiting to merge") };
             format!("{head} · {tail}")
         }
-        Some(MergeState::Merged) => "워크스페이스에 병합됨".to_owned(),
+        Some(MergeState::Merged) => t!("Merged into the workspace").to_owned(),
         Some(MergeState::Conflict) => {
             if task.can_review() {
-                format!("충돌 {}개 · {}", task.conflicts.len(), progress.unwrap_or_default())
+                tn!(task.conflicts.len(), "{n} conflict · {progress}", "{n} conflicts · {progress}", progress = progress.unwrap_or_default())
             } else {
-                format!("충돌 {}개 · 워크스페이스에서 해결해 주세요", task.conflicts.len())
+                tn!(task.conflicts.len(), "{n} conflict · resolve it in the workspace", "{n} conflicts · resolve them in the workspace")
             }
         }
         Some(MergeState::Discarded) => {
             if task.changes.is_empty() {
-                DISCARDED_EMPTY_LABEL.to_owned()
+                baton_i18n::text(DISCARDED_EMPTY_LABEL).to_owned()
             } else if progress.is_some() {
-                format!("{}개 병합됨 · 나머지는 버렸어요", task.merged.len())
+                tn!(task.merged.len(), "{n} merged · the rest discarded", "{n} merged · the rest discarded")
             } else {
-                DISCARDED_CHANGES_LABEL.to_owned()
+                baton_i18n::text(DISCARDED_CHANGES_LABEL).to_owned()
             }
         }
-        Some(MergeState::None) => "바뀐 파일 없음".to_owned(),
-        None => "별도 작업 폴더에서 진행".to_owned(),
+        Some(MergeState::None) => t!("No files changed").to_owned(),
+        None => t!("Running in a separate folder").to_owned(),
     };
     Some(text)
 }
@@ -101,10 +101,10 @@ fn merge_line(task: &TaskInfo, lead_busy: bool) -> Option<String> {
 /// Badge of a task row. `waiting`: the task asks for a permission.
 pub fn task_badge(task: &TaskInfo, waiting: bool) -> (&'static str, TaskTone) {
     if waiting {
-        return ("권한 요청", TaskTone::Wait);
+        return (t!("Needs permission"), TaskTone::Wait);
     }
     if is_limit_failed(task) {
-        return (LIMIT_FAILED_LABEL, TaskTone::Warn);
+        return (baton_i18n::text(LIMIT_FAILED_LABEL), TaskTone::Warn);
     }
     status_badge(task.status)
 }
@@ -112,7 +112,7 @@ pub fn task_badge(task: &TaskInfo, waiting: bool) -> (&'static str, TaskTone) {
 /// Second line of a task row.
 pub fn task_sub_line(task: &TaskInfo, lead_busy: bool) -> String {
     if task.status == TaskStatus::WaitingLock {
-        return "다른 작업이 파일을 수정 중이라 기다려요".to_owned();
+        return t!("Waiting for another task that is editing files").to_owned();
     }
     if is_limit_failed(task) {
         if task.isolated
@@ -129,7 +129,7 @@ pub fn task_sub_line(task: &TaskInfo, lead_busy: bool) -> String {
         {
             return line;
         }
-        return LIMIT_FAILED_LABEL.to_owned();
+        return baton_i18n::text(LIMIT_FAILED_LABEL).to_owned();
     }
     if task.status == TaskStatus::Failed
         && let Some(err) = task.error.as_deref().filter(|s| !s.is_empty())
@@ -137,7 +137,7 @@ pub fn task_sub_line(task: &TaskInfo, lead_busy: bool) -> String {
         return err.to_owned();
     }
     merge_line(task, lead_busy)
-        .unwrap_or_else(|| if task.writes { "파일 수정 작업" } else { "읽기 전용 작업" }.to_owned())
+        .unwrap_or_else(|| if task.writes { t!("Edits files") } else { t!("Read-only") }.to_owned())
 }
 
 fn stalled_minutes(stalled_since: u64, now: u64) -> u64 {
@@ -150,10 +150,10 @@ pub fn stalled_line(task: &TaskInfo, now: u64) -> Option<String> {
         return None;
     }
     let since = task.stalled_since?;
-    Some(format!("멈춘 것 같아요 · {}분째 응답이 없어요", stalled_minutes(since, now)))
+    Some(t!("Seems stuck · no response for {mins} min", mins = stalled_minutes(since, now)))
 }
 
-fn korean_progress_warning(w: &str) -> String {
+fn translated_progress_warning(w: &str) -> String {
     if let Some(rest) = w.strip_prefix("over its token budget (") {
         let used_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
         let used = &rest[..used_end];
@@ -165,7 +165,7 @@ fn korean_progress_warning(w: &str) -> String {
             if let Some(close) = run.rfind(')')
                 && close > 0
             {
-                return format!("토큰 한도를 넘었어요 ({used} / {})", &run[..close]);
+                return t!("Over the token budget ({used} / {budget})", used, budget = &run[..close]);
             }
         }
     }
@@ -179,10 +179,10 @@ fn korean_progress_warning(w: &str) -> String {
                 let tok_end = after_and.find(char::is_whitespace).unwrap_or(after_and.len());
                 let tok = &after_and[..tok_end];
                 if !tok.is_empty() && after_and[tok_end..].starts_with(" tokens read") {
-                    return format!("{mins}분째 바뀐 파일이 없어요, 토큰 {tok} 사용");
+                    return t!("No files changed for {mins} min, {tok} tokens used", mins, tok);
                 }
             }
-            return format!("{mins}분째 바뀐 파일이 없어요");
+            return t!("No files changed for {mins} min", mins);
         }
     }
     w.to_owned()
@@ -194,7 +194,7 @@ pub fn progress_warning_line(task: &TaskInfo) -> Option<String> {
         return None;
     }
     let warning = task.progress_warning.as_deref().filter(|s| !s.is_empty())?;
-    Some(format!("확인이 필요해요 · {}", korean_progress_warning(warning)))
+    Some(t!("Needs attention · {warning}", warning = translated_progress_warning(warning)))
 }
 
 fn format_tokens(v: u64) -> String {
@@ -245,20 +245,20 @@ pub fn task_usage_line(usage: &TaskUsage) -> (String, String) {
         .saturating_add(written);
     let share = if read > 0 && usage.cached_read_tokens > 0 {
         let pct = ((usage.cached_read_tokens as f64 / read as f64) * 100.0).round() as u64;
-        format!(" (캐시 {pct}%)")
+        t!(" ({pct}% cached)", pct)
     } else {
         String::new()
     };
-    let mut parts = vec![format!("새로 읽음 {}", format_grouped(usage.input_tokens))];
+    let mut parts = vec![t!("Newly read {count}", count = format_grouped(usage.input_tokens))];
     if usage.cached_read_tokens > 0 {
-        parts.push(format!("캐시에서 읽음 {}", format_grouped(usage.cached_read_tokens)));
+        parts.push(t!("Read from cache {count}", count = format_grouped(usage.cached_read_tokens)));
     }
     if written > 0 {
-        parts.push(format!("캐시에 저장 {}", format_grouped(written)));
+        parts.push(t!("Written to cache {count}", count = format_grouped(written)));
     }
-    parts.push(format!("출력 {}", format_grouped(usage.output_tokens)));
+    parts.push(t!("Output {count}", count = format_grouped(usage.output_tokens)));
     (
-        format!("토큰 읽음 {}{share} · 출력 {}", format_tokens(read), format_tokens(usage.output_tokens)),
+        t!("Tokens in {read}{share} · out {out}", read = format_tokens(read), share, out = format_tokens(usage.output_tokens)),
         parts.join(" · "),
     )
 }
@@ -306,7 +306,7 @@ fn strip_trailing_paren(raw: &str) -> &str {
     raw.trim()
 }
 
-/// "한도로 A → B로 넘김".
+/// "Reassigned A → B at usage limit".
 pub fn reassigned_line(reassigned: &[String], names: &BTreeMap<String, String>) -> Option<String> {
     if reassigned.is_empty() {
         return None;
@@ -316,10 +316,10 @@ pub fn reassigned_line(reassigned: &[String], names: &BTreeMap<String, String>) 
         let cleaned = strip_trailing_paren(raw);
         let mut split = cleaned.split('→').map(str::trim);
         let (Some(from), Some(to), None) = (split.next(), split.next(), split.next()) else {
-            return Some(format!("한도로 넘김 ({})", reassigned.join(", ")));
+            return Some(t!("Reassigned at usage limit ({list})", list = reassigned.join(", ")));
         };
         if from.is_empty() || to.is_empty() {
-            return Some(format!("한도로 넘김 ({})", reassigned.join(", ")));
+            return Some(t!("Reassigned at usage limit ({list})", list = reassigned.join(", ")));
         }
         pairs.push((from, to));
     }
@@ -344,7 +344,7 @@ pub fn reassigned_line(reassigned: &[String], names: &BTreeMap<String, String>) 
         })
         .collect::<Vec<_>>()
         .join(", ");
-    Some(format!("한도로 {path}로 넘김"))
+    Some(t!("Reassigned {path} at usage limit", path))
 }
 
 /// Colour of a task conversation in the rail. `busy`: its agent is working.
@@ -370,32 +370,32 @@ pub fn task_tone(task: Option<&TaskInfo>, busy: bool, waiting: bool) -> TaskTone
     TaskTone::Idle
 }
 
-/// "README 갱신 · 실행 중 · 한도로 A → B로 넘김".
+/// "Update README · Running · Reassigned A → B at usage limit".
 pub fn task_label(title: &str, task: Option<&TaskInfo>, waiting: bool, names: &BTreeMap<String, String>) -> String {
     let mut parts = vec![title.to_owned()];
     if waiting {
-        parts.push("응답 대기".to_owned());
+        parts.push(t!("Waiting for reply").to_owned());
     } else if let Some(task) = task {
         if is_limit_failed(task) {
-            parts.push(LIMIT_FAILED_LABEL.to_owned());
+            parts.push(baton_i18n::text(LIMIT_FAILED_LABEL).to_owned());
             if task.isolated && task.merge_state == Some(MergeState::Discarded) {
                 parts.push(
                     if task.changes.is_empty() {
-                        DISCARDED_EMPTY_LABEL
+                        baton_i18n::text(DISCARDED_EMPTY_LABEL)
                     } else {
-                        DISCARDED_CHANGES_LABEL
+                        baton_i18n::text(DISCARDED_CHANGES_LABEL)
                     }
                     .to_owned(),
                 );
             }
         } else if task.merge_state == Some(MergeState::Pending) && !task.status.is_active() {
-            parts.push("병합 대기".to_owned());
+            parts.push(t!("Waiting to merge").to_owned());
         } else if task.isolated && task.merge_state == Some(MergeState::Discarded) && !task.status.is_active() {
             parts.push(
                 if task.changes.is_empty() {
-                    DISCARDED_EMPTY_LABEL
+                    baton_i18n::text(DISCARDED_EMPTY_LABEL)
                 } else {
-                    DISCARDED_CHANGES_LABEL
+                    baton_i18n::text(DISCARDED_CHANGES_LABEL)
                 }
                 .to_owned(),
             );
@@ -468,24 +468,24 @@ mod tests {
             ..make_task()
         };
 
-        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Discarded), ..make_task() }, false).as_deref(), Some("변경 없이 정리됨"));
-        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Discarded), changes: vec!["M src/a.ts".to_owned()], ..make_task() }, false).as_deref(), Some("변경을 버렸어요"));
+        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Discarded), ..make_task() }, false).as_deref(), Some("Cleared with no changes"));
+        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Discarded), changes: vec!["M src/a.ts".to_owned()], ..make_task() }, false).as_deref(), Some("Changes discarded"));
         assert_eq!(merge_line(&TaskInfo { isolated: false, merge_state: Some(MergeState::Discarded), ..make_task() }, false), None);
-        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Pending), changes: vec!["M a.ts".to_owned(), "M b.ts".to_owned()], ..make_task() }, false).as_deref(), Some("2개 파일 변경 · 병합 대기"));
-        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Pending), changes: vec!["M a.ts".to_owned()], ..make_task() }, true).as_deref(), Some("1개 파일 변경 · 병합 검토 중"));
-        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Merged), ..make_task() }, false).as_deref(), Some("워크스페이스에 병합됨"));
-        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::None), ..make_task() }, false).as_deref(), Some("바뀐 파일 없음"));
-        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Conflict), conflicts: vec!["src/a.ts".to_owned()], ..make_task() }, false).as_deref(), Some("충돌 1개 · 워크스페이스에서 해결해 주세요"));
+        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Pending), changes: vec!["M a.ts".to_owned(), "M b.ts".to_owned()], ..make_task() }, false).as_deref(), Some("2 files changed · Waiting to merge"));
+        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Pending), changes: vec!["M a.ts".to_owned()], ..make_task() }, true).as_deref(), Some("1 file changed · Reviewing merge"));
+        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Merged), ..make_task() }, false).as_deref(), Some("Merged into the workspace"));
+        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::None), ..make_task() }, false).as_deref(), Some("No files changed"));
+        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Conflict), conflicts: vec!["src/a.ts".to_owned()], ..make_task() }, false).as_deref(), Some("1 conflict · resolve it in the workspace"));
 
         assert_eq!(merge_progress(&TaskInfo { merge_state: Some(MergeState::Pending), changes: vec!["M a.ts".to_owned()], ..make_task() }), None);
-        assert_eq!(merge_progress(&partial).as_deref(), Some("2개 병합됨 · 3개 남음"));
-        assert_eq!(merge_progress(&TaskInfo { merge_state: Some(MergeState::Merged), changes: Vec::new(), ..partial.clone() }).as_deref(), Some("2개 병합됨"));
-        assert_eq!(merge_line(&partial, false).as_deref(), Some("2개 병합됨 · 3개 남음 · 병합 대기"));
-        assert_eq!(merge_line(&partial, true).as_deref(), Some("2개 병합됨 · 3개 남음 · 병합 검토 중"));
-        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Conflict), conflicts: vec!["src/b.ts".to_owned()], ..partial.clone() }, false).as_deref(), Some("충돌 1개 · 2개 병합됨 · 3개 남음"));
-        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Conflict), conflicts: vec!["src/b.ts".to_owned()], changes: Vec::new(), ..partial.clone() }, false).as_deref(), Some("충돌 1개 · 워크스페이스에서 해결해 주세요"));
-        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Merged), changes: Vec::new(), ..partial.clone() }, false).as_deref(), Some("워크스페이스에 병합됨"));
-        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Discarded), ..partial.clone() }, false).as_deref(), Some("2개 병합됨 · 나머지는 버렸어요"));
+        assert_eq!(merge_progress(&partial).as_deref(), Some("2 merged · 3 left"));
+        assert_eq!(merge_progress(&TaskInfo { merge_state: Some(MergeState::Merged), changes: Vec::new(), ..partial.clone() }).as_deref(), Some("2 merged"));
+        assert_eq!(merge_line(&partial, false).as_deref(), Some("2 merged · 3 left · Waiting to merge"));
+        assert_eq!(merge_line(&partial, true).as_deref(), Some("2 merged · 3 left · Reviewing merge"));
+        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Conflict), conflicts: vec!["src/b.ts".to_owned()], ..partial.clone() }, false).as_deref(), Some("1 conflict · 2 merged · 3 left"));
+        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Conflict), conflicts: vec!["src/b.ts".to_owned()], changes: Vec::new(), ..partial.clone() }, false).as_deref(), Some("1 conflict · resolve it in the workspace"));
+        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Merged), changes: Vec::new(), ..partial.clone() }, false).as_deref(), Some("Merged into the workspace"));
+        assert_eq!(merge_line(&TaskInfo { merge_state: Some(MergeState::Discarded), ..partial.clone() }, false).as_deref(), Some("2 merged · the rest discarded"));
 
         assert!(TaskInfo { merge_state: Some(MergeState::Pending), changes: vec!["M a.ts".to_owned()], ..make_task() }.can_review());
         assert!(partial.can_review());
@@ -503,7 +503,7 @@ mod tests {
         let names = member_names(&teams, &[], Some("auto"));
         assert_eq!(
             reassigned_line(&["claude-opus-5-5 → antigravity-claude-opus-5-5 (usage limit)".to_owned()], &names).as_deref(),
-            Some("한도로 Claude · Opus → Antigravity · Opus로 넘김"),
+            Some("Reassigned Claude · Opus → Antigravity · Opus at usage limit"),
         );
         assert_eq!(
             reassigned_line(
@@ -514,16 +514,16 @@ mod tests {
                 &names,
             )
             .as_deref(),
-            Some("한도로 Claude · Opus → Antigravity · Opus → Codex · 깊게로 넘김"),
+            Some("Reassigned Claude · Opus → Antigravity · Opus → Codex · 깊게 at usage limit"),
         );
         let fallback_names = member_names(&[], &[make_task()], None);
         assert_eq!(
             reassigned_line(&["claude-opus-5-5 → antigravity-claude-opus-5-5 (usage limit)".to_owned()], &fallback_names).as_deref(),
-            Some("한도로 claude-opus-5-5 → Antigravity · Opus로 넘김"),
+            Some("Reassigned claude-opus-5-5 → Antigravity · Opus at usage limit"),
         );
         assert_eq!(
             reassigned_line(&["unknown-a → unknown-b (usage limit)".to_owned()], &BTreeMap::new()).as_deref(),
-            Some("한도로 unknown-a → unknown-b로 넘김"),
+            Some("Reassigned unknown-a → unknown-b at usage limit"),
         );
         assert_eq!(reassigned_line(&[], &names), None);
     }
@@ -539,24 +539,24 @@ mod tests {
             error: Some("member 'claude-opus-5-5' hit its usage limit (resets 12:00 UTC)".to_owned()),
             ..make_task()
         };
-        assert_eq!(task_badge(&limit_failed, false), ("한도 때문에 중단됨", TaskTone::Warn));
-        assert_eq!(task_sub_line(&limit_failed, false), "한도 때문에 중단됨");
+        assert_eq!(task_badge(&limit_failed, false), ("Stopped by usage limit", TaskTone::Warn));
+        assert_eq!(task_sub_line(&limit_failed, false), "Stopped by usage limit");
         assert_eq!(task_tone(Some(&limit_failed), false, false), TaskTone::Warn);
-        assert_eq!(task_label("README 갱신", Some(&limit_failed), false, &names), "README 갱신 · 한도 때문에 중단됨");
+        assert_eq!(task_label("README 갱신", Some(&limit_failed), false, &names), "README 갱신 · Stopped by usage limit");
 
         let limit_discarded = TaskInfo { merge_state: Some(MergeState::Discarded), ..limit_failed.clone() };
-        assert_eq!(task_sub_line(&limit_discarded, false), "변경 없이 정리됨");
-        assert_eq!(task_label("README 갱신", Some(&limit_discarded), false, &names), "README 갱신 · 한도 때문에 중단됨 · 변경 없이 정리됨");
+        assert_eq!(task_sub_line(&limit_discarded, false), "Cleared with no changes");
+        assert_eq!(task_label("README 갱신", Some(&limit_discarded), false, &names), "README 갱신 · Stopped by usage limit · Cleared with no changes");
 
         let generic_fail = TaskInfo {
             status: TaskStatus::Failed,
             error: Some("connection refused".to_owned()),
             ..make_task()
         };
-        assert_eq!(task_badge(&generic_fail, false), ("실패", TaskTone::Fail));
+        assert_eq!(task_badge(&generic_fail, false), ("Failed", TaskTone::Fail));
         assert_eq!(task_sub_line(&generic_fail, false), "connection refused");
         assert_eq!(task_tone(Some(&generic_fail), false, false), TaskTone::Fail);
-        assert_eq!(task_label("README 갱신", Some(&generic_fail), false, &names), "README 갱신 · 실패");
+        assert_eq!(task_label("README 갱신", Some(&generic_fail), false, &names), "README 갱신 · Failed");
 
         let reassigned_fail = TaskInfo {
             status: TaskStatus::Failed,
@@ -565,8 +565,8 @@ mod tests {
             error: Some("connection refused".to_owned()),
             ..make_task()
         };
-        assert_eq!(task_badge(&reassigned_fail, false), ("실패", TaskTone::Fail));
-        assert_eq!(task_badge(&reassigned_fail, true), ("권한 요청", TaskTone::Wait));
+        assert_eq!(task_badge(&reassigned_fail, false), ("Failed", TaskTone::Fail));
+        assert_eq!(task_badge(&reassigned_fail, true), ("Needs permission", TaskTone::Wait));
 
         let reassigned_done = TaskInfo {
             limit_hit: true,
@@ -576,15 +576,15 @@ mod tests {
         assert_eq!(task_tone(Some(&reassigned_done), false, false), TaskTone::Done);
         assert_eq!(
             task_label("README 갱신", Some(&reassigned_done), false, &names),
-            "README 갱신 · 완료 · 한도로 Claude · Opus → Antigravity · Opus로 넘김",
+            "README 갱신 · Done · Reassigned Claude · Opus → Antigravity · Opus at usage limit",
         );
 
         let discarded_empty = TaskInfo { merge_state: Some(MergeState::Discarded), ..make_task() };
-        assert_eq!(task_label("README 갱신", Some(&discarded_empty), false, &names), "README 갱신 · 변경 없이 정리됨");
+        assert_eq!(task_label("README 갱신", Some(&discarded_empty), false, &names), "README 갱신 · Cleared with no changes");
         let discarded_changed = TaskInfo { merge_state: Some(MergeState::Discarded), changes: vec!["M README.md".to_owned()], ..make_task() };
-        assert_eq!(task_label("README 갱신", Some(&discarded_changed), false, &names), "README 갱신 · 변경을 버렸어요");
-        assert_eq!(task_label("README 갱신", Some(&make_task()), true, &names), "README 갱신 · 응답 대기");
-        assert_eq!(task_sub_line(&TaskInfo { status: TaskStatus::WaitingLock, ..make_task() }, false), "다른 작업이 파일을 수정 중이라 기다려요");
+        assert_eq!(task_label("README 갱신", Some(&discarded_changed), false, &names), "README 갱신 · Changes discarded");
+        assert_eq!(task_label("README 갱신", Some(&make_task()), true, &names), "README 갱신 · Waiting for reply");
+        assert_eq!(task_sub_line(&TaskInfo { status: TaskStatus::WaitingLock, ..make_task() }, false), "Waiting for another task that is editing files");
     }
 
     #[test]
@@ -607,13 +607,13 @@ mod tests {
         }
         assert_eq!(
             task_usage_line(&TaskUsage { input_tokens: 120_345, output_tokens: 8_120, cached_read_tokens: 0, cached_write_tokens: 0 }),
-            ("토큰 읽음 120k · 출력 8.1k".to_owned(), "새로 읽음 120,345 · 출력 8,120".to_owned()),
+            ("Tokens in 120k · out 8.1k".to_owned(), "Newly read 120,345 · Output 8,120".to_owned()),
         );
         assert_eq!(
             task_usage_line(&TaskUsage { input_tokens: 18, output_tokens: 18_000, cached_read_tokens: 345_000, cached_write_tokens: 20_000 }),
             (
-                "토큰 읽음 365k (캐시 95%) · 출력 18k".to_owned(),
-                "새로 읽음 18 · 캐시에서 읽음 345,000 · 캐시에 저장 20,000 · 출력 18,000".to_owned(),
+                "Tokens in 365k (95% cached) · out 18k".to_owned(),
+                "Newly read 18 · Read from cache 345,000 · Written to cache 20,000 · Output 18,000".to_owned(),
             ),
         );
     }
@@ -621,22 +621,22 @@ mod tests {
     #[test]
     fn stalled_and_progress_warning_lines() {
         let running = TaskInfo { status: TaskStatus::Running, stalled_since: Some(1_000), ..make_task() };
-        assert_eq!(stalled_line(&running, 1_000 + 5 * 60_000 + 20_000).as_deref(), Some("멈춘 것 같아요 · 5분째 응답이 없어요"));
-        assert_eq!(stalled_line(&running, 1_500).as_deref(), Some("멈춘 것 같아요 · 1분째 응답이 없어요"));
+        assert_eq!(stalled_line(&running, 1_000 + 5 * 60_000 + 20_000).as_deref(), Some("Seems stuck · no response for 5 min"));
+        assert_eq!(stalled_line(&running, 1_500).as_deref(), Some("Seems stuck · no response for 1 min"));
         assert_eq!(stalled_line(&TaskInfo { stalled_since: None, ..running.clone() }, 1_000_000_000), None);
         assert_eq!(stalled_line(&TaskInfo { status: TaskStatus::Done, stalled_since: Some(1), ..make_task() }, 1_000_000_000), None);
 
         assert_eq!(
             progress_warning_line(&TaskInfo { status: TaskStatus::Running, progress_warning: Some("over its token budget (2M of 1M)".to_owned()), ..make_task() }).as_deref(),
-            Some("확인이 필요해요 · 토큰 한도를 넘었어요 (2M / 1M)"),
+            Some("Needs attention · Over the token budget (2M / 1M)"),
         );
         assert_eq!(
             progress_warning_line(&TaskInfo { status: TaskStatus::Running, progress_warning: Some("no file changes after 6 min and 1.2M tokens read; consider cancelling".to_owned()), ..make_task() }).as_deref(),
-            Some("확인이 필요해요 · 6분째 바뀐 파일이 없어요, 토큰 1.2M 사용"),
+            Some("Needs attention · No files changed for 6 min, 1.2M tokens used"),
         );
         assert_eq!(
             progress_warning_line(&TaskInfo { status: TaskStatus::Running, progress_warning: Some("no file changes after 8 min; consider".to_owned()), ..make_task() }).as_deref(),
-            Some("확인이 필요해요 · 8분째 바뀐 파일이 없어요"),
+            Some("Needs attention · No files changed for 8 min"),
         );
         assert_eq!(progress_warning_line(&TaskInfo { status: TaskStatus::Running, progress_warning: None, ..make_task() }), None);
         assert_eq!(progress_warning_line(&TaskInfo { status: TaskStatus::Done, progress_warning: Some("x".to_owned()), ..make_task() }), None);

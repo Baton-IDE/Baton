@@ -82,30 +82,30 @@ fn read_worktree_file(canon_root: &Path, segments: &[String]) -> Result<BlobCont
     let raw = files::join_segments(canon_root, segments);
     match std::fs::symlink_metadata(&raw) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(BlobContent::Missing),
-        Err(e) => return Err(FsError::io(format!("파일 상태를 확인하지 못했어요: {e}"))),
+        Err(e) => return Err(FsError::io(t!("Couldn't check the file's status: {e}", e))),
         Ok(_) => {}
     }
 
     let canon = match std::fs::canonicalize(&raw) {
         Ok(p) => p,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(BlobContent::Missing),
-        Err(e) => return Err(FsError::io(format!("파일 경로를 확인하지 못했어요: {e}"))),
+        Err(e) => return Err(FsError::io(t!("Couldn't check the file path: {e}", e))),
     };
     if !canon.starts_with(canon_root) {
-        return Err(FsError::invalid_path("작업 폴더 밖을 가리키는 경로에는 접근할 수 없어요."));
+        return Err(FsError::invalid_path(t!("Paths that lead outside the working folder can't be accessed.")));
     }
 
     let meta = std::fs::metadata(&canon)
-        .map_err(|e| FsError::io(format!("파일 정보를 읽지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't read the file's details: {e}", e)))?;
     if !meta.is_file() {
-        return Err(FsError::invalid_path("파일이 아니에요."));
+        return Err(FsError::invalid_path(t!("Not a file.")));
     }
     if meta.len() > MAX_READ_BYTES {
         return Ok(BlobContent::Binary);
     }
 
     let bytes = std::fs::read(&canon)
-        .map_err(|e| FsError::io(format!("파일을 읽지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't read the file: {e}", e)))?;
     Ok(bytes_to_blob(bytes))
 }
 
@@ -113,7 +113,7 @@ fn read_worktree_file(canon_root: &Path, segments: &[String]) -> Result<BlobCont
 pub(crate) fn repo_relative_path(canon_repo: &Path, canon_root: &Path, segments: &[String]) -> Result<String, FsError> {
     let prefix = canon_root
         .strip_prefix(canon_repo)
-        .map_err(|_| FsError::invalid_path("작업 폴더가 git 저장소 안에 있지 않아요."))?;
+        .map_err(|_| FsError::invalid_path(t!("The working folder isn't inside a git repository.")))?;
     let mut parts: Vec<String> = Vec::new();
     for comp in prefix.components() {
         if let Component::Normal(os) = comp {
@@ -128,9 +128,9 @@ pub fn diff_texts(root: &str, path: &str, staged: bool) -> Result<GitDiffTexts, 
     let canon_root = files::canonical_root(root)?;
     let segments = files::parse_rel_segments(path, false)?;
     let repo = worktree::repo_root(&canon_root)
-        .ok_or_else(|| FsError::invalid_path("git 저장소가 아니에요."))?;
+        .ok_or_else(|| FsError::invalid_path(t!("Not a git repository.")))?;
     let canon_repo = std::fs::canonicalize(&repo)
-        .map_err(|e| FsError::io(format!("저장소 경로를 확인하지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't check the repository path: {e}", e)))?;
     let git_path = repo_relative_path(&canon_repo, &canon_root, &segments)?;
 
     let index_spec = format!(":{git_path}");
@@ -155,7 +155,7 @@ pub fn diff_texts(root: &str, path: &str, staged: bool) -> Result<GitDiffTexts, 
 pub async fn git_diff_texts(root: String, path: String, staged: bool) -> Result<GitDiffTexts, FsError> {
     tokio::task::spawn_blocking(move || diff_texts(&root, &path, staged))
         .await
-        .map_err(|e| FsError::io(format!("작업 실행에 실패했어요: {e}")))?
+        .map_err(|e| FsError::io(t!("Couldn't run the operation: {e}", e)))?
 }
 
 #[cfg(test)]

@@ -1391,6 +1391,20 @@ const stop = baton.workspace.onChange((name) => {
 // stop()을 부르면 더는 알리지 않아요.
 ```
 
+## Baton의 언어
+
+`baton.language`는 Baton이 보여주는 언어예요(`"ko"`, `"pt-BR"` 같은 BCP 47 표기). 언어 팩을 쓰지 않으면 `"en"`이에요. 언어를 바꾸면
+Baton이 다시 시작하니, 처음 한 번만 보면 돼요. 확장의 글자를 이 언어로 보여주세요. `extension.json`의 이름과 설명은 바뀌지 않아요.
+
+```js
+const texts = {
+  en: { empty: "Nothing here yet" },
+  ko: { empty: "아직 아무것도 없어요" },
+};
+const text = baton.language.startsWith("ko") ? texts.ko : texts.en;
+baton.views.provide("main", () => ({ body: { type: "message", text: text.empty } }));
+```
+
 ## 기록과 오류
 
 **확장** 탭에서 확장을 누르면 나오는 페이지의 **기록**에 `console.log`, `warn`, `error`와 오류가 나와요. 마지막 200개까지고 하나에 4,000자까지예요.

@@ -30,7 +30,7 @@ const MAX_ESTIMATED_WIDTH: f32 = 320.;
 const MIN_DRAG_WIDTH: f32 = 40.;
 const MAX_DRAG_WIDTH: f32 = 1_000.;
 const WIDTH_SAMPLE_ROWS: usize = 100;
-const EMPTY_TABLE_TEXT: &str = "표시할 행이 없어요.";
+const EMPTY_TABLE_TEXT: &str = mark!("No rows to show.");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SortDir {
@@ -680,7 +680,7 @@ impl Render for ExtTable {
         let tracker = self.render_resize_tracker(cx);
 
         let body: AnyElement = if row_count == 0 {
-            let empty_text = table.empty.clone().unwrap_or_else(|| EMPTY_TABLE_TEXT.to_owned());
+            let empty_text = table.empty.clone().unwrap_or_else(|| baton_i18n::text(EMPTY_TABLE_TEXT).to_owned());
             let more_btn = table.more.as_ref().map(|btn| self.render_more_button(btn, cx));
             div()
                 .flex()
@@ -806,18 +806,18 @@ fn build_cell_menu(
 
     let mut menu = menu
         .min_w(px(170.))
-        .item(menu_item("셀 복사", copy_shortcut, false, false).on_click(move |_, _, cx| {
+        .item(menu_item(t!("Copy cell"), copy_shortcut, false, false).on_click(move |_, _, cx| {
             let text = view_cell.read(cx).table().map(|table| copy_cell(table, orig_row, col_ix));
             if let Some(text) = text {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
         }))
-        .item(menu_item("행 복사", "", false, false).on_click(move |_, _, cx| {
+        .item(menu_item(t!("Copy row"), "", false, false).on_click(move |_, _, cx| {
             if let Some(text) = view_row.read(cx).copy_row_text(orig_row) {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
         }))
-        .item(menu_item("표 전체 복사", "", false, false).on_click(move |_, _, cx| {
+        .item(menu_item(t!("Copy table"), "", false, false).on_click(move |_, _, cx| {
             if let Some(text) = view_all.read(cx).copy_table_text() {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
@@ -1159,8 +1159,7 @@ fn format_row_count(count: usize) -> String {
         }
         out.push(ch);
     }
-    out.push('행');
-    out
+    tn!(count, "{rows} row", "{rows} rows", rows = out)
 }
 
 #[cfg(test)]
@@ -1335,10 +1334,10 @@ mod tests {
 
     #[test]
     fn row_count_and_visible_col_range_helpers() {
-        assert_eq!(format_row_count(0), "0행");
-        assert_eq!(format_row_count(999), "999행");
-        assert_eq!(format_row_count(1_234), "1,234행");
-        assert_eq!(format_row_count(20_000), "20,000행");
+        assert_eq!(format_row_count(0), "0 rows");
+        assert_eq!(format_row_count(999), "999 rows");
+        assert_eq!(format_row_count(1_234), "1,234 rows");
+        assert_eq!(format_row_count(20_000), "20,000 rows");
 
         let origins = [0., 100., 200., 300., 400.];
         assert_eq!(visible_col_range(&origins, 0., 150.), 0..3);
@@ -1359,8 +1358,8 @@ mod tests {
             "body": {
                 "type": "table",
                 "columns": [
-                    { "title": "이름", "width": 120 },
-                    { "title": "값", "width": 100, "align": "right" }
+                    { "title": "Name", "width": 120 },
+                    { "title": "Value", "width": 100, "align": "right" }
                 ],
                 "rows": [
                     { "id": "r1", "cells": ["item10\nsecond", 20], "command": { "command": "pick", "args": { "id": "r1" } } },
@@ -1457,8 +1456,8 @@ mod tests {
                 "body": {
                     "type": "table",
                     "columns": [
-                        { "title": "이름", "width": 120 },
-                        { "title": "값", "width": 100, "align": "right" }
+                        { "title": "Name", "width": 120 },
+                        { "title": "Value", "width": 100, "align": "right" }
                     ],
                     "rows": [
                         { "id": "r2", "cells": ["item2", 50] },
@@ -1484,8 +1483,8 @@ mod tests {
                 "body": {
                     "type": "table",
                     "columns": [
-                        { "title": "이름", "width": 120 },
-                        { "title": "값", "width": 100, "align": "right" }
+                        { "title": "Name", "width": 120 },
+                        { "title": "Value", "width": 100, "align": "right" }
                     ],
                     "rows": [{ "id": "r2", "cells": ["item2", 50] }]
                 }
@@ -1507,7 +1506,7 @@ mod tests {
                     "type": "table",
                     "columns": [
                         { "title": "다른이름", "width": 120 },
-                        { "title": "값", "width": 100 }
+                        { "title": "Value", "width": 100 }
                     ],
                     "rows": []
                 }

@@ -10,8 +10,8 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 pub const MAX_STORAGE_BYTES: usize = 5 * 1024 * 1024;
-const LIMIT_ERROR: &str = "저장 공간 한도(5 MB)를 넘었어요.";
-const NO_FOLDER_ERROR: &str = "열린 폴더가 없어서 작업 공간 저장소를 쓸 수 없어요.";
+const LIMIT_ERROR: &str = mark!("The storage limit (5 MB) was exceeded.");
+const NO_FOLDER_ERROR: &str = mark!("Workspace storage can't be used because no folder is open.");
 
 #[derive(Default)]
 pub struct StorageManager {
@@ -35,7 +35,7 @@ impl StorageManager {
             execute_storage_op(&path, &method, &params)
         })
         .await
-        .map_err(|e| format!("저장소 작업을 처리하지 못했어요: {e}"))?
+        .map_err(|e| t!("Couldn't complete the storage operation: {e}", e))?
     }
 
     fn file_lock(&self, path: &Path) -> Arc<tokio::sync::Mutex<()>> {
@@ -61,18 +61,18 @@ fn resolve_storage_path(
     params: &Value,
 ) -> Result<PathBuf, String> {
     if ext.is_empty() || ext.contains(['/', '\\', '\0']) || ext == "." || ext == ".." {
-        return Err("올바르지 않은 확장 id예요.".into());
+        return Err(t!("The extension id isn't valid.").into());
     }
     let scope = params.get("scope").and_then(Value::as_str).unwrap_or("global");
     let file_name = match scope {
         "global" => "global.json".to_owned(),
         "workspace" => {
             let Some(folder) = folder.filter(|s| !s.is_empty()) else {
-                return Err(NO_FOLDER_ERROR.into());
+                return Err(baton_i18n::text(NO_FOLDER_ERROR).into());
             };
             format!("{}.json", folder_hash_hex(folder))
         }
-        _ => return Err(format!("올바르지 않은 저장소 범위예요: {scope}")),
+        _ => return Err(t!("The storage scope isn't valid: {scope}", scope)),
     };
     Ok(data_dir.join("extension-storage").join(ext).join(file_name))
 }
@@ -105,7 +105,7 @@ fn execute_storage_op(path: &Path, method: &str, params: &Value) -> Result<Value
             let keys: Vec<Value> = map.keys().cloned().map(Value::String).collect();
             Ok(Value::Array(keys))
         }
-        _ => Err(format!("허용되지 않은 요청이에요: {method}")),
+        _ => Err(t!("This request isn't allowed: {method}", method)),
     }
 }
 
@@ -113,14 +113,14 @@ fn require_key(params: &Value) -> Result<&str, String> {
     params
         .get("key")
         .and_then(Value::as_str)
-        .ok_or_else(|| "저장소 키가 필요해요.".to_owned())
+        .ok_or_else(|| t!("A storage key is required.").to_owned())
 }
 
 fn load_map(path: &Path) -> Result<Map<String, Value>, String> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
-        Err(e) => return Err(format!("저장소를 읽지 못했어요: {e}")),
+        Err(e) => return Err(t!("Couldn't read the storage: {e}", e)),
     };
     if bytes.len() > MAX_STORAGE_BYTES {
         preserve_broken(path);
@@ -142,15 +142,15 @@ fn preserve_broken(path: &Path) {
 }
 
 fn save_map(path: &Path, map: &Map<String, Value>) -> Result<(), String> {
-    let bytes = serde_json::to_vec(map).map_err(|e| format!("저장소 데이터를 직렬화하지 못했어요: {e}"))?;
+    let bytes = serde_json::to_vec(map).map_err(|e| t!("Couldn't serialize the storage data: {e}", e))?;
     if bytes.len() > MAX_STORAGE_BYTES {
-        return Err(LIMIT_ERROR.into());
+        return Err(baton_i18n::text(LIMIT_ERROR).into());
     }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("저장소 폴더를 만들지 못했어요: {e}"))?;
+        std::fs::create_dir_all(parent).map_err(|e| t!("Couldn't create the storage folder: {e}", e))?;
     }
     baton_core::atomic::write_atomic_bytes(path, &bytes)
-        .map_err(|e| format!("저장소를 기록하지 못했어요: {e}"))
+        .map_err(|e| t!("Couldn't write the storage: {e}", e))
 }
 
 #[cfg(test)]
@@ -223,7 +223,7 @@ mod tests {
             .handle(data.clone(), "demo".into(), None, "storage.get".into(), json!({ "scope": "workspace", "key": "k" }))
             .await
             .unwrap_err();
-        assert!(err.contains("폴더"), "unexpected err: {err}");
+        assert!(err.contains("folder"), "unexpected err: {err}");
 
         // Workspace scope writes <16-hex-sha256(folder)>.json and isolates folders.
         let folder_a = "/tmp/ws-a";

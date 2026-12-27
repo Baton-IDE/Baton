@@ -54,7 +54,7 @@ impl Store {
         cx: &mut Context<Self>,
     ) -> Task<Result<Imported, String>> {
         if self.api.is_none() || self.importing.is_some() {
-            return Task::ready(Err("지금은 가져올 수 없어요.".into()));
+            return Task::ready(Err(t!("Can't import right now.").into()));
         }
         self.importing = Some(Importing::default());
         cx.notify();
@@ -79,7 +79,7 @@ impl Store {
                 this.saver.hold_others(open.clone());
                 Some(this.api.as_ref()?.import_apply(folders, open.into_iter().collect()))
             });
-            let Some(reply) = started.ok().flatten() else { return Err("앱이 종료되고 있어요.".into()) };
+            let Some(reply) = started.ok().flatten() else { return Err(t!("The app is quitting.").into()) };
             let result = reply.await;
 
             // Some of it may be done even after an error.

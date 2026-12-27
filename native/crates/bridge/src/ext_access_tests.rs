@@ -74,7 +74,7 @@ fn all() -> Value {
 }
 
 fn protected_error(path: &str) -> Result<Value, String> {
-    Err(format!("보호된 파일이라 쓸 수 없어요: {path}"))
+    Err(format!("This file is protected and can't be written: {path}"))
 }
 
 fn outside_error(path: &str) -> Result<Value, String> {
@@ -100,7 +100,7 @@ fn malformed_paths_are_refused() {
             ("files.rename", json!({ "from": "a/b.txt", "to": path })),
             ("git.diff", json!({ "path": path })),
         ] {
-            assert_eq!(tmp.ask(all(), method, params), Err(format!("올바르지 않은 경로예요: {path}")), "{method}");
+            assert_eq!(tmp.ask(all(), method, params), Err(format!("This path isn't valid: {path}")), "{method}");
         }
     }
     assert_eq!(tmp.ask(all(), "files.read", json!({ "path": "a/b.txt" })), Ok(json!("x")));
@@ -182,7 +182,7 @@ fn only_granted_patterns() {
 fn permissions_and_a_folder_are_needed() {
     let access = |allowed: Value| Access::new(Permissions::read(allowed.as_object().unwrap()).unwrap());
     let error = access(json!({ "files.write": ["**"] })).run(None, "files.read", &json!({ "path": "a" })).unwrap_err();
-    assert_eq!(error, "files.read 권한이 필요해요. extension.json에 적고 사용자가 허락해야 해요.");
+    assert_eq!(error, "The files.read permission is required. Add it to extension.json, and the user has to allow it.");
     for folder in [None, Some("")] {
         assert_eq!(access(all()).run(folder, "files.list", &json!({})), Err(NO_FOLDER.into()));
     }
@@ -198,7 +198,7 @@ fn reading_and_stat() {
     let read = |path: &str| tmp.ask(all(), "files.read", json!({ "path": path }));
     assert_eq!(read("full").unwrap().as_str().unwrap().len(), MAX_TEXT);
     assert_eq!(read("dir/x"), Ok(json!("1\r\n")));
-    for (path, words) in [("over", "1 MB"), ("bin", "UTF-8"), ("latin", "UTF-8"), ("dir", "파일이 아니에요"), ("none", "찾을 수 없어요"), ("full/x", "찾을 수 없어요")] {
+    for (path, words) in [("over", "1 MB"), ("bin", "UTF-8"), ("latin", "UTF-8"), ("dir", "Not a file"), ("none", "not found"), ("full/x", "not found")] {
         assert!(read(path).is_err_and(|e| e.contains(words) && e.ends_with(path)), "{path}");
     }
     let stat = |path: &str| tmp.ask(all(), "files.stat", json!({ "path": path })).unwrap();
@@ -304,7 +304,7 @@ fn links_lead_nowhere_else() {
         ("files.rename", json!({ "from": "inside", "to": "moved" })),
         ("git.diff", json!({ "path": "inside" })),
     ] {
-        assert!(tmp.ask(all(), method, params).is_err_and(|e| e.contains("링크")), "{method}");
+        assert!(tmp.ask(all(), method, params).is_err_and(|e| e.contains("Links")), "{method}");
     }
     assert_eq!(tmp.ask(all(), "files.list", json!({})), Ok(json!(["docs/b.txt", "src/a.txt"])));
 }
@@ -391,6 +391,6 @@ fn history_without_who_and_protected_files() {
 #[test]
 fn messages_lose_details() {
     assert_eq!(public("읽지 못했어요: fatal: '/Users/me'".into()), "읽지 못했어요.");
-    assert_eq!(public("git 저장소가 아니에요.".into()), "git 저장소가 아니에요.");
+    assert_eq!(public("Not a git repository.".into()), "Not a git repository.");
     assert_eq!(without_address("Kim <kim@a.b> Lee"), "Kim kim Lee");
 }

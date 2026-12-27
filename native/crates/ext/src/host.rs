@@ -36,12 +36,12 @@ const MAX_TIMERS: usize = 1024;
 /// How long past its turn limit an extension may go on before the watchdog ends the process.
 const STUCK_GRACE: Duration = Duration::from_secs(1);
 
-pub const TIMEOUT_ERROR: &str = "확장이 너무 오래 계산해서 멈췄어요.";
-pub const MEMORY_ERROR: &str = "확장이 메모리를 너무 많이 써서 멈췄어요.";
-pub const FLOOD_ERROR: &str = "확장이 너무 많은 메시지를 보내서 멈췄어요.";
-const OVERSIZED_REPLY_ERROR: &str = "응답이 너무 커요.";
-const OVERSIZED_REQUEST_ERROR: &str = "요청이 너무 커요.";
-const NOT_RUNNING_ERROR: &str = "확장이 실행 중이 아니에요.";
+pub const TIMEOUT_ERROR: &str = mark!("The extension was stopped because it computed for too long.");
+pub const MEMORY_ERROR: &str = mark!("The extension was stopped because it used too much memory.");
+pub const FLOOD_ERROR: &str = mark!("The extension was stopped because it sent too many messages.");
+const OVERSIZED_REPLY_ERROR: &str = mark!("The response is too large.");
+const OVERSIZED_REQUEST_ERROR: &str = mark!("The request is too large.");
+const NOT_RUNNING_ERROR: &str = mark!("The extension isn't running.");
 
 /// Resource limits for each extension runtime.
 #[derive(Clone, Copy, Debug)]
@@ -63,6 +63,18 @@ impl Default for Limits {
     }
 }
 
+/// The variable with the path of the language pack that Baton shows its texts with.
+pub const LANGUAGE_PACK: &str = "BATON_LANGUAGE_PACK";
+
+/// Takes over Baton's language, for the errors and for `baton.language`. Call it before [`run`]; without a file that
+/// can be read, it stays English.
+pub fn install_language() {
+    let bytes = std::env::var_os(LANGUAGE_PACK).and_then(|path| std::fs::read(path).ok());
+    if let Some(pack) = bytes.and_then(|bytes| baton_i18n::Pack::parse(&bytes).ok()) {
+        baton_i18n::install(pack);
+    }
+}
+
 /// Entry point for the helper process (`--extension-host`). Reads [`ToHost`] lines from stdin,
 /// writes [`ToApp`] lines to stdout, and exits when stdin closes.
 pub fn run() -> ! {
@@ -78,7 +90,7 @@ pub fn run() -> ! {
                 thread::sleep(Duration::from_millis(250));
                 if let Some(ext) = turns.stuck(limits.turn_time + STUCK_GRACE) {
                     // Its thread can't be ended alone; Baton starts a new process for the others.
-                    let _ = out.send_stopped(ext, TIMEOUT_ERROR.into());
+                    let _ = out.send_stopped(ext, baton_i18n::text(TIMEOUT_ERROR).into());
                     std::process::exit(1);
                 }
             }
@@ -151,7 +163,7 @@ impl OutWriter {
 
     fn send_reply(&self, id: u64, result: Result<Value, String>) -> SendOutcome {
         match self.send(&ToApp::Reply { id, result }) {
-            SendOutcome::TooLarge => self.send(&ToApp::Reply { id, result: Err(OVERSIZED_REPLY_ERROR.into()) }),
+            SendOutcome::TooLarge => self.send(&ToApp::Reply { id, result: Err(baton_i18n::text(OVERSIZED_REPLY_ERROR).into()) }),
             other => other,
         }
     }
@@ -280,7 +292,7 @@ fn run_io<R: BufRead>(mut reader: R, out: Arc<OutWriter>, turns: Arc<Turns>, lim
                         extensions.insert(ext, RunningExt { epoch, cancel, tx, handle: Some(handle) });
                     }
                     Err(err) => {
-                        let _ = out.send_stopped(ext, format!("확장 스레드를 시작하지 못했어요: {err}"));
+                        let _ = out.send_stopped(ext, t!("Couldn't start the extension thread: {err}", err));
                     }
                 }
             }
@@ -305,10 +317,10 @@ fn run_io<R: BufRead>(mut reader: R, out: Arc<OutWriter>, turns: Arc<Turns>, lim
                 if let Some(running) = extensions.get(&ext) {
                     if running.tx.send(WorkerMsg::Call { id, call }).is_err() {
                         stop_existing(&mut extensions, &pending_requests, &ext);
-                        let _ = out.send_reply(id, Err(NOT_RUNNING_ERROR.into()));
+                        let _ = out.send_reply(id, Err(baton_i18n::text(NOT_RUNNING_ERROR).into()));
                     }
                 } else {
-                    let _ = out.send_reply(id, Err(NOT_RUNNING_ERROR.into()));
+                    let _ = out.send_reply(id, Err(baton_i18n::text(NOT_RUNNING_ERROR).into()));
                 }
             }
             ToHost::Reply { id, result } => {
@@ -374,9 +386,9 @@ impl FatalStop {
     fn message(self) -> Option<&'static str> {
         match self {
             FatalStop::Cancelled => None,
-            FatalStop::Timeout => Some(TIMEOUT_ERROR),
-            FatalStop::Memory => Some(MEMORY_ERROR),
-            FatalStop::Flood => Some(FLOOD_ERROR),
+            FatalStop::Timeout => Some(baton_i18n::text(TIMEOUT_ERROR)),
+            FatalStop::Memory => Some(baton_i18n::text(MEMORY_ERROR)),
+            FatalStop::Flood => Some(baton_i18n::text(FLOOD_ERROR)),
         }
     }
 }
@@ -489,7 +501,7 @@ fn run_extension_worker(cfg: WorkerConfig) {
     let rt = match Runtime::new() {
         Ok(rt) => rt,
         Err(_) => {
-            let _ = cfg.out.send_stopped(cfg.ext, MEMORY_ERROR.into());
+            let _ = cfg.out.send_stopped(cfg.ext, baton_i18n::text(MEMORY_ERROR).into());
             return;
         }
     };
@@ -541,7 +553,7 @@ fn run_extension_worker(cfg: WorkerConfig) {
     let ctx = match Context::full(&rt) {
         Ok(ctx) => ctx,
         Err(_) => {
-            let _ = cfg.out.send_stopped(cfg.ext, MEMORY_ERROR.into());
+            let _ = cfg.out.send_stopped(cfg.ext, baton_i18n::text(MEMORY_ERROR).into());
             return;
         }
     };
@@ -705,9 +717,37 @@ fn clear_unhandled(state: &Rc<WorkerState>) {
     state.unhandled.borrow_mut().clear();
 }
 
+/// What `prelude.js` and `web.js` say in the user's language, by the name they know it by.
+fn script_texts() -> [(&'static str, &'static str); 15] {
+    [
+        ("noRequest", t!("Couldn't send the request.")),
+        ("timerLimit", t!("The timer limit was exceeded.")),
+        ("socketClosed", t!("The socket is closed.")),
+        ("tooManySockets", t!("Up to 16 sockets can be open at a time.")),
+        ("tlsStarting", t!("TLS is starting.")),
+        ("alreadyReading", t!("This socket is already being read.")),
+        ("notSent", t!("Couldn't send.")),
+        ("writeEnded", t!("Sending has ended on this socket.")),
+        ("tlsBusy", t!("TLS can't be started while reading or sending.")),
+        ("tooManyServers", t!("Up to 4 servers can be open at a time.")),
+        ("notResponse", t!("fetch must return a Response or null.")),
+        ("errorResponse", t!("Response.error() can't be sent.")),
+        ("bodyUsed", t!("A body that was already used can't be sent. Make a new Response for each request.")),
+        ("headersTooLarge", t!("The response headers are too large.")),
+        ("bodyTooLarge", t!("The response body can be up to 5 MB.")),
+    ]
+}
+
 fn install_prelude(ctx: &Context, cfg: &WorkerConfig, state: &Rc<WorkerState>) -> Result<DispatchHandles, String> {
     ctx.with(|ctx| {
-        let host = Object::new(ctx.clone()).map_err(|e| format!("호스트 객체를 만들지 못했어요: {e}"))?;
+        let host = Object::new(ctx.clone()).map_err(|e| t!("Couldn't create the host object: {e}", e))?;
+
+        // texts: only the prelude and `web.js` hold this object; the extension's script can't reach it.
+        let texts = Object::new(ctx.clone()).map_err(|e| e.to_string())?;
+        for (name, text) in script_texts() {
+            texts.set(name, text).map_err(|e| e.to_string())?;
+        }
+        host.set("texts", texts).map_err(|e| e.to_string())?;
 
         // initialFolder() -> string | null
         let init_folder = cfg.folder.as_ref().map(|f| f.name.clone());
@@ -716,6 +756,8 @@ fn install_prelude(ctx: &Context, cfg: &WorkerConfig, state: &Rc<WorkerState>) -
             Function::new(ctx.clone(), move || init_folder.clone()).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
+
+        host.set("language", baton_i18n::language()).map_err(|e| e.to_string())?;
 
         // log(level, text)
         {
@@ -777,7 +819,7 @@ fn install_prelude(ctx: &Context, cfg: &WorkerConfig, state: &Rc<WorkerState>) -
                         SendOutcome::Sent => id as f64,
                         SendOutcome::TooLarge => {
                             pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-                            let _ = self_tx.send(WorkerMsg::Reply { id, result: Err(OVERSIZED_REQUEST_ERROR.into()) });
+                            let _ = self_tx.send(WorkerMsg::Reply { id, result: Err(baton_i18n::text(OVERSIZED_REQUEST_ERROR).into()) });
                             id as f64
                         }
                         SendOutcome::IoError => {
@@ -806,7 +848,7 @@ fn install_prelude(ctx: &Context, cfg: &WorkerConfig, state: &Rc<WorkerState>) -
                     let id = call_id as u64;
                     if ok {
                         let result = serde_json::from_str::<Value>(&payload)
-                            .map_err(|e| format!("응답을 직렬화하지 못했어요: {e}"));
+                            .map_err(|e| t!("Couldn't serialize the response: {e}", e));
                         if out.send_reply(id, result) == SendOutcome::IoError {
                             state.set_fatal(FatalStop::Cancelled);
                         }
@@ -1383,7 +1425,7 @@ fn run_startup(ctx: &Context, cfg: &WorkerConfig, state: &Rc<WorkerState>) -> Re
         if let Err(err) = eval_script(&ctx, &cfg.script) {
             if matches!(err, Error::Allocation) {
                 state.set_fatal(FatalStop::Memory);
-                return Err(MEMORY_ERROR.into());
+                return Err(baton_i18n::text(MEMORY_ERROR).into());
             }
             if state.fatal().is_some() {
                 return Err(String::new());
@@ -1391,7 +1433,7 @@ fn run_startup(ctx: &Context, cfg: &WorkerConfig, state: &Rc<WorkerState>) -> Re
             let (msg, stack, is_oom) = format_ctx_error_full(&ctx, err);
             if is_oom {
                 state.set_fatal(FatalStop::Memory);
-                return Err(MEMORY_ERROR.into());
+                return Err(baton_i18n::text(MEMORY_ERROR).into());
             }
             if !stack.is_empty() && state.record_event() {
                 let _ = cfg.out.send_log(cfg.ext.clone(), Level::Error, stack);
@@ -1535,12 +1577,12 @@ fn format_ctx_error_full(ctx: &Ctx<'_>, err: Error) -> (String, String, bool) {
         Error::Exception => {
             let val = ctx.catch();
             if is_js_oom_value(&val) {
-                return (MEMORY_ERROR.into(), String::new(), true);
+                return (baton_i18n::text(MEMORY_ERROR).into(), String::new(), true);
             }
             let (msg, stack) = extract_js_value_error(ctx, val);
             (msg, stack, false)
         }
-        Error::Allocation => (MEMORY_ERROR.into(), String::new(), true),
+        Error::Allocation => (baton_i18n::text(MEMORY_ERROR).into(), String::new(), true),
         other => (other.to_string(), String::new(), false),
     }
 }

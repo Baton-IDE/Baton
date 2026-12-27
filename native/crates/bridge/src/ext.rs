@@ -3,12 +3,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use baton_core::{Core, extensions};
+use baton_ext::host::LANGUAGE_PACK;
 use baton_ext::manifest::Contributions;
 use baton_ext::permissions::Permissions;
 use baton_ext::protocol::{Call, Folder, Level, MAX_LINE, ToApp, ToHost};
@@ -41,15 +42,15 @@ const MAX_HTTP: usize = 6;
 /// An extension hears of changed files at most this often.
 const FILES_CHANGED_EVERY: Duration = Duration::from_millis(500);
 
-const START_TIMEOUT_ERROR: &str = "확장이 시작되지 않아요.";
-const CALL_TIMEOUT_ERROR: &str = "확장이 응답하지 않아요.";
-const PROCESS_DIED_ERROR: &str = "확장 실행기가 종료됐어요.";
-const NOT_RUNNING_ERROR: &str = "확장이 실행 중이 아니에요.";
-const STOPPED_ERROR: &str = "확장이 중지됐어요.";
-const BUSY_ERROR: &str = "한 번에 8개까지만 요청할 수 있어요. 앞의 요청이 끝난 뒤에 다시 해 주세요.";
-const HTTP_BUSY_ERROR: &str = "웹 요청은 한 번에 6개까지 할 수 있어요. 앞의 요청이 끝난 뒤에 다시 해 주세요.";
-const ABORTED_ERROR: &str = "요청을 취소했어요.";
-const FOLDER_CHANGED_ERROR: &str = "그사이 다른 폴더를 열었어요.";
+const START_TIMEOUT_ERROR: &str = mark!("The extension didn't start.");
+const CALL_TIMEOUT_ERROR: &str = mark!("The extension isn't responding.");
+const PROCESS_DIED_ERROR: &str = mark!("The extension host exited.");
+const NOT_RUNNING_ERROR: &str = mark!("The extension isn't running.");
+const STOPPED_ERROR: &str = mark!("The extension was stopped.");
+const BUSY_ERROR: &str = mark!("Only 8 requests can run at a time. Try again after an earlier one finishes.");
+const HTTP_BUSY_ERROR: &str = mark!("Only 6 web requests can run at a time. Try again after an earlier one finishes.");
+const ABORTED_ERROR: &str = mark!("The request was canceled.");
+const FOLDER_CHANGED_ERROR: &str = mark!("Another folder was opened in the meantime.");
 
 const ALLOWED_WINDOW_METHODS: &[&str] = &[
     "views.refresh",
@@ -156,18 +157,18 @@ impl ExtBackend {
             let outcome = async {
                 let loaded = load_verified_script(&core, &ext, &main).await?;
                 if stop_count(&ext) != before {
-                    return Err(STOPPED_ERROR.to_owned());
+                    return Err(baton_i18n::text(STOPPED_ERROR).to_owned());
                 }
                 let (reply_tx, reply_rx) = oneshot::channel();
                 cmd_tx
                     .send(Cmd::Start { ext, loaded: Box::new(loaded), folder, reply: reply_tx })
-                    .map_err(|_| SHUTDOWN_MESSAGE.to_owned())?;
-                reply_rx.await.unwrap_or_else(|_| Err(SHUTDOWN_MESSAGE.to_owned()))
+                    .map_err(|_| baton_i18n::text(SHUTDOWN_MESSAGE).to_owned())?;
+                reply_rx.await.unwrap_or_else(|_| Err(baton_i18n::text(SHUTDOWN_MESSAGE).to_owned()))
             }
             .await;
             let _ = tx.try_send(outcome);
         });
-        async move { rx.recv().await.unwrap_or_else(|_| Err(SHUTDOWN_MESSAGE.to_owned())) }
+        async move { rx.recv().await.unwrap_or_else(|_| Err(baton_i18n::text(SHUTDOWN_MESSAGE).to_owned())) }
     }
 
     pub fn stop(&self, ext: &str) {
@@ -180,6 +181,11 @@ impl ExtBackend {
         let _ = self.cmd_tx.send(Cmd::SetFolder { folder });
     }
 
+    /// The file with the texts of Baton's language, for a helper process that starts later. Without it they are English.
+    pub fn set_language_pack(&self, path: PathBuf) {
+        let _ = self.cmd_tx.send(Cmd::SetLanguagePack { path });
+    }
+
     /// Asks a running extension; fails when it takes too long or stops meanwhile.
     pub fn call(&self, ext: &str, call: Call) -> impl Future<Output = Result<Value, String>> + Send + 'static {
         let cmd_tx = self.cmd_tx.clone();
@@ -190,13 +196,13 @@ impl ExtBackend {
                 let (reply_tx, reply_rx) = oneshot::channel();
                 cmd_tx
                     .send(Cmd::Call { ext, call, reply: reply_tx })
-                    .map_err(|_| SHUTDOWN_MESSAGE.to_owned())?;
-                reply_rx.await.unwrap_or_else(|_| Err(SHUTDOWN_MESSAGE.to_owned()))
+                    .map_err(|_| baton_i18n::text(SHUTDOWN_MESSAGE).to_owned())?;
+                reply_rx.await.unwrap_or_else(|_| Err(baton_i18n::text(SHUTDOWN_MESSAGE).to_owned()))
             }
             .await;
             let _ = tx.try_send(outcome);
         });
-        async move { rx.recv().await.unwrap_or_else(|_| Err(SHUTDOWN_MESSAGE.to_owned())) }
+        async move { rx.recv().await.unwrap_or_else(|_| Err(baton_i18n::text(SHUTDOWN_MESSAGE).to_owned())) }
     }
 
     /// Tells every running extension with the permission for it; see `ToHost::Event` for the names.
@@ -242,16 +248,16 @@ struct Loaded {
 async fn load_verified_script(core: &Core, ext: &str, main: &str) -> Result<Loaded, String> {
     let installed = extensions::ext_list_installed(core).await.map_err(|e| e.message)?;
     let Some(entry) = installed.into_iter().find(|item| item.manifest.id == ext) else {
-        return Err("설치된 확장을 찾을 수 없어요.".into());
+        return Err(t!("Couldn't find the installed extension.").into());
     };
     if !entry.enabled {
-        return Err("비활성화된 확장은 실행할 수 없어요.".into());
+        return Err(t!("A disabled extension can't run.").into());
     }
     let Some(contrib) = Contributions::read(&entry.manifest.contributes)? else {
-        return Err("실행할 코드가 없는 확장이에요.".into());
+        return Err(t!("This extension has no code to run.").into());
     };
     if contrib.code.main != main {
-        return Err("확장의 시작 파일이 매니페스트와 달라요.".into());
+        return Err(t!("The extension's start file doesn't match its manifest.").into());
     }
     let allowed = contrib.code.permissions.allowed_by(&Permissions::read_granted(&entry.granted));
     let script = extensions::ext_read_file(core, ext.to_owned(), main.to_owned()).await.map_err(|e| e.message)?;
@@ -289,6 +295,9 @@ enum Cmd {
     },
     SetFolder {
         folder: Option<String>,
+    },
+    SetLanguagePack {
+        path: PathBuf,
     },
     Call {
         ext: String,
@@ -341,12 +350,13 @@ struct HostProcess {
 impl HostProcess {
     fn spawn(
         launcher: &HostLauncher,
+        language_pack: Option<&Path>,
         epoch: u64,
         host_tx: mpsc::UnboundedSender<HostMsg>,
     ) -> Result<Self, String> {
         let (program, args) = launcher
             .resolve()
-            .map_err(|e| format!("확장 실행기 경로를 찾지 못했어요: {e}"))?;
+            .map_err(|e| t!("Couldn't find the path of the extension host: {e}", e))?;
 
         let mut cmd = Command::new(program);
         cmd.args(args)
@@ -356,6 +366,9 @@ impl HostProcess {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .env_clear();
+        if let Some(path) = language_pack {
+            cmd.env(LANGUAGE_PACK, path);
+        }
 
         // An AppImage finds its own libraries through this.
         #[cfg(target_os = "linux")]
@@ -375,7 +388,7 @@ impl HostProcess {
 
         let mut child = cmd
             .spawn()
-            .map_err(|e| format!("확장 실행기를 시작하지 못했어요: {e}"))?;
+            .map_err(|e| t!("Couldn't start the extension host: {e}", e))?;
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
@@ -432,14 +445,14 @@ impl HostProcess {
     }
 
     fn send(&self, msg: &ToHost) -> Result<(), String> {
-        let mut bytes = serde_json::to_vec(msg).map_err(|e| format!("메시지를 직렬화하지 못했어요: {e}"))?;
+        let mut bytes = serde_json::to_vec(msg).map_err(|e| t!("Couldn't serialize the message: {e}", e))?;
         if bytes.len() + 1 > MAX_LINE {
-            return Err("메시지가 너무 커요.".into());
+            return Err(t!("The message is too large.").into());
         }
         bytes.push(b'\n');
         self.writer_tx
             .send(bytes)
-            .map_err(|_| PROCESS_DIED_ERROR.to_owned())
+            .map_err(|_| baton_i18n::text(PROCESS_DIED_ERROR).to_owned())
     }
 
     async fn kill(&self) {
@@ -540,6 +553,8 @@ struct PendingAppRequest {
 struct Manager {
     core: Core,
     launcher: HostLauncher,
+    /// The file with the texts of Baton's language, unless that is English.
+    language_pack: Option<PathBuf>,
     events_tx: async_channel::Sender<ExtEvent>,
     host_tx: mpsc::UnboundedSender<HostMsg>,
     storage: Arc<StorageManager>,
@@ -577,7 +592,7 @@ impl Manager {
         if self.process.is_none() {
             let epoch = self.next_proc_epoch;
             self.next_proc_epoch += 1;
-            let proc = HostProcess::spawn(&self.launcher, epoch, self.host_tx.clone())?;
+            let proc = HostProcess::spawn(&self.launcher, self.language_pack.as_deref(), epoch, self.host_tx.clone())?;
             self.process = Some(proc);
         }
         Ok(self.process.as_ref().expect("process initialized"))
@@ -593,7 +608,7 @@ impl Manager {
         let Loaded { script, allowed, source, origins } = loaded;
         let folder = self.folder.clone().unwrap_or(folder);
         // Fail any previous instance of this extension cleanly before restarting.
-        self.clear_ext_waiters(&ext, STOPPED_ERROR);
+        self.clear_ext_waiters(&ext, baton_i18n::text(STOPPED_ERROR));
 
         let proc_epoch = match self.ensure_process() {
             Ok(proc) => proc.epoch,
@@ -644,7 +659,7 @@ impl Manager {
     }
 
     fn handle_stop(&mut self, ext: &str) {
-        let had = self.clear_ext_waiters(ext, STOPPED_ERROR);
+        let had = self.clear_ext_waiters(ext, baton_i18n::text(STOPPED_ERROR));
         if had && let Some(proc) = &self.process {
             let _ = proc.send(&ToHost::Stop { ext: ext.to_owned() });
         }
@@ -665,21 +680,21 @@ impl Manager {
 
     fn handle_call(&mut self, ext: String, call: Call, reply: oneshot::Sender<Result<Value, String>>) {
         let Some(entry) = self.extensions.get(&ext) else {
-            let _ = reply.send(Err(NOT_RUNNING_ERROR.into()));
+            let _ = reply.send(Err(baton_i18n::text(NOT_RUNNING_ERROR).into()));
             return;
         };
         if !entry.is_running() {
-            let _ = reply.send(Err(NOT_RUNNING_ERROR.into()));
+            let _ = reply.send(Err(baton_i18n::text(NOT_RUNNING_ERROR).into()));
             return;
         }
         let proc_epoch = entry.proc_epoch;
         let run_id = entry.run_id;
         let Some(proc) = &self.process else {
-            let _ = reply.send(Err(PROCESS_DIED_ERROR.into()));
+            let _ = reply.send(Err(baton_i18n::text(PROCESS_DIED_ERROR).into()));
             return;
         };
         if proc.epoch != proc_epoch {
-            let _ = reply.send(Err(NOT_RUNNING_ERROR.into()));
+            let _ = reply.send(Err(baton_i18n::text(NOT_RUNNING_ERROR).into()));
             return;
         }
         let id = self.next_call_id;
@@ -898,7 +913,7 @@ impl Manager {
                     return;
                 }
 
-                self.answer(host_id, Err(format!("허용되지 않은 요청이에요: {method}")));
+                self.answer(host_id, Err(t!("This request isn't allowed: {method}", method)));
             }
         }
     }
@@ -917,7 +932,7 @@ impl Manager {
         entry.access.require(ext_access::permission_of(&method).unwrap_or_default())?;
         let running = self.access_running.entry(ext.to_owned()).or_default();
         if *running >= MAX_ACCESS {
-            return Err(BUSY_ERROR.into());
+            return Err(baton_i18n::text(BUSY_ERROR).into());
         }
         *running += 1;
         let (proc_epoch, run_id, folder) = (entry.proc_epoch, entry.run_id, entry.folder.clone());
@@ -925,7 +940,7 @@ impl Manager {
         let at = folder.clone();
         let work = tokio::task::spawn_blocking(move || access.run(at.as_deref(), &method, &params));
         tokio::spawn(async move {
-            let result = work.await.unwrap_or_else(|_| Err("요청을 처리하지 못했어요.".into()));
+            let result = work.await.unwrap_or_else(|_| Err(t!("Couldn't handle the request.").into()));
             let _ = host_tx.send(HostMsg::AccessDone { proc_epoch, ext, run_id, host_id, folder, result });
         });
         Ok(())
@@ -936,9 +951,9 @@ impl Manager {
         let Some(entry) = self.extensions.get_mut(ext) else { return Ok(()) };
         entry.access.require("http")?;
         if entry.fetches.len() >= MAX_HTTP {
-            return Err(HTTP_BUSY_ERROR.into());
+            return Err(baton_i18n::text(HTTP_BUSY_ERROR).into());
         }
-        let id = params["id"].as_u64().ok_or("요청의 형식이 올바르지 않아요.")?;
+        let id = params["id"].as_u64().ok_or(t!("The request isn't valid."))?;
         let (proc_epoch, run_id) = (entry.proc_epoch, entry.run_id);
         let (http, owner, origins) = (self.http.clone(), entry.owner.clone(), entry.origins.clone());
         let asker = Asker { ext: ext.to_owned(), run_id, host_tx: self.host_tx.clone() };
@@ -946,7 +961,7 @@ impl Manager {
         entry.fetches.push(Fetch { id, host_id, task: work.abort_handle() });
         let (ext, host_tx) = (ext.to_owned(), self.host_tx.clone());
         tokio::spawn(async move {
-            let result = work.await.unwrap_or_else(|_| Err(ABORTED_ERROR.into()));
+            let result = work.await.unwrap_or_else(|_| Err(baton_i18n::text(ABORTED_ERROR).into()));
             let _ = host_tx.send(HostMsg::HttpDone { proc_epoch, ext, run_id, host_id, result });
         });
         Ok(())
@@ -1005,7 +1020,7 @@ impl Manager {
                 }
                 Ok(Value::Null)
             }
-            _ => Err(format!("허용되지 않은 요청이에요: {method}")),
+            _ => Err(t!("This request isn't allowed: {method}", method)),
         };
         self.answer(host_id, result);
     }
@@ -1059,7 +1074,7 @@ impl Manager {
         }
         // Nothing of the folder before is told, but the script isn't left waiting.
         let same_folder = self.extensions.get(&ext).is_some_and(|entry| entry.folder == folder);
-        let result = if same_folder { result } else { Err(FOLDER_CHANGED_ERROR.into()) };
+        let result = if same_folder { result } else { Err(baton_i18n::text(FOLDER_CHANGED_ERROR).into()) };
         self.handle_storage_done(proc_epoch, ext, run_id, host_id, result);
     }
 
@@ -1096,10 +1111,10 @@ impl Manager {
             .filter_map(|(ext, entry)| (entry.proc_epoch == proc_epoch).then_some(ext.clone()))
             .collect();
         for ext in affected {
-            self.clear_ext_waiters(&ext, PROCESS_DIED_ERROR);
+            self.clear_ext_waiters(&ext, baton_i18n::text(PROCESS_DIED_ERROR));
             let _ = self
                 .events_tx
-                .try_send(ExtEvent::Stopped { ext, error: PROCESS_DIED_ERROR.into() });
+                .try_send(ExtEvent::Stopped { ext, error: baton_i18n::text(PROCESS_DIED_ERROR).into() });
         }
         self.pending_app_requests.retain(|_, req| req.proc_epoch != proc_epoch);
     }
@@ -1115,7 +1130,7 @@ impl Manager {
             })
             .collect();
         for ext in timed_out_starts {
-            self.clear_ext_waiters(&ext, START_TIMEOUT_ERROR);
+            self.clear_ext_waiters(&ext, baton_i18n::text(START_TIMEOUT_ERROR));
             if let Some(proc) = &self.process {
                 let _ = proc.send(&ToHost::Stop { ext });
             }
@@ -1128,7 +1143,7 @@ impl Manager {
             .collect();
         for id in timed_out_calls {
             if let Some(pending) = self.pending_calls.remove(&id) {
-                let _ = pending.reply.send(Err(CALL_TIMEOUT_ERROR.into()));
+                let _ = pending.reply.send(Err(baton_i18n::text(CALL_TIMEOUT_ERROR).into()));
             }
         }
     }
@@ -1162,7 +1177,7 @@ impl Manager {
         let proc = self.process.take();
         let all_exts: Vec<String> = self.extensions.keys().cloned().collect();
         for ext in all_exts {
-            self.clear_ext_waiters(&ext, SHUTDOWN_MESSAGE);
+            self.clear_ext_waiters(&ext, baton_i18n::text(SHUTDOWN_MESSAGE));
         }
         self.pending_app_requests.clear();
         if let Some(proc) = proc {
@@ -1188,6 +1203,7 @@ async fn run_manager(
         questions: HashMap::new(),
         core,
         launcher,
+        language_pack: None,
         events_tx,
         host_tx,
         storage: Arc::new(StorageManager::default()),
@@ -1222,6 +1238,7 @@ async fn run_manager(
                     Cmd::Start { ext, loaded, folder, reply } => mgr.handle_start(ext, *loaded, folder, reply),
                     Cmd::Stop { ext } => mgr.handle_stop(&ext),
                     Cmd::SetFolder { folder } => mgr.handle_set_folder(folder),
+                    Cmd::SetLanguagePack { path } => mgr.language_pack = Some(path),
                     Cmd::Call { ext, call, reply } => mgr.handle_call(ext, call, reply),
                     Cmd::Event { name, data } => mgr.handle_event(&name, data),
                     Cmd::Reply { id, result } => mgr.handle_app_reply(id, result),
@@ -1367,6 +1384,7 @@ mod tests {
             questions: HashMap::new(),
             core,
             launcher: HostLauncher::Custom { program: PathBuf::from("unused"), args: vec![] },
+            language_pack: None,
             events_tx,
             host_tx,
             storage: Arc::new(StorageManager::default()),
@@ -1503,7 +1521,7 @@ mod tests {
 
         // 1. Not installed.
         let err = ext.start("missing".into(), "main.js".into(), None).await.unwrap_err();
-        assert!(err.contains("찾을 수 없어요"), "err: {err}");
+        assert!(err.contains("Couldn't find"), "err: {err}");
 
         // 2. Installed but disabled.
         let ext_dir = tmp.dirs().data.join("extensions/demo");
@@ -1523,7 +1541,7 @@ mod tests {
         extensions::ext_set_enabled(&core, "demo".into(), false).await.unwrap();
 
         let err = ext.start("demo".into(), "main.js".into(), None).await.unwrap_err();
-        assert!(err.contains("비활성화"), "err: {err}");
+        assert!(err.contains("disabled"), "err: {err}");
 
         // 3. Enabled but unsupported api version in manifest -> refused by Contributions::read.
         extensions::ext_set_enabled(&core, "demo".into(), true).await.unwrap();
@@ -1539,7 +1557,7 @@ mod tests {
         )
         .unwrap();
         let err = ext.start("demo".into(), "main.js".into(), None).await.unwrap_err();
-        assert!(err.contains("새로운 Baton"), "err: {err}");
+        assert!(err.contains("newer version of Baton"), "err: {err}");
 
         // Exercise kill_host_for_test cleanly when no host is spawned.
         ext.kill_host_for_test().await;
@@ -1609,7 +1627,7 @@ mod tests {
         read_sent(&mut out_rx);
 
         let refused = |sent: ToHost, permission: &str| {
-            let text = format!("{permission} 권한이 필요해요. extension.json에 적고 사용자가 허락해야 해요.");
+            let text = format!("The {permission} permission is required. Add it to extension.json, and the user has to allow it.");
             assert!(matches!(&sent, ToHost::Reply { result: Err(e), .. } if *e == text), "{sent:?}");
         };
         let methods = [
@@ -1749,7 +1767,7 @@ mod tests {
         }
         for (ext, method) in [("none", "http.fetch"), ("none", "secrets.has"), ("some", "secrets.get"), ("some", "socket.connect"), ("some", "socket.close"), ("some", "ipc.connect")] {
             mgr.handle_host_line(2, request(1, ext, method, json!({ "id": 1, "name": "a" })));
-            assert!(matches!(read_sent(&mut sent), ToHost::Reply { result: Err(error), .. } if error.contains("권한")), "{method}");
+            assert!(matches!(read_sent(&mut sent), ToHost::Reply { result: Err(error), .. } if error.contains("permission")), "{method}");
         }
 
         // Sockets and apps have a permission each to connect, and share the rest. (No app is looked for: this one isn't known.)
@@ -1764,7 +1782,7 @@ mod tests {
                     mgr.handle_storage_done(proc_epoch, ext, run_id, host_id, result);
                 }
                 let ToHost::Reply { result, .. } = read_sent(&mut sent) else { panic!("{ext} {method}") };
-                let refused = result.is_err_and(|error| error.contains("권한이 필요"));
+                let refused = result.is_err_and(|error| error.contains("permission is required"));
                 let expected = match method {
                     "socket.connect" | "socket.startTls" => ext == "apps",
                     "ipc.connect" => ext == "sockets",
@@ -1881,11 +1899,11 @@ mod tests {
         }
         for method in ["server.start", "server.respond", "server.close"] {
             mgr.handle_host_line(2, request(1, "none", method, json!({ "id": 1, "port": null, "files": null, "fetch": true, "request": 1 })));
-            assert!(matches!(read_sent(&mut sent), ToHost::Reply { result: Err(error), .. } if error.starts_with("server 권한")), "{method}");
+            assert!(matches!(read_sent(&mut sent), ToHost::Reply { result: Err(error), .. } if error.starts_with("The server permission")), "{method}");
         }
         let start = |id: u64, files: Value| request(id, "some", "server.start", json!({ "id": id, "port": null, "files": files, "fetch": true }));
         mgr.handle_host_line(2, start(1, json!({ "dir": "", "fallback": null })));
-        assert!(matches!(read_sent(&mut sent), ToHost::Reply { result: Err(error), .. } if error.starts_with("files.read 권한")));
+        assert!(matches!(read_sent(&mut sent), ToHost::Reply { result: Err(error), .. } if error.starts_with("The files.read permission")));
         mgr.handle_host_line(2, request(1, "some", "server.other", json!({})));
         assert!(matches!(read_sent(&mut sent), ToHost::Reply { result: Err(error), .. } if error.contains("server.other")));
 

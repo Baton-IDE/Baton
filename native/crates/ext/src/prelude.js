@@ -44,6 +44,9 @@
   const arrJoin = Array_.prototype.join;
   const strSlice = String_.prototype.slice;
 
+  // What Baton says, in the user's language.
+  const texts = __host.texts;
+
   const MAX_LOG_CHARS = 4000;
   const MAX_TIMER_MS = 2147483647;
   // What Baton does at the same time for one extension (`MAX_ACCESS` / `MAX_HTTP` in the bridge).
@@ -57,6 +60,9 @@
   const workspaceListeners = new Set_();
   const fileListeners = new Set_();
   const editorListeners = new Set_();
+
+  // The language of Baton's own texts; another one needs a restart.
+  const language = __host.language;
 
   let currentFolder = __host.initialFolder() ?? null;
   let nextTimerId = 1;
@@ -184,7 +190,7 @@
     return new Promise_(function (resolve, reject) {
       const id = __host.sendRequest(method, paramsJson);
       if (!id) {
-        reject(new Error_("요청을 보낼 수 없어요."));
+        reject(new Error_(texts.noRequest));
         return;
       }
       reflectApply(mapSet, pendingRequests, [id, [resolve, reject]]);
@@ -205,7 +211,7 @@
         if (!next) continue;
         const id = __host.sendRequest(next[0], next[1]);
         if (!id) {
-          next[3](new Error_("요청을 보낼 수 없어요."));
+          next[3](new Error_(texts.noRequest));
           continue;
         }
         running++;
@@ -325,7 +331,7 @@
 
     const id = nextTimerId++;
     if (!__host.setTimer(id, delay, repeat)) {
-      throw new Error_("타이머 한도를 넘었어요.");
+      throw new Error_(texts.timerLimit);
     }
     reflectApply(mapSet, timers, [id, [fn, extra, repeat]]);
     return id;
@@ -771,6 +777,7 @@
 
   const batonObj = freeze({
     api: 1,
+    language: language,
     workspace: workspaceObj,
     views: viewsObj,
     commands: commandsObj,
@@ -972,7 +979,7 @@
     request: function (method, params, onOk, onErr) {
       const id = __host.sendRequest(method, jsonStringify(params));
       if (id) reflectApply(mapSet, pendingRequests, [id, [onOk, onErr]]);
-      else onErr(new Error_("요청을 보낼 수 없어요."));
+      else onErr(new Error_(texts.noRequest));
     },
     // For what the answer doesn't matter.
     send: function (method, params) {

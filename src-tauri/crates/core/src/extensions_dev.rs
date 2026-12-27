@@ -20,8 +20,8 @@ const DEV_MAX_TOTAL_BYTES: u64 = 30 * 1024 * 1024;
 const DEV_MAX_ENTRIES: usize = 5_000;
 /// A build tool may still be writing until the newest change is this old.
 const DEV_SETTLE: Duration = Duration::from_millis(300);
-const TOO_MANY_ERROR: &str = "파일이 너무 많아요(최대 500개). 확장이 들어 있는 폴더를 직접 선택해 주세요.";
-const TOO_BIG_ERROR: &str = "폴더 크기가 너무 커요(최대 30 MB). 확장이 들어 있는 폴더를 직접 선택해 주세요.";
+const TOO_MANY_ERROR: &str = mark!("Too many files (500 at most). Choose the folder that holds the extension itself.");
+const TOO_BIG_ERROR: &str = mark!("The folder is too large (30 MB at most). Choose the folder that holds the extension itself.");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FileStamp {
@@ -123,20 +123,20 @@ fn is_inside(canon_folder: &Path, data_dir: &Path) -> bool {
 fn resolve_dev_folder(folder: &str, data_dir: &Path) -> Result<(PathBuf, String), FsError> {
     let raw = Path::new(folder);
     if !raw.is_absolute() {
-        return Err(FsError::invalid_path("확장 폴더는 절대 경로여야 해요."));
+        return Err(FsError::invalid_path(t!("The extension folder must be an absolute path.")));
     }
     let canon = std::fs::canonicalize(raw).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            FsError::not_found(format!("확장 폴더를 찾을 수 없어요: {folder}"))
+            FsError::not_found(t!("Extension folder not found: {folder}", folder))
         } else {
-            FsError::io(format!("확장 폴더를 확인하지 못했어요: {e}"))
+            FsError::io(t!("Couldn't check the extension folder: {e}", e))
         }
     })?;
     if !canon.is_dir() {
-        return Err(FsError::invalid_path(format!("폴더가 아니에요: {folder}")));
+        return Err(FsError::invalid_path(t!("Not a folder: {folder}", folder)));
     }
     if is_inside(&canon, data_dir) {
-        return Err(FsError::invalid_path("Baton 데이터 폴더 안의 폴더는 불러올 수 없어요."));
+        return Err(FsError::invalid_path(t!("Folders inside Baton's data folder can't be loaded.")));
     }
     let display = clean_abs_path(&canon).to_string_lossy().into_owned();
     Ok((canon, display))
@@ -155,16 +155,16 @@ fn scan_dev_folder(folder: &Path) -> Result<ScanResult, FsError> {
         newest_mtime = newest_mtime.max(std::fs::metadata(&dir).and_then(|meta| meta.modified()).ok());
         let rd = std::fs::read_dir(&dir).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
-                FsError::not_found(format!("확장 폴더를 찾을 수 없어요: {}", clean_abs_path(&dir).display()))
+                FsError::not_found(t!("Extension folder not found: {folder}", folder = clean_abs_path(&dir).display()))
             } else {
-                FsError::io(format!("확장 폴더를 읽지 못했어요: {e}"))
+                FsError::io(t!("Couldn't read the extension folder: {e}", e))
             }
         })?;
         for entry in rd {
-            let entry = entry.map_err(|e| FsError::io(format!("확장 폴더를 읽지 못했어요: {e}")))?;
+            let entry = entry.map_err(|e| FsError::io(t!("Couldn't read the extension folder: {e}", e)))?;
             entries += 1;
             if entries > DEV_MAX_ENTRIES {
-                return Err(FsError::invalid_path(TOO_MANY_ERROR));
+                return Err(FsError::invalid_path(baton_i18n::text(TOO_MANY_ERROR)));
             }
             let os_name = entry.file_name();
             let Some(name) = os_name.to_str() else { continue };
@@ -198,10 +198,10 @@ fn scan_dev_folder(folder: &Path) -> Result<ScanResult, FsError> {
             }
             total_bytes = total_bytes.saturating_add(size);
             if included.len() >= DEV_MAX_FILES {
-                return Err(FsError::invalid_path(TOO_MANY_ERROR));
+                return Err(FsError::invalid_path(baton_i18n::text(TOO_MANY_ERROR)));
             }
             if total_bytes > DEV_MAX_TOTAL_BYTES {
-                return Err(FsError::invalid_path(TOO_BIG_ERROR));
+                return Err(FsError::invalid_path(baton_i18n::text(TOO_BIG_ERROR)));
             }
             included.push(FileStamp { path: rel, size, mtime });
         }
@@ -220,10 +220,10 @@ fn read_and_validate(
 ) -> Result<(ExtensionManifest, Files), FsError> {
     let oversized = |path: &str| scan.fingerprint.oversized.iter().any(|f| f.path == path);
     if oversized(MANIFEST_FILE) {
-        return Err(FsError::invalid_path("extension.json 파일이 1 MB를 넘어 불러올 수 없어요."));
+        return Err(FsError::invalid_path(t!("extension.json is larger than 1 MB and can't be loaded.")));
     }
     if !scan.fingerprint.included.iter().any(|f| f.path == MANIFEST_FILE) {
-        return Err(FsError::not_found("extension.json 파일을 찾을 수 없어요."));
+        return Err(FsError::not_found(t!("extension.json not found.")));
     }
 
     let mut files = Vec::with_capacity(scan.fingerprint.included.len());
@@ -243,7 +243,7 @@ fn read_and_validate(
         // They may have grown since they were listed.
         total_bytes += bytes.len() as u64;
         if total_bytes > DEV_MAX_TOTAL_BYTES {
-            return Err(FsError::invalid_path(TOO_BIG_ERROR));
+            return Err(FsError::invalid_path(baton_i18n::text(TOO_BIG_ERROR)));
         }
         files.push((stamp.path.clone(), bytes));
     }
@@ -252,31 +252,28 @@ fn read_and_validate(
         .iter()
         .find(|(p, _)| p == MANIFEST_FILE)
         .map(|(_, b)| b.as_slice())
-        .ok_or_else(|| FsError::not_found("extension.json 파일을 찾을 수 없어요."))?;
+        .ok_or_else(|| FsError::not_found(t!("extension.json not found.")))?;
 
     let manifest: ExtensionManifest = serde_json::from_slice(manifest_bytes)
-        .map_err(|e| FsError::invalid_path(format!("extension.json을 읽지 못했어요: {e}")))?;
+        .map_err(|e| FsError::invalid_path(t!("Couldn't read extension.json: {e}", e)))?;
     check_id(&manifest.id)?;
     if let Some(expected) = expected_id {
         if manifest.id != expected {
-            return Err(FsError::invalid_path(format!(
-                "extension.json의 id가 '{expected}'에서 '{}'로 바뀌었어요. 폴더에서 다시 불러와 주세요.",
-                manifest.id
-            )));
+            return Err(FsError::invalid_path(t!("The id in extension.json changed from “{expected}” to “{id}”. Load it from the folder again.", expected, id = manifest.id)));
         }
     }
     check_app_version(manifest.baton.as_deref(), app_version)?;
 
     if let Some(code) = manifest.contributes.get("code") {
         let Some(main) = code.get("main").and_then(Value::as_str) else {
-            return Err(FsError::invalid_path("extension.json의 contributes.code.main을 읽을 수 없어요."));
+            return Err(FsError::invalid_path(t!("Couldn't read contributes.code.main in extension.json.")));
         };
         check_rel_path(main)?;
         if oversized(main) {
-            return Err(FsError::invalid_path(format!("{main} 파일이 1 MB를 넘어 불러올 수 없어요.")));
+            return Err(FsError::invalid_path(t!("{main} is larger than 1 MB and can't be loaded.", main)));
         }
         if !files.iter().any(|(p, _)| p == main) {
-            return Err(FsError::not_found(format!("확장의 시작 파일({main})을 찾을 수 없어요.")));
+            return Err(FsError::not_found(t!("The extension's start file ({main}) wasn't found.", main)));
         }
     }
 
@@ -504,7 +501,7 @@ mod tests {
         let inside = data.join("my-ext");
         write_dev_ext(&inside, "inside-ext", "main.js", "");
         let err = dev_load_inner(&root, &data, "0.4.0", &inside.to_string_lossy()).unwrap_err();
-        assert!(err.message.contains("데이터 폴더"), "err: {}", err.message);
+        assert!(err.message.contains("data folder"), "err: {}", err.message);
 
         // Missing extension.json.
         let empty = base.join("empty");
@@ -555,7 +552,7 @@ mod tests {
             std::fs::write(many.join(format!("f-{i}.txt")), "x").unwrap();
         }
         let err = dev_load_inner(&root, &data, "0.4.0", &many.to_string_lossy()).unwrap_err();
-        assert!(err.message.contains("폴더"), "err: {}", err.message);
+        assert!(err.message.contains("folder"), "err: {}", err.message);
 
         // Total size > 30 MB.
         let heavy = base.join("heavy");
@@ -565,7 +562,7 @@ mod tests {
             std::fs::write(heavy.join(format!("blob-{i}.bin")), &chunk).unwrap();
         }
         let err = dev_load_inner(&root, &data, "0.4.0", &heavy.to_string_lossy()).unwrap_err();
-        assert!(err.message.contains("폴더"), "err: {}", err.message);
+        assert!(err.message.contains("folder"), "err: {}", err.message);
 
         let _ = std::fs::remove_dir_all(&base);
     }

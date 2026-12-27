@@ -27,7 +27,7 @@ use crate::{
 
 const NODE_PROGRAMS: &[&str] = &["node", "npm", "npx"];
 const NODE_DOWNLOAD_URL: &str = "https://nodejs.org/en/download";
-const ADAPTER_UPDATED_TEXT: &str = "업데이트했어요. Baton을 다시 시작하면 적용돼요.";
+const ADAPTER_UPDATED_TEXT: &str = mark!("Updated. Restart Baton to apply it.");
 const COPY_RESET_DELAY: Duration = Duration::from_millis(1200);
 
 /// What the panel needs from the backend; faked in its tests.
@@ -84,28 +84,28 @@ impl AgentsApi for Admin {
 
 fn status_label(status: AgentStatus) -> &'static str {
     match status {
-        AgentStatus::Idle => "대기",
-        AgentStatus::Starting => "시작 중",
-        AgentStatus::Ready => "연결됨",
-        AgentStatus::Exited => "종료됨",
-        AgentStatus::Error => "오류",
+        AgentStatus::Idle => t!("Idle"),
+        AgentStatus::Starting => t!("Starting"),
+        AgentStatus::Ready => t!("Connected"),
+        AgentStatus::Exited => t!("Exited"),
+        AgentStatus::Error => t!("Error"),
     }
 }
 
 fn adapter_status_text(check: &AdapterCheck) -> String {
     match &check.latest {
-        None => "확인하지 못했어요".to_owned(),
-        Some(latest) if check.newer => format!("새 버전 {latest}이 있어요"),
-        Some(_) => "최신 버전이에요".to_owned(),
+        None => t!("Couldn't check").to_owned(),
+        Some(latest) if check.newer => t!("Version {latest} is available", latest),
+        Some(_) => t!("Up to date").to_owned(),
     }
 }
 
 fn cli_summary_text(info: &AgentCliInfo, changed: bool) -> String {
     if !changed && info.using_system && let Some(path) = &info.path {
         let ver = info.version.as_deref().unwrap_or("");
-        return format!("설치된 Claude Code {ver} · {path}").replace("  ", " ");
+        return t!("Installed Claude Code {ver} · {path}", ver, path).replace("  ", " ");
     }
-    "Baton에 포함된 버전을 써요".to_owned()
+    t!("Using the version included with Baton").to_owned()
 }
 
 fn is_web_url(url: &str) -> bool {
@@ -412,14 +412,14 @@ impl AgentsPanel {
             .justify_between()
             .gap(px(8.))
             .mb(px(8.))
-            .child(div().text_size(text(13.)).font_weight(FontWeight::MEDIUM).text_color(t.muted).child("에이전트"))
+            .child(div().text_size(text(13.)).font_weight(FontWeight::MEDIUM).text_color(t.muted).child(t!("Agents")))
             .child(
                 Button::new("agents-refresh")
                     .debug_selector(|| "agents-refresh".into())
                     .small()
                     .icon(IconName::RefreshCw)
-                    .label(if self.refreshing { "확인 중…" } else { "다시 확인" })
-                    .tooltip("설치한 뒤 눌러 주세요")
+                    .label(if self.refreshing { t!("Checking…") } else { t!("Check again") })
+                    .tooltip(t!("Click after installing"))
                     .loading(self.refreshing)
                     .disabled(self.api.is_none() || self.refreshing)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
@@ -428,18 +428,18 @@ impl AgentsPanel {
             let missing = agent.install.as_ref().map_or(&[][..], |i| i.missing.as_slice());
             let needs_node = missing.iter().any(|m| NODE_PROGRAMS.contains(&m.as_str()));
             let subtitle = if agent.installed {
-                "설치됨".to_owned()
+                t!("Installed").to_owned()
             } else if needs_node {
-                "Node.js가 먼저 필요해요".to_owned()
+                t!("Needs Node.js first").to_owned()
             } else if !missing.is_empty() {
-                format!("먼저 필요한 프로그램: {}", missing.join(", "))
+                t!("Install first: {programs}", programs = missing.join(", "))
             } else {
                 agent
                     .install
                     .as_ref()
                     .map(|i| i.note.as_str())
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("설치되어 있지 않아요")
+                    .unwrap_or(t!("Not installed"))
                     .to_owned()
             };
             let command = (!agent.installed && missing.is_empty())
@@ -451,7 +451,7 @@ impl AgentsPanel {
                         Button::new(SharedString::from(format!("agents-node-{}", agent.id)))
                             .small()
                             .icon(IconName::ExternalLink)
-                            .label("Node.js 받기")
+                            .label(t!("Get Node.js"))
                             .on_click(|_, _, cx| cx.open_url(NODE_DOWNLOAD_URL)),
                     )
                 } else if install.command.is_some() && missing.is_empty() {
@@ -464,8 +464,8 @@ impl AgentsPanel {
                             .primary()
                             .small()
                             .icon(Icon::new(IconName::Download))
-                            .label("설치")
-                            .tooltip("터미널에서 이 명령을 실행해요")
+                            .label(t!("Install"))
+                            .tooltip(t!("Run this command in a terminal"))
                             .loading(busy)
                             .disabled(self.api.is_none() || busy)
                             .on_click(cx.listener(move |this, _, _, cx| this.install(aid.clone(), cx))),
@@ -479,7 +479,7 @@ impl AgentsPanel {
                         .ghost()
                         .small()
                         .icon(IconName::ExternalLink)
-                        .tooltip("설치 안내 페이지")
+                        .tooltip(t!("Installation guide"))
                         .on_click(move |_, _, cx| cx.open_url(&url))
                 });
                 div().flex().flex_none().items_center().gap(px(4.)).children(primary).children(guide)
@@ -512,7 +512,7 @@ impl AgentsPanel {
             .flex_col()
             .child(header)
             .child(div().flex().flex_col().children(rows))
-            .child(settings::note("설치는 터미널에서 공식 설치 명령으로 진행돼요. 끝나면 다시 확인을 눌러 주세요.", cx).mt(px(8.)))
+            .child(settings::note(t!("Install with the official command in a terminal. When it finishes, click “Check again”."), cx).mt(px(8.)))
             .children(
                 self.install_error
                     .clone()
@@ -551,7 +551,7 @@ impl AgentsPanel {
                 Button::new(SharedString::from(format!("agents-stop-{}", agent.id)))
                     .debug_selector(move || sel.clone())
                     .small()
-                    .label("중지")
+                    .label(t!("Stop"))
                     .loading(busy)
                     .disabled(self.api.is_none() || busy)
                     .on_click(cx.listener(move |this, _, _, cx| this.stop(aid.clone(), cx)))
@@ -570,7 +570,7 @@ impl AgentsPanel {
         div()
             .flex()
             .flex_col()
-            .child(settings::heading("실행 상태", cx))
+            .child(settings::heading(t!("Status"), cx))
             .child(div().flex().flex_col().children(rows))
     }
 
@@ -582,19 +582,19 @@ impl AgentsPanel {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(settings::heading("Claude Code 실행 파일", cx))
+                .child(settings::heading(t!("Claude Code executable"), cx))
                 .child(
                     Checkbox::new("agents-claude-cli")
                         .debug_selector(|| "agents-claude-cli".into())
                         .checked(self.cli_enabled)
                         .disabled(self.api.is_none() || self.cli_save_task.is_some())
-                        .label("설치된 Claude Code 사용 (업데이트를 따라가요)")
+                        .label(t!("Use the installed Claude Code (follows its updates)"))
                         .on_change(cx.listener(|this, checked: &bool, _, cx| {
                             this.toggle_system_cli(*checked, cx);
                         })),
                 )
                 .child(div().text_size(text(12.5)).text_color(t.muted).truncate().child(summary))
-                .child(settings::note("바꾼 뒤에는 Baton을 다시 시작해야 적용돼요.", cx))
+                .child(settings::note(t!("Restart Baton to apply a change."), cx))
                 .children(self.cli_error.clone().map(|msg| {
                     div()
                         .debug_selector(|| "agents-cli-error".into())
@@ -619,7 +619,7 @@ impl AgentsPanel {
             let check = row.and_then(|r| r.check.as_ref());
             let updated = row.is_some_and(|r| r.updated);
             let error = row.and_then(|r| r.error.clone());
-            let check_label = if busy && check.is_none() { "확인 중…" } else { "업데이트 확인" };
+            let check_label = if busy && check.is_none() { t!("Checking…") } else { t!("Check for updates") };
             let (check_aid, update_aid) = (agent.id.clone(), agent.id.clone());
             let (check_sel, update_sel) = (format!("adapter-check-{}", agent.id), format!("adapter-update-{}", agent.id));
             let update_btn = check.filter(|c| c.newer).map(|_| {
@@ -627,13 +627,13 @@ impl AgentsPanel {
                     .debug_selector(move || update_sel.clone())
                     .primary()
                     .small()
-                    .label("업데이트")
+                    .label(t!("Update"))
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, _, cx| this.update_adapter(update_aid.clone(), cx)))
             });
             let updated_note = updated.then(|| {
                 let sel = format!("adapter-updated-{}", agent.id);
-                settings::note(ADAPTER_UPDATED_TEXT, cx).debug_selector(move || sel.clone())
+                settings::note(baton_i18n::text(ADAPTER_UPDATED_TEXT), cx).debug_selector(move || sel.clone())
             });
             div()
                 .flex()
@@ -665,9 +665,9 @@ impl AgentsPanel {
             div()
                 .flex()
                 .flex_col()
-                .child(settings::heading("연결 패키지", cx))
+                .child(settings::heading(t!("Adapter package"), cx))
                 .children(rows)
-                .child(settings::note("새 버전은 처음 실행할 때 한 번 내려받아서 조금 걸릴 수 있어요.", cx)),
+                .child(settings::note(t!("A new version is downloaded the first time it runs, which can take a moment."), cx)),
         )
     }
 
@@ -678,8 +678,8 @@ impl AgentsPanel {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(settings::heading("에이전트 설정 파일", cx))
-            .child(settings::note("실행 명령, 인자, 환경 변수, 세션 기본값을 바꿀 수 있어요. 수정 후 앱을 다시 시작하세요.", cx))
+            .child(settings::heading(t!("Agent config file"), cx))
+            .child(settings::note(t!("Change the run command, arguments, environment variables, and session defaults here. Restart the app after editing."), cx))
             .child(
                 div()
                     .flex()
@@ -708,7 +708,7 @@ impl AgentsPanel {
                             .ghost()
                             .small()
                             .icon(copy_icon)
-                            .tooltip("경로 복사")
+                            .tooltip(t!("Copy path"))
                             .disabled(self.config_path.is_empty())
                             .on_click(cx.listener(|this, _, _, cx| this.copy_config_path(cx))),
                     ),
@@ -859,7 +859,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Empty), window, cx));
         cx.update(|window, cx| {
             let panel = cx.new(|cx| AgentsPanel::new(panel_frame, Some(panel_api), window, cx));
-            window.open_dialog(cx, move |dialog, _, _| dialog.w(px(640.)).title("설정").child(panel.clone()));
+            window.open_dialog(cx, move |dialog, _, _| dialog.w(px(640.)).title("Settings").child(panel.clone()));
         });
         cx.run_until_parked();
         (store_api, api, frame, cx)
@@ -867,18 +867,18 @@ mod tests {
 
     #[test]
     fn pure_helpers_match_react() {
-        assert_eq!(status_label(AgentStatus::Ready), "연결됨");
-        assert_eq!(status_label(AgentStatus::Starting), "시작 중");
-        assert_eq!(status_label(AgentStatus::Error), "오류");
+        assert_eq!(status_label(AgentStatus::Ready), "Connected");
+        assert_eq!(status_label(AgentStatus::Starting), "Starting");
+        assert_eq!(status_label(AgentStatus::Error), "Error");
         let check = |latest: Option<&str>, newer| AdapterCheck {
             package: "pkg".into(),
             current: "1.0.0".into(),
             latest: latest.map(Into::into),
             newer,
         };
-        assert_eq!(adapter_status_text(&check(None, false)), "확인하지 못했어요");
-        assert_eq!(adapter_status_text(&check(Some("1.2.0"), true)), "새 버전 1.2.0이 있어요");
-        assert_eq!(adapter_status_text(&check(Some("1.0.0"), false)), "최신 버전이에요");
+        assert_eq!(adapter_status_text(&check(None, false)), "Couldn't check");
+        assert_eq!(adapter_status_text(&check(Some("1.2.0"), true)), "Version 1.2.0 is available");
+        assert_eq!(adapter_status_text(&check(Some("1.0.0"), false)), "Up to date");
 
         let info = AgentCliInfo {
             path: Some("/usr/bin/claude".into()),
@@ -886,8 +886,8 @@ mod tests {
             using_system: true,
             use_system_cli: true,
         };
-        assert_eq!(cli_summary_text(&info, false), "설치된 Claude Code 2.0.0 · /usr/bin/claude");
-        assert_eq!(cli_summary_text(&info, true), "Baton에 포함된 버전을 써요");
+        assert_eq!(cli_summary_text(&info, false), "Installed Claude Code 2.0.0 · /usr/bin/claude");
+        assert_eq!(cli_summary_text(&info, true), "Using the version included with Baton");
     }
 
     #[gpui::test]

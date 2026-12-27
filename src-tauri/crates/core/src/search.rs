@@ -1,4 +1,4 @@
-//! Workspace text search for the Pro mode 찾기 view.
+//! Workspace text search for the Pro mode Search view.
 //!
 //! Walks `root` with the `ignore` crate, so `.gitignore`, `.ignore` and
 //! hidden-file rules apply, and matches line by line with the `regex` crate.
@@ -258,8 +258,8 @@ pub(crate) fn build_regex(query: &str, opts: &SearchOptions) -> Result<Regex, Fs
         pattern = format!("(?i){pattern}");
     }
     Regex::new(&pattern).map_err(|e| match e {
-        regex::Error::CompiledTooBig(_) => invalid_query("정규식이 너무 복잡해요. 조금 더 단순하게 바꿔 주세요."),
-        _ => invalid_query("정규식이 올바르지 않아요. 괄호나 특수 문자를 확인해 주세요."),
+        regex::Error::CompiledTooBig(_) => invalid_query(t!("The regular expression is too complex. Make it simpler.")),
+        _ => invalid_query(t!("The regular expression isn't valid. Check the brackets and special characters.")),
     })
 }
 
@@ -305,12 +305,12 @@ fn build_globs(root: &Path, raw: &str, label: &str) -> Result<Option<Gitignore>,
     for glob in &globs {
         builder
             .add_line(None, glob)
-            .map_err(|_| invalid_query(format!("{label} 패턴이 올바르지 않아요: {glob}")))?;
+            .map_err(|_| invalid_query(t!("The pattern in “{label}” isn't valid: {glob}", label, glob)))?;
     }
     builder
         .build()
         .map(Some)
-        .map_err(|_| invalid_query(format!("{label} 패턴이 올바르지 않아요.")))
+        .map_err(|_| invalid_query(t!("The patterns in “{label}” aren't valid.", label)))
 }
 
 fn rel_string(rel: &Path) -> String {
@@ -402,8 +402,8 @@ pub(crate) fn search(
         return Ok(SearchResult::default());
     }
     let re = build_regex(query, opts)?;
-    let include = build_globs(&canon, &opts.include, "포함할 파일")?;
-    let exclude = build_globs(&canon, &opts.exclude, "제외할 파일")?;
+    let include = build_globs(&canon, &opts.include, t!("Files to include"))?;
+    let exclude = build_globs(&canon, &opts.exclude, t!("Files to exclude"))?;
     let max = opts.max_results.filter(|&m| m > 0).unwrap_or(DEFAULT_MAX_RESULTS);
 
     let mut result = SearchResult::default();
@@ -526,7 +526,7 @@ fn replace_single_in_text(
     target: &SingleMatchTarget,
 ) -> Result<(String, usize), FsError> {
     if target.line == 0 || target.columns[0] >= target.columns[1] {
-        return Err(FsError::conflict("바꿀 항목을 찾을 수 없어요."));
+        return Err(FsError::conflict(t!("Couldn't find the match to replace.")));
     }
     let (bom, body) = strip_bom(text);
     let mut out = String::with_capacity(text.len());
@@ -543,7 +543,7 @@ fn replace_single_in_text(
         found_line = true;
         let (line, ending) = split_line_ending(raw_line);
         if line != target.expected_line {
-            return Err(FsError::conflict("파일 내용이 바뀌어서 항목을 바꿀 수 없어요."));
+            return Err(FsError::conflict(t!("Can't replace the match because the file changed.")));
         }
 
         let mut selected: Vec<(usize, usize, usize, usize, String)> = Vec::new();
@@ -565,7 +565,7 @@ fn replace_single_in_text(
             .zip(selected.last())
             .is_some_and(|(first, last)| first.2 == target.columns[0] && last.3 == target.columns[1]);
         if !valid {
-            return Err(FsError::conflict("바꿀 항목을 찾을 수 없어요."));
+            return Err(FsError::conflict(t!("Couldn't find the match to replace.")));
         }
 
         let mut last = 0usize;
@@ -580,7 +580,7 @@ fn replace_single_in_text(
     }
 
     if !found_line {
-        return Err(FsError::conflict("파일 내용이 바뀌어서 항목을 바꿀 수 없어요."));
+        return Err(FsError::conflict(t!("Can't replace the match because the file changed.")));
     }
     if out == text {
         return Ok((String::new(), 0));
@@ -627,8 +627,8 @@ pub fn count_replace_blocking(root: &str, req: &ReplaceRequest) -> Result<Replac
         return Ok(ReplacePreviewCount::default());
     }
     let matcher = SearchMatcher::new(&req.query, &req.options)?;
-    let include = build_globs(&canon, &req.options.include, "포함할 파일")?;
-    let exclude = build_globs(&canon, &req.options.exclude, "제외할 파일")?;
+    let include = build_globs(&canon, &req.options.include, t!("Files to include"))?;
+    let exclude = build_globs(&canon, &req.options.exclude, t!("Files to exclude"))?;
     let excluded: HashSet<&str> = req.excluded_paths.iter().map(String::as_str).collect();
 
     let mut preview = ReplacePreviewCount::default();
@@ -668,8 +668,8 @@ pub fn replace_all_blocking(root: &str, req: &ReplaceRequest) -> Result<ReplaceR
         return Ok(ReplaceResult::default());
     }
     let matcher = SearchMatcher::new(&req.query, &req.options)?;
-    let include = build_globs(&canon, &req.options.include, "포함할 파일")?;
-    let exclude = build_globs(&canon, &req.options.exclude, "제외할 파일")?;
+    let include = build_globs(&canon, &req.options.include, t!("Files to include"))?;
+    let exclude = build_globs(&canon, &req.options.exclude, t!("Files to exclude"))?;
     let excluded: HashSet<&str> = req.excluded_paths.iter().map(String::as_str).collect();
 
     let mut result = ReplaceResult::default();
@@ -831,7 +831,7 @@ pub async fn search_text(root: String, query: String, opts: SearchOptions) -> Re
     let cancelled = next_search();
     tokio::task::spawn_blocking(move || search(&root, &query, &opts, &cancelled))
         .await
-        .map_err(|e| FsError::io(format!("작업 실행에 실패했어요: {e}")))?
+        .map_err(|e| FsError::io(t!("Couldn't run the operation: {e}", e)))?
 }
 
 /// Like [`search_text`], on the calling thread.
@@ -936,7 +936,7 @@ pub fn search_lines(
 pub async fn list_files(root: String, limit: Option<usize>) -> Result<Vec<String>, FsError> {
     tokio::task::spawn_blocking(move || list_files_in(&root, limit))
         .await
-        .map_err(|e| FsError::io(format!("작업 실행에 실패했어요: {e}")))?
+        .map_err(|e| FsError::io(t!("Couldn't run the operation: {e}", e)))?
 }
 
 #[cfg(test)]
@@ -1047,7 +1047,7 @@ mod tests {
         let opts = SearchOptions { regex: true, ..Default::default() };
         let err = search(&dir.root(), "(unclosed", &opts, &|| false).unwrap_err();
         assert_eq!(err.kind, "invalid_query");
-        assert!(err.message.contains("정규식이 올바르지 않아요"), "{}", err.message);
+        assert!(err.message.contains("The regular expression isn't valid"), "{}", err.message);
         // The same text is fine as a literal search.
         assert!(search(&dir.root(), "(unclosed", &SearchOptions::default(), &|| false).is_ok());
     }

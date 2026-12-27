@@ -3,25 +3,33 @@
 //! [`crate::theme`].
 
 use gpui::{prelude::*, *};
+use gpui_component::{Sizable as _, button::Button};
 
 use crate::{
     file_icons::{self, FileIcons},
+    language::{self, Language},
     prefs::Prefs,
     settings,
+    settings_extensions::OpenExtensionsView,
+    shell_frame::Frame,
     theme::{self, FontSize, text, tokens},
     themes::{self, Mode, Scheme, Themes},
 };
 
 pub struct LookPanel {
+    frame: Entity<Frame>,
     mode_focus: [FocusHandle; 3],
     size_focus: [FocusHandle; 3],
     _subscriptions: [Subscription; 3],
 }
 
+impl EventEmitter<OpenExtensionsView> for LookPanel {}
+
 impl LookPanel {
-    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(frame: Entity<Frame>, _: &mut Window, cx: &mut Context<Self>) -> Self {
         let stops = || std::array::from_fn(|_| cx.focus_handle().tab_stop(true).tab_index(0));
         Self {
+            frame,
             mode_focus: stops(),
             size_focus: stops(),
             _subscriptions: [
@@ -32,14 +40,59 @@ impl LookPanel {
         }
     }
 
+    /// The language of the next start, with what changes then.
+    fn language_picker(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let t = tokens(cx);
+        let installed = language::installed(cx);
+        let next = language::next(&installed, cx);
+        // Until the extensions are read, nothing is known of the chosen one.
+        let waits = next != language::running() && self.frame.read(cx).extensions.read(cx).has_loaded();
+        let rows = [Language::english()].into_iter().chain(installed).map(|language| {
+            let selected = language.key == next;
+            let id = format!("language-{}", language.key);
+            let (selector, name, frame) = (id.clone(), language.name.clone(), self.frame.clone());
+            let choose = move |window: &mut Window, cx: &mut App| language::choose(&language, &frame, window, cx);
+            div()
+                .id(SharedString::from(id))
+                .debug_selector(move || selector.clone())
+                .role(Role::RadioButton)
+                .aria_selected(selected)
+                .tab_index(0)
+                .px(px(10.))
+                .py(px(6.))
+                .border_1()
+                .rounded(px(8.))
+                .border_color(if selected { t.accent } else { t.border })
+                .bg(if selected { t.accent_soft } else { t.surface })
+                .when(!selected, |row| row.hover(|row| row.bg(t.hover)))
+                .focus_visible(|row| row.border_color(t.accent))
+                .cursor_pointer()
+                .on_click(move |_, window, cx| choose(window, cx))
+                .child(name)
+        });
+        let more = Button::new("language-more")
+            .debug_selector(|| "language-more".into())
+            .small()
+            .label(t!("More languages…"))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenExtensionsView)));
+        div()
+            .child(div().mb(px(6.)).text_size(text(13.)).font_weight(FontWeight::MEDIUM).text_color(t.muted).child(t!("Language")))
+            .child(div().flex().flex_col().gap(px(4.)).children(rows))
+            .when(waits, |picker| {
+                let hint = settings::note(t!("Applies after Baton restarts."), cx).mt(px(6.));
+                picker.child(hint.debug_selector(|| "language-waits".into()))
+            })
+            .child(div().mt(px(8.)).px(px(3.)).flex().child(more))
+    }
+
     fn mode_picker(&self, cx: &App) -> impl IntoElement {
         let options = Mode::ALL.map(|mode| (mode, mode.id(), mode.label()));
-        button_row("화면 모드", "appearance", options, themes::mode(cx), &self.mode_focus, themes::set_mode, cx)
+        button_row(t!("Color mode"), "appearance", options, themes::mode(cx), &self.mode_focus, themes::set_mode, cx)
     }
 
     fn font_size_picker(&self, cx: &App) -> impl IntoElement {
         let options = FontSize::ALL.map(|size| (size, size.id(), size.label()));
-        button_row("글자 크기", "font-size", options, theme::font_size(cx), &self.size_focus, theme::set_font_size, cx)
+        button_row(t!("Text size"), "font-size", options, theme::font_size(cx), &self.size_focus, theme::set_font_size, cx)
     }
 
     fn picker(&self, scheme: Scheme, label: &'static str, cx: &App) -> impl IntoElement {
@@ -81,7 +134,7 @@ impl LookPanel {
         div()
             .child(div().mb(px(6.)).text_size(text(13.)).font_weight(FontWeight::MEDIUM).text_color(t.muted).child(label))
             // As long as it is: the dialog scrolls, and a list that scrolls inside it would move both.
-            .child(div().flex().flex_col().gap(px(4.)).child(option(None, "Baton 기본".into())).children(themes))
+            .child(div().flex().flex_col().gap(px(4.)).child(option(None, t!("Baton default").into())).children(themes))
             .children(chosen.filter(|entry| !entry.credit.is_empty()).map(|entry| {
                 settings::note(entry.credit.clone(), cx).mt(px(6.)).debug_selector(move || format!("theme-{}-credit", scheme.id()))
             }))
@@ -131,8 +184,8 @@ impl LookPanel {
         });
         let error = file_icons::load_error(cx).map(str::to_owned);
         div()
-            .child(div().mb(px(6.)).text_size(text(13.)).font_weight(FontWeight::MEDIUM).text_color(t.muted).child("파일 아이콘"))
-            .child(div().flex().flex_col().gap(px(4.)).child(option(None, "기본".into())).children(rows))
+            .child(div().mb(px(6.)).text_size(text(13.)).font_weight(FontWeight::MEDIUM).text_color(t.muted).child(t!("File icons")))
+            .child(div().flex().flex_col().gap(px(4.)).child(option(None, t!("Default").into())).children(rows))
             .children(chosen.filter(|entry| !entry.credit.is_empty()).map(|entry| {
                 settings::note(entry.credit.clone(), cx).mt(px(6.)).debug_selector(|| "file-icons-credit".into())
             }))
@@ -224,14 +277,15 @@ impl Render for LookPanel {
             .flex()
             .flex_col()
             .gap(px(16.))
+            .child(self.language_picker(cx))
             .child(self.mode_picker(cx))
             .child(self.font_size_picker(cx))
             .when(themes::entries(cx).is_empty(), |panel| {
-                let hint = settings::note("왼쪽 확장 탭에서 테마를 설치할 수 있어요", cx);
+                let hint = settings::note(t!("Install themes in the Extensions view on the left"), cx);
                 panel.child(hint.debug_selector(|| "theme-hint".into()))
             })
-            .child(self.picker(Scheme::Light, "밝은 화면일 때", cx))
-            .child(self.picker(Scheme::Dark, "어두운 화면일 때", cx))
+            .child(self.picker(Scheme::Light, t!("In light mode"), cx))
+            .child(self.picker(Scheme::Dark, t!("In dark mode"), cx))
             .child(self.file_icons_picker(cx))
     }
 }
@@ -239,17 +293,26 @@ impl Render for LookPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{extensions_store::ExtensionsStore, extensions_panel::tests::FakeApi, themes::tests::extension};
+    use crate::{
+        extensions_panel::tests::FakeApi, extensions_store::ExtensionsStore, shell_saved::Saved, store::Store, themes::tests::extension,
+    };
+    use baton_model::AppState;
     use gpui_component::{ActiveTheme as _, Root};
     use serde_json::json;
     use std::{prelude::v1::test, rc::Rc};
 
+    fn frame(cx: &mut TestAppContext) -> Entity<Frame> {
+        let store = cx.new(|_| Store::offline(AppState::new()));
+        cx.new(|cx| Frame::new(store, Saved::default(), None, cx))
+    }
+
     #[gpui::test]
     fn the_look_tab_offers_the_installed_themes(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
+        let frame = frame(cx);
         let (_, cx) = cx.add_window_view(|window, cx| {
             theme::apply(window, cx);
-            Root::new(cx.new(|cx| LookPanel::new(window, cx)), window, cx)
+            Root::new(cx.new(|cx| LookPanel::new(frame, window, cx)), window, cx)
         });
         cx.run_until_parked();
         let shown = |selector: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(selector).is_some();
@@ -272,7 +335,7 @@ mod tests {
         click("theme-light-default", cx);
         assert!(cx.update(|_, cx| tokens(cx).bg == gpui::rgb(0xffffff)));
 
-        // File icon picker lists 기본 and installed file icon extensions.
+        // File icon picker lists the default and installed file icon extensions.
         assert!(shown("file-icons-default", cx));
         let icons_ext = extension("icons-material");
         let icons_json = include_str!("../../extensions/icons-material/icons.json").to_owned();
@@ -293,9 +356,10 @@ mod tests {
     #[gpui::test]
     fn font_size_buttons_and_keys_update_theme_and_prefs(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
+        let frame = frame(cx);
         let (_, cx) = cx.add_window_view(|window, cx| {
             theme::apply(window, cx);
-            let panel = cx.new(|cx| LookPanel::new(window, cx));
+            let panel = cx.new(|cx| LookPanel::new(frame, window, cx));
             Root::new(panel, window, cx)
         });
         cx.run_until_parked();
@@ -369,9 +433,10 @@ mod tests {
     #[gpui::test]
     fn appearance_buttons_and_keys_update_colours_and_prefs(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
+        let frame = frame(cx);
         let (_, cx) = cx.add_window_view(|window, cx| {
             theme::apply(window, cx);
-            let panel = cx.new(|cx| LookPanel::new(window, cx));
+            let panel = cx.new(|cx| LookPanel::new(frame, window, cx));
             Root::new(panel, window, cx)
         });
         cx.run_until_parked();

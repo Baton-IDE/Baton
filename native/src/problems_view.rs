@@ -1,4 +1,4 @@
-//! The 문제 tab of the bottom panel: what the language servers found in the folder, by file.
+//! The Problems tab of the bottom panel: what the language servers found in the folder, by file.
 
 use std::ops::Range;
 
@@ -150,7 +150,7 @@ impl ProblemsView {
         Some(match self.rows.get(at)? {
             Row::File { path, errors, warnings } => {
                 let (name, _, dir, _) = fuzzy::split_path(path, &[]);
-                let counted = [("오류", errors), ("경고", warnings)];
+                let counted = [(t!("Error"), errors), (t!("Warning"), warnings)];
                 let counted = counted.iter().filter(|(_, count)| **count > 0).map(|(name, count)| format!("{name} {count}"));
                 let muted = t.muted;
                 let file_icon = file_icons::element(
@@ -184,9 +184,9 @@ impl Render for ProblemsView {
         if self.rows.is_empty() {
             let has_servers = Lsp::global(cx).is_some_and(|lsp| lsp.read(cx).has_servers());
             let note = if has_servers {
-                "찾은 문제가 없어요."
+                t!("No problems found.")
             } else {
-                "언어 서버가 없어요. 확장 탭에서 설치하면 여기에서 문제를 볼 수 있어요."
+                t!("No language server. Install one in Extensions to see problems here.")
             };
             return empty_page(note, t).size_full().p(px(24.)).debug_selector(|| "no-problems".into());
         }

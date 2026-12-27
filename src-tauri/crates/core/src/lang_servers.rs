@@ -199,7 +199,7 @@ impl InFlightGuard {
         let key = (data_dir.to_path_buf(), extension.to_string(), server.to_string());
         let mut set = in_flight().lock().unwrap_or_else(|e| e.into_inner());
         if !set.insert(key.clone()) {
-            return Err(FsError::conflict("이미 이 언어 서버를 설치하거나 삭제하고 있어요."));
+            return Err(FsError::conflict(t!("This language server is already being installed or removed.")));
         }
         Ok(Self(key))
     }
@@ -301,20 +301,20 @@ fn valid_go_version(version: &str) -> bool {
 
 fn validate_spec(spec: &ServerSpec) -> Result<(), String> {
     if !valid_id(&spec.id) {
-        return Err(format!("id {:?} 형식이 올바르지 않아요.", spec.id));
+        return Err(format!("id {:?} isn't valid", spec.id));
     }
     if spec.name.trim().is_empty() {
-        return Err("name이 비어 있어요.".into());
+        return Err("name is empty".into());
     }
     if spec.languages.is_empty() {
-        return Err("languages가 비어 있어요.".into());
+        return Err("languages is empty".into());
     }
     for (i, lang) in spec.languages.iter().enumerate() {
         if !valid_language_id(&lang.id) {
-            return Err(format!("languages[{i}].id {:?} 형식이 올바르지 않아요.", lang.id));
+            return Err(format!("languages[{i}].id {:?} isn't valid", lang.id));
         }
         if lang.extensions.is_empty() && lang.filenames.is_empty() {
-            return Err(format!("languages[{i}]에 extensions 또는 filenames가 필요해요."));
+            return Err(format!("languages[{i}] needs extensions or filenames"));
         }
         for ext in &lang.extensions {
             if ext.len() < 2
@@ -324,39 +324,39 @@ fn validate_spec(spec: &ServerSpec) -> Result<(), String> {
                 || ext.contains('\0')
                 || ext.bytes().any(|b| b.is_ascii_whitespace())
             {
-                return Err(format!("languages[{i}].extensions {ext:?} 형식이 올바르지 않아요."));
+                return Err(format!("languages[{i}].extensions {ext:?} isn't valid"));
             }
         }
         for fname in &lang.filenames {
             if fname.trim().is_empty() || fname.contains('/') || fname.contains('\\') || fname.contains('\0') {
-                return Err(format!("languages[{i}].filenames {fname:?} 형식이 올바르지 않아요."));
+                return Err(format!("languages[{i}].filenames {fname:?} isn't valid"));
             }
         }
     }
     for marker in &spec.root_markers {
         if marker.trim().is_empty() || marker.contains('\0') {
-            return Err(format!("rootMarkers {marker:?} 형식이 올바르지 않아요."));
+            return Err(format!("rootMarkers {marker:?} isn't valid"));
         }
     }
     if !valid_program_name(&spec.command.program) {
-        return Err(format!("command.program {:?} 형식이 올바르지 않아요.", spec.command.program));
+        return Err(format!("command.program {:?} isn't valid", spec.command.program));
     }
     if let Some(install) = &spec.install {
         match install {
             ServerInstall::Npm { packages, bin } => {
                 if packages.is_empty() {
-                    return Err("install.npm.packages가 비어 있어요.".into());
+                    return Err("install.npm.packages is empty".into());
                 }
                 for (pkg, ver) in packages {
                     if !valid_npm_package(pkg) {
-                        return Err(format!("npm 패키지 이름 {pkg:?} 형식이 올바르지 않아요."));
+                        return Err(format!("npm package name {pkg:?} isn't valid"));
                     }
                     if !valid_npm_version(ver) {
-                        return Err(format!("npm 패키지 {pkg}의 버전 {ver:?}은 정확한 버전이어야 해요."));
+                        return Err(format!("version {ver:?} of npm package {pkg} must be an exact version"));
                     }
                 }
                 if !valid_program_name(bin) {
-                    return Err(format!("install.npm.bin {bin:?} 형식이 올바르지 않아요."));
+                    return Err(format!("install.npm.bin {bin:?} isn't valid"));
                 }
             }
             ServerInstall::Download { version, targets } => {
@@ -364,48 +364,48 @@ fn validate_spec(spec: &ServerSpec) -> Result<(), String> {
                     || version.len() > 64
                     || version.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
                 {
-                    return Err(format!("install.download.version {version:?} 형식이 올바르지 않아요."));
+                    return Err(format!("install.download.version {version:?} isn't valid"));
                 }
                 if targets.is_empty() {
-                    return Err("install.download.targets가 비어 있어요.".into());
+                    return Err("install.download.targets is empty".into());
                 }
                 for (plat, target) in targets {
                     if !PLATFORMS.contains(&plat.as_str()) {
-                        return Err(format!("지원하지 않는 플랫폼 키예요: {plat:?}"));
+                        return Err(format!("unsupported platform key: {plat:?}"));
                     }
                     if !valid_download_url(&target.url) {
-                        return Err(format!("다운로드 주소가 올바르지 않아요 ({plat}): {:?}", target.url));
+                        return Err(format!("the download address isn't valid ({plat}): {:?}", target.url));
                     }
                     if !valid_sha256(&target.sha256) {
-                        return Err(format!("sha256 형식이 올바르지 않아요 ({plat})."));
+                        return Err(format!("the sha256 isn't valid ({plat})"));
                     }
                     if target.size == 0 || target.size > MAX_DOWNLOAD_BYTES {
-                        return Err(format!("다운로드 크기({})가 허용 범위를 벗어났어요 ({plat}).", target.size));
+                        return Err(format!("the download size ({}) is out of range ({plat})", target.size));
                     }
                     if !valid_rel_path(&target.bin) {
-                        return Err(format!("bin 경로가 올바르지 않아요 ({plat}): {:?}", target.bin));
+                        return Err(format!("the bin path isn't valid ({plat}): {:?}", target.bin));
                     }
                     if target.args.len() > MAX_DOWNLOAD_ARGS {
                         return Err(format!(
-                            "다운로드 인자가 너무 많아요 ({plat}): 최대 {MAX_DOWNLOAD_ARGS}개예요."
+                            "too many download args ({plat}): {MAX_DOWNLOAD_ARGS} at most"
                         ));
                     }
                     for arg in &target.args {
                         if arg.len() > MAX_DOWNLOAD_ARG_BYTES || arg.contains('\0') {
-                            return Err(format!("다운로드 인자 형식이 올바르지 않아요 ({plat})."));
+                            return Err(format!("a download arg isn't valid ({plat})"));
                         }
                     }
                 }
             }
             ServerInstall::Go { module, version, bin } => {
                 if !valid_go_module(module) {
-                    return Err(format!("go 모듈 경로 {module:?} 형식이 올바르지 않아요."));
+                    return Err(format!("go module path {module:?} isn't valid"));
                 }
                 if !valid_go_version(version) {
-                    return Err(format!("go 버전 {version:?} 형식이 올바르지 않아요."));
+                    return Err(format!("go version {version:?} isn't valid"));
                 }
                 if !valid_program_name(bin) {
-                    return Err(format!("install.go.bin {bin:?} 형식이 올바르지 않아요."));
+                    return Err(format!("install.go.bin {bin:?} isn't valid"));
                 }
             }
         }
@@ -419,7 +419,7 @@ fn parse_specs(ext_id: &str, contributes: &Map<String, Value>) -> Vec<ServerSpec
         return Vec::new();
     };
     let Some(items) = raw.as_array() else {
-        eprintln!("확장 {ext_id}: contributes.{KIND}가 배열이 아니어서 건너뛰어요.");
+        eprintln!("extension {ext_id}: skipped contributes.{KIND}, not an array");
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -428,16 +428,16 @@ fn parse_specs(ext_id: &str, contributes: &Map<String, Value>) -> Vec<ServerSpec
         let spec: ServerSpec = match serde_json::from_value(item.clone()) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("확장 {ext_id}: {KIND}[{idx}]를 읽지 못해 건너뛰어요: {e}");
+                eprintln!("extension {ext_id}: skipped {KIND}[{idx}], couldn't read it: {e}");
                 continue;
             }
         };
         if let Err(reason) = validate_spec(&spec) {
-            eprintln!("확장 {ext_id}: {KIND}[{idx}] ({}) 건너뛰어요: {reason}", spec.id);
+            eprintln!("extension {ext_id}: skipped {KIND}[{idx}] ({}): {reason}", spec.id);
             continue;
         }
         if !seen.insert(spec.id.clone()) {
-            eprintln!("확장 {ext_id}: {KIND}[{idx}] id {:?}가 중복되어 건너뛰어요.", spec.id);
+            eprintln!("extension {ext_id}: skipped {KIND}[{idx}], duplicate id {:?}", spec.id);
             continue;
         }
         out.push(spec);
@@ -559,25 +559,25 @@ fn read_installed(dir: &Path) -> Option<InstalledMeta> {
 
 fn load_extension_spec(data_dir: &Path, extension: &str, server: &str) -> Result<ServerSpec, FsError> {
     if !valid_id(extension) || !valid_id(server) {
-        return Err(FsError::invalid_path("올바르지 않은 확장 또는 언어 서버 id예요."));
+        return Err(FsError::invalid_path(t!("The extension or language server ID isn't valid.")));
     }
     let manifest_path = data_dir.join("extensions").join(extension).join("extension.json");
     let bytes = std::fs::read(&manifest_path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            FsError::not_found("설치된 확장을 찾을 수 없어요.")
+            FsError::not_found(t!("Installed extension not found."))
         } else {
-            FsError::io(format!("확장 정보를 읽지 못했어요: {e}"))
+            FsError::io(t!("Couldn't read the extension's details: {e}", e))
         }
     })?;
     let manifest: ExtensionManifest =
-        serde_json::from_slice(&bytes).map_err(|e| FsError::invalid_path(format!("extension.json을 읽지 못했어요: {e}")))?;
+        serde_json::from_slice(&bytes).map_err(|e| FsError::invalid_path(t!("Couldn't read extension.json: {e}", e)))?;
     if manifest.id != extension {
-        return Err(FsError::invalid_path("확장 id가 일치하지 않아요."));
+        return Err(FsError::invalid_path(t!("The extension ID doesn't match.")));
     }
     parse_specs(extension, &manifest.contributes)
         .into_iter()
         .find(|s| s.id == server)
-        .ok_or_else(|| FsError::not_found("확장에서 해당 언어 서버를 찾을 수 없어요."))
+        .ok_or_else(|| FsError::not_found(t!("The extension has no such language server.")))
 }
 
 /// Removes stale `.tmp-<server>-*`, `.old-<server>-*`, `.trash-*` folders inside `ext_dir`.
@@ -615,15 +615,15 @@ fn trash_and_remove(dir: &Path, label: &str) -> Result<(), FsError> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => std::fs::remove_dir_all(dir)
-            .map_err(|e| FsError::io(format!("언어 서버를 삭제하지 못했어요: {e}"))),
+            .map_err(|e| FsError::io(t!("Couldn't remove the language server: {e}", e))),
     }
 }
 
 /// Atomically swaps `tmp_dir` into `target_dir`, keeping the previous version intact on failure.
 fn swap_in(tmp_dir: &Path, target_dir: &Path, server: &str) -> Result<(), FsError> {
-    let parent = target_dir.parent().ok_or_else(|| FsError::io("설치 경로가 올바르지 않아요."))?;
+    let parent = target_dir.parent().ok_or_else(|| FsError::io(t!("The install path isn't valid.")))?;
     let old_dir = parent.join(format!(".old-{server}-{}", random_hex()));
-    let io = |e: std::io::Error| FsError::io(format!("언어 서버를 설치하지 못했어요: {e}"));
+    let io = |e: std::io::Error| FsError::io(t!("Couldn't install the language server: {e}", e));
     let had_old = target_dir.exists();
     if had_old {
         if let Err(e) = std::fs::rename(target_dir, &old_dir) {
@@ -1029,23 +1029,23 @@ fn download_client() -> Result<reqwest::Client, FsError> {
         .redirect(policy)
         .user_agent("Baton-extensions")
         .build()
-        .map_err(|e| FsError::io(format!("네트워크를 준비하지 못했어요: {e}")))
+        .map_err(|e| FsError::io(t!("Couldn't set up networking: {e}", e)))
 }
 
 async fn stream_verified_download(url: &str, dest: &Path, expected_size: u64, expected_sha256: &str) -> Result<(), FsError> {
     if expected_size == 0 || expected_size > MAX_DOWNLOAD_BYTES {
-        return Err(FsError::invalid_path("허용되지 않은 다운로드 크기예요."));
+        return Err(FsError::invalid_path(t!("The download size isn't allowed.")));
     }
     let client = download_client()?;
     let mut resp = client
         .get(url)
         .send()
         .await
-        .map_err(|e| FsError::io(format!("다운로드하지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't download: {e}", e)))?;
     if !resp.status().is_success() {
-        return Err(FsError::io(format!("다운로드하지 못했어요 (HTTP {}).", resp.status().as_u16())));
+        return Err(FsError::io(t!("Couldn't download (HTTP {status}).", status = resp.status().as_u16())));
     }
-    let file = std::fs::File::create(dest).map_err(|e| FsError::io(format!("임시 파일을 만들지 못했어요: {e}")))?;
+    let file = std::fs::File::create(dest).map_err(|e| FsError::io(t!("Couldn't create a temporary file: {e}", e)))?;
     let mut writer = BufWriter::new(file);
     let mut hasher = Sha256::new();
     let mut total: u64 = 0;
@@ -1053,28 +1053,28 @@ async fn stream_verified_download(url: &str, dest: &Path, expected_size: u64, ex
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| FsError::io(format!("다운로드 중 오류가 발생했어요: {e}")))?
+        .map_err(|e| FsError::io(t!("The download failed: {e}", e)))?
     {
         total = total.saturating_add(chunk.len() as u64);
         if total > expected_size || total > MAX_DOWNLOAD_BYTES {
-            return Err(FsError::io("다운로드 파일이 예상보다 커요."));
+            return Err(FsError::io(t!("The download is larger than expected.")));
         }
         hasher.update(&chunk);
         writer
             .write_all(&chunk)
-            .map_err(|e| FsError::io(format!("임시 파일에 쓰지 못했어요: {e}")))?;
+            .map_err(|e| FsError::io(t!("Couldn't write to the temporary file: {e}", e)))?;
     }
     writer
         .flush()
-        .map_err(|e| FsError::io(format!("임시 파일을 저장하지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't save the temporary file: {e}", e)))?;
     drop(writer);
 
     if total != expected_size {
-        return Err(FsError::io(format!("다운로드한 파일 크기가 달라요 (예상 {expected_size}, 실제 {total}).")));
+        return Err(FsError::io(t!("The downloaded file's size doesn't match (expected {expected_size}, got {total}).", expected_size, total)));
     }
     let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
     if actual != expected_sha256 {
-        return Err(FsError::io("다운로드한 파일이 변조되었거나 손상되었어요."));
+        return Err(FsError::io(t!("The downloaded file was tampered with or is damaged.")));
     }
     Ok(())
 }
@@ -1082,10 +1082,10 @@ async fn stream_verified_download(url: &str, dest: &Path, expected_size: u64, ex
 /// Validates and normalizes a relative archive path into safe path components (no root, no `..`, no prefix, no `\0`).
 fn safe_archive_rel_path(path: &Path, reject_backslash: bool) -> Result<PathBuf, FsError> {
     if reject_backslash && path.to_string_lossy().contains('\\') {
-        return Err(FsError::invalid_path("아카이브에 올바르지 않은 경로가 포함되어 있어요."));
+        return Err(FsError::invalid_path(t!("The archive contains a path that isn't valid.")));
     }
     if path.to_string_lossy().contains('\0') {
-        return Err(FsError::invalid_path("아카이브에 올바르지 않은 경로가 포함되어 있어요."));
+        return Err(FsError::invalid_path(t!("The archive contains a path that isn't valid.")));
     }
     let mut clean = PathBuf::new();
     for comp in path.components() {
@@ -1093,10 +1093,7 @@ fn safe_archive_rel_path(path: &Path, reject_backslash: bool) -> Result<PathBuf,
             Component::CurDir => {}
             Component::Normal(part) => clean.push(part),
             Component::Prefix(_) | Component::RootDir | Component::ParentDir => {
-                return Err(FsError::invalid_path(format!(
-                    "아카이브에 안전하지 않은 경로가 포함되어 있어요: {}",
-                    path.display()
-                )));
+                return Err(FsError::invalid_path(t!("The archive contains an unsafe path: {path}", path = path.display())));
             }
         }
     }
@@ -1106,10 +1103,10 @@ fn safe_archive_rel_path(path: &Path, reject_backslash: bool) -> Result<PathBuf,
 /// Verifies that a symlink at `link_rel` (relative to root) pointing to `target` cannot escape the root.
 fn validate_symlink_target(link_rel: &Path, target: &Path) -> Result<(), FsError> {
     if target.as_os_str().is_empty() || target.to_string_lossy().contains('\0') {
-        return Err(FsError::invalid_path("아카이브에 올바르지 않은 링크가 포함되어 있어요."));
+        return Err(FsError::invalid_path(t!("The archive contains a link that isn't valid.")));
     }
     if target.is_absolute() {
-        return Err(FsError::invalid_path("아카이브에 절대 경로 링크가 포함되어 있어요."));
+        return Err(FsError::invalid_path(t!("The archive contains a link to an absolute path.")));
     }
     let mut depth: isize = link_rel
         .parent()
@@ -1122,11 +1119,11 @@ fn validate_symlink_target(link_rel: &Path, target: &Path) -> Result<(), FsError
             Component::ParentDir => {
                 depth -= 1;
                 if depth < 0 {
-                    return Err(FsError::invalid_path("아카이브에 폴더 밖을 가리키는 링크가 포함되어 있어요."));
+                    return Err(FsError::invalid_path(t!("The archive contains a link that leads outside the folder.")));
                 }
             }
             Component::RootDir | Component::Prefix(_) => {
-                return Err(FsError::invalid_path("아카이브에 절대 경로 링크가 포함되어 있어요."));
+                return Err(FsError::invalid_path(t!("The archive contains a link to an absolute path.")));
             }
         }
     }
@@ -1141,7 +1138,7 @@ fn ensure_no_symlink_components(root: &Path, rel: &Path) -> Result<(), FsError> 
             cur.push(part);
             if let Ok(meta) = std::fs::symlink_metadata(&cur) {
                 if meta.file_type().is_symlink() {
-                    return Err(FsError::invalid_path("아카이브가 심볼릭 링크를 통해 파일을 덮어쓰려 해요."));
+                    return Err(FsError::invalid_path(t!("The archive tries to overwrite a file through a symbolic link.")));
                 }
             }
         }
@@ -1154,17 +1151,17 @@ fn copy_capped<R: Read, W: Write>(reader: &mut R, writer: &mut W, total: &mut u6
     loop {
         let n = reader
             .read(&mut buf)
-            .map_err(|e| FsError::io(format!("압축을 풀지 못했어요: {e}")))?;
+            .map_err(|e| FsError::io(t!("Couldn't extract the archive: {e}", e)))?;
         if n == 0 {
             return Ok(());
         }
         *total = total.saturating_add(n as u64);
         if *total > limit {
-            return Err(FsError::io("압축을 푼 크기가 허용 한도를 초과해요."));
+            return Err(FsError::io(t!("The extracted size is over the limit.")));
         }
         writer
             .write_all(&buf[..n])
-            .map_err(|e| FsError::io(format!("파일을 쓰지 못했어요: {e}")))?;
+            .map_err(|e| FsError::io(t!("Couldn't write the file: {e}", e)))?;
     }
 }
 
@@ -1173,7 +1170,7 @@ fn set_executable_if_unix(path: &Path) -> Result<(), FsError> {
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| FsError::io(format!("실행 권한을 설정하지 못했어요: {e}")))?;
+            .map_err(|e| FsError::io(t!("Couldn't make the file executable: {e}", e)))?;
     }
     #[cfg(not(unix))]
     let _ = path;
@@ -1193,31 +1190,31 @@ fn set_safe_unix_mode(path: &Path, raw_mode: u32) {
 
 fn extract_archive(downloaded: &Path, dest_root: &Path, archive: Archive, bin_rel: &str, unpacked_limit: u64) -> Result<(), FsError> {
     if !valid_rel_path(bin_rel) {
-        return Err(FsError::invalid_path("올바르지 않은 실행 파일 경로예요."));
+        return Err(FsError::invalid_path(t!("The executable's path isn't valid.")));
     }
     match archive {
         Archive::None => {
             let bin_dest = dest_root.join(bin_rel);
             if let Some(parent) = bin_dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| FsError::io(format!("폴더를 만들지 못했어요: {e}")))?;
+                std::fs::create_dir_all(parent).map_err(|e| FsError::io(t!("Couldn't create the folder: {e}", e)))?;
             }
             std::fs::rename(downloaded, &bin_dest)
-                .map_err(|e| FsError::io(format!("실행 파일을 옮기지 못했어요: {e}")))?;
+                .map_err(|e| FsError::io(t!("Couldn't move the executable: {e}", e)))?;
             set_executable_if_unix(&bin_dest)?;
         }
         Archive::Gz => {
-            let file = std::fs::File::open(downloaded).map_err(|e| FsError::io(format!("파일을 열지 못했어요: {e}")))?;
+            let file = std::fs::File::open(downloaded).map_err(|e| FsError::io(t!("Couldn't open the file: {e}", e)))?;
             let mut decoder = flate2::read::GzDecoder::new(file);
             let bin_dest = dest_root.join(bin_rel);
             if let Some(parent) = bin_dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| FsError::io(format!("폴더를 만들지 못했어요: {e}")))?;
+                std::fs::create_dir_all(parent).map_err(|e| FsError::io(t!("Couldn't create the folder: {e}", e)))?;
             }
             let out_file =
-                std::fs::File::create(&bin_dest).map_err(|e| FsError::io(format!("파일을 만들지 못했어요: {e}")))?;
+                std::fs::File::create(&bin_dest).map_err(|e| FsError::io(t!("Couldn't create the file: {e}", e)))?;
             let mut writer = BufWriter::new(out_file);
             let mut total = 0u64;
             copy_capped(&mut decoder, &mut writer, &mut total, unpacked_limit)?;
-            writer.flush().map_err(|e| FsError::io(format!("파일을 저장하지 못했어요: {e}")))?;
+            writer.flush().map_err(|e| FsError::io(t!("Couldn't save the file: {e}", e)))?;
             let _ = std::fs::remove_file(downloaded);
             set_executable_if_unix(&bin_dest)?;
         }
@@ -1234,23 +1231,23 @@ fn extract_archive(downloaded: &Path, dest_root: &Path, archive: Archive, bin_re
     // Confirm the declared `bin` exists inside `dest_root` (no symlink escape) and is executable.
     let bin_path = dest_root.join(bin_rel);
     let canon_root = std::fs::canonicalize(dest_root)
-        .map_err(|e| FsError::io(format!("설치 폴더를 확인하지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't check the install folder: {e}", e)))?;
     let canon_bin = std::fs::canonicalize(&bin_path)
-        .map_err(|_| FsError::not_found(format!("압축을 푼 뒤 실행 파일을 찾을 수 없어요: {bin_rel}")))?;
+        .map_err(|_| FsError::not_found(t!("Executable not found after extracting: {bin_rel}", bin_rel)))?;
     if !canon_bin.starts_with(&canon_root) || !canon_bin.is_file() {
-        return Err(FsError::invalid_path(format!("실행 파일 경로가 올바르지 않아요: {bin_rel}")));
+        return Err(FsError::invalid_path(t!("The executable's path isn't valid: {bin_rel}", bin_rel)));
     }
     set_executable_if_unix(&canon_bin)?;
     Ok(())
 }
 
 fn extract_tar_gz(downloaded: &Path, dest_root: &Path, unpacked_limit: u64) -> Result<(), FsError> {
-    let file = std::fs::File::open(downloaded).map_err(|e| FsError::io(format!("아카이브를 열지 못했어요: {e}")))?;
+    let file = std::fs::File::open(downloaded).map_err(|e| FsError::io(t!("Couldn't open the archive: {e}", e)))?;
     let gz = flate2::read::GzDecoder::new(file);
     let mut archive = tar::Archive::new(gz);
     let entries = archive
         .entries()
-        .map_err(|e| FsError::io(format!("tar 아카이브를 읽지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't read the tar archive: {e}", e)))?;
 
     let mut count = 0usize;
     let mut total_unpacked = 0u64;
@@ -1258,12 +1255,12 @@ fn extract_tar_gz(downloaded: &Path, dest_root: &Path, unpacked_limit: u64) -> R
     for entry in entries {
         count += 1;
         if count > MAX_ARCHIVE_ENTRIES {
-            return Err(FsError::invalid_path("아카이브의 파일 수가 너무 많아요."));
+            return Err(FsError::invalid_path(t!("The archive has too many files.")));
         }
-        let mut entry = entry.map_err(|e| FsError::io(format!("tar 항목을 읽지 못했어요: {e}")))?;
+        let mut entry = entry.map_err(|e| FsError::io(t!("Couldn't read a tar entry: {e}", e)))?;
         let raw_path = entry
             .path()
-            .map_err(|e| FsError::invalid_path(format!("tar 경로를 읽지 못했어요: {e}")))?;
+            .map_err(|e| FsError::invalid_path(t!("Couldn't read a tar path: {e}", e)))?;
         let rel = safe_archive_rel_path(&raw_path, true)?;
         if rel.as_os_str().is_empty() {
             continue;
@@ -1273,73 +1270,73 @@ fn extract_tar_gz(downloaded: &Path, dest_root: &Path, unpacked_limit: u64) -> R
 
         if entry_type.is_dir() {
             ensure_no_symlink_components(dest_root, &rel)?;
-            std::fs::create_dir_all(&dest).map_err(|e| FsError::io(format!("폴더를 만들지 못했어요: {e}")))?;
+            std::fs::create_dir_all(&dest).map_err(|e| FsError::io(t!("Couldn't create the folder: {e}", e)))?;
         } else if entry_type.is_file() {
             ensure_no_symlink_components(dest_root, &rel)?;
             if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| FsError::io(format!("폴더를 만들지 못했어요: {e}")))?;
+                std::fs::create_dir_all(parent).map_err(|e| FsError::io(t!("Couldn't create the folder: {e}", e)))?;
             }
             let mode = entry.header().mode().unwrap_or(0o644);
             let out_file =
-                std::fs::File::create(&dest).map_err(|e| FsError::io(format!("파일을 만들지 못했어요: {e}")))?;
+                std::fs::File::create(&dest).map_err(|e| FsError::io(t!("Couldn't create the file: {e}", e)))?;
             let mut writer = BufWriter::new(out_file);
             copy_capped(&mut entry, &mut writer, &mut total_unpacked, unpacked_limit)?;
-            writer.flush().map_err(|e| FsError::io(format!("파일을 저장하지 못했어요: {e}")))?;
+            writer.flush().map_err(|e| FsError::io(t!("Couldn't save the file: {e}", e)))?;
             set_safe_unix_mode(&dest, mode);
         } else if entry_type.is_symlink() {
             let link_target = entry
                 .link_name()
-                .map_err(|e| FsError::invalid_path(format!("심볼릭 링크를 읽지 못했어요: {e}")))?
-                .ok_or_else(|| FsError::invalid_path("심볼릭 링크 대상이 비어 있어요."))?;
+                .map_err(|e| FsError::invalid_path(t!("Couldn't read a symbolic link: {e}", e)))?
+                .ok_or_else(|| FsError::invalid_path(t!("A symbolic link has no target.")))?;
             validate_symlink_target(&rel, &link_target)?;
             ensure_no_symlink_components(dest_root, &rel)?;
             if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| FsError::io(format!("폴더를 만들지 못했어요: {e}")))?;
+                std::fs::create_dir_all(parent).map_err(|e| FsError::io(t!("Couldn't create the folder: {e}", e)))?;
             }
             #[cfg(unix)]
             std::os::unix::fs::symlink(&link_target, &dest)
-                .map_err(|e| FsError::io(format!("심볼릭 링크를 만들지 못했어요: {e}")))?;
+                .map_err(|e| FsError::io(t!("Couldn't create a symbolic link: {e}", e)))?;
         } else if entry_type.is_hard_link() {
             let link_target = entry
                 .link_name()
-                .map_err(|e| FsError::invalid_path(format!("하드 링크를 읽지 못했어요: {e}")))?
-                .ok_or_else(|| FsError::invalid_path("하드 링크 대상이 비어 있어요."))?;
+                .map_err(|e| FsError::invalid_path(t!("Couldn't read a hard link: {e}", e)))?
+                .ok_or_else(|| FsError::invalid_path(t!("A hard link has no target.")))?;
             let target_rel = safe_archive_rel_path(&link_target, true)?;
             if target_rel.as_os_str().is_empty() {
-                return Err(FsError::invalid_path("하드 링크 대상이 올바르지 않아요."));
+                return Err(FsError::invalid_path(t!("A hard link's target isn't valid.")));
             }
             ensure_no_symlink_components(dest_root, &target_rel)?;
             ensure_no_symlink_components(dest_root, &rel)?;
             let target_abs = dest_root.join(&target_rel);
             if !target_abs.is_file() {
-                return Err(FsError::invalid_path("하드 링크 대상 파일이 없어요."));
+                return Err(FsError::invalid_path(t!("A hard link's target file is missing.")));
             }
             if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| FsError::io(format!("폴더를 만들지 못했어요: {e}")))?;
+                std::fs::create_dir_all(parent).map_err(|e| FsError::io(t!("Couldn't create the folder: {e}", e)))?;
             }
             std::fs::hard_link(&target_abs, &dest)
-                .map_err(|e| FsError::io(format!("하드 링크를 만들지 못했어요: {e}")))?;
+                .map_err(|e| FsError::io(t!("Couldn't create a hard link: {e}", e)))?;
         } else {
-            return Err(FsError::invalid_path("아카이브에 지원하지 않는 항목이 포함되어 있어요."));
+            return Err(FsError::invalid_path(t!("The archive contains an unsupported entry.")));
         }
     }
     Ok(())
 }
 
 fn extract_zip(downloaded: &Path, dest_root: &Path, unpacked_limit: u64) -> Result<(), FsError> {
-    let file = std::fs::File::open(downloaded).map_err(|e| FsError::io(format!("zip 파일을 열지 못했어요: {e}")))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| FsError::io(format!("zip 아카이브를 읽지 못했어요: {e}")))?;
+    let file = std::fs::File::open(downloaded).map_err(|e| FsError::io(t!("Couldn't open the zip file: {e}", e)))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| FsError::io(t!("Couldn't read the zip archive: {e}", e)))?;
     if archive.len() > MAX_ARCHIVE_ENTRIES {
-        return Err(FsError::invalid_path("아카이브의 파일 수가 너무 많아요."));
+        return Err(FsError::invalid_path(t!("The archive has too many files.")));
     }
 
     let mut total_unpacked = 0u64;
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
-            .map_err(|e| FsError::io(format!("zip 항목을 읽지 못했어요: {e}")))?;
+            .map_err(|e| FsError::io(t!("Couldn't read a zip entry: {e}", e)))?;
         let Some(enclosed) = entry.enclosed_name() else {
-            return Err(FsError::invalid_path("zip에 안전하지 않은 경로가 포함되어 있어요."));
+            return Err(FsError::invalid_path(t!("The zip contains an unsafe path.")));
         };
         let rel = safe_archive_rel_path(&enclosed, false)?;
         if rel.as_os_str().is_empty() {
@@ -1352,35 +1349,35 @@ fn extract_zip(downloaded: &Path, dest_root: &Path, unpacked_limit: u64) -> Resu
             entry
                 .take(4097)
                 .read_to_end(&mut raw)
-                .map_err(|e| FsError::io(format!("zip 링크를 읽지 못했어요: {e}")))?;
+                .map_err(|e| FsError::io(t!("Couldn't read a zip link: {e}", e)))?;
             if raw.len() > 4096 {
-                return Err(FsError::invalid_path("zip 심볼릭 링크가 너무 길어요."));
+                return Err(FsError::invalid_path(t!("A symbolic link in the zip is too long.")));
             }
             let target_str =
-                String::from_utf8(raw).map_err(|_| FsError::invalid_path("zip 심볼릭 링크가 올바르지 않아요."))?;
+                String::from_utf8(raw).map_err(|_| FsError::invalid_path(t!("A symbolic link in the zip isn't valid.")))?;
             let link_target = PathBuf::from(&target_str);
             validate_symlink_target(&rel, &link_target)?;
             ensure_no_symlink_components(dest_root, &rel)?;
             if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| FsError::io(format!("폴더를 만들지 못했어요: {e}")))?;
+                std::fs::create_dir_all(parent).map_err(|e| FsError::io(t!("Couldn't create the folder: {e}", e)))?;
             }
             #[cfg(unix)]
             std::os::unix::fs::symlink(&link_target, &dest)
-                .map_err(|e| FsError::io(format!("심볼릭 링크를 만들지 못했어요: {e}")))?;
+                .map_err(|e| FsError::io(t!("Couldn't create a symbolic link: {e}", e)))?;
         } else if entry.is_dir() {
             ensure_no_symlink_components(dest_root, &rel)?;
-            std::fs::create_dir_all(&dest).map_err(|e| FsError::io(format!("폴더를 만들지 못했어요: {e}")))?;
+            std::fs::create_dir_all(&dest).map_err(|e| FsError::io(t!("Couldn't create the folder: {e}", e)))?;
         } else {
             ensure_no_symlink_components(dest_root, &rel)?;
             if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| FsError::io(format!("폴더를 만들지 못했어요: {e}")))?;
+                std::fs::create_dir_all(parent).map_err(|e| FsError::io(t!("Couldn't create the folder: {e}", e)))?;
             }
             let mode = entry.unix_mode().unwrap_or(0o644);
             let out_file =
-                std::fs::File::create(&dest).map_err(|e| FsError::io(format!("파일을 만들지 못했어요: {e}")))?;
+                std::fs::File::create(&dest).map_err(|e| FsError::io(t!("Couldn't create the file: {e}", e)))?;
             let mut writer = BufWriter::new(out_file);
             copy_capped(&mut entry, &mut writer, &mut total_unpacked, unpacked_limit)?;
-            writer.flush().map_err(|e| FsError::io(format!("파일을 저장하지 못했어요: {e}")))?;
+            writer.flush().map_err(|e| FsError::io(t!("Couldn't save the file: {e}", e)))?;
             set_safe_unix_mode(&dest, mode);
         }
     }
@@ -1391,7 +1388,7 @@ fn extract_zip(downloaded: &Path, dest_root: &Path, unpacked_limit: u64) -> Resu
 
 fn normalize_npm_bin_rel(pkg_name: &str, raw_bin: &str) -> Result<String, FsError> {
     if raw_bin.is_empty() || raw_bin.starts_with('/') || raw_bin.contains('\\') || raw_bin.contains('\0') {
-        return Err(FsError::invalid_path(format!("npm bin 경로가 올바르지 않아요: {raw_bin}")));
+        return Err(FsError::invalid_path(t!("The npm bin path isn't valid: {raw_bin}", raw_bin)));
     }
     let mut parts: Vec<&str> = vec!["node_modules"];
     parts.extend(pkg_name.split('/'));
@@ -1400,20 +1397,20 @@ fn normalize_npm_bin_rel(pkg_name: &str, raw_bin: &str) -> Result<String, FsErro
             continue;
         }
         if seg == ".." || seg.contains(':') {
-            return Err(FsError::invalid_path(format!("npm bin 경로가 올바르지 않아요: {raw_bin}")));
+            return Err(FsError::invalid_path(t!("The npm bin path isn't valid: {raw_bin}", raw_bin)));
         }
         parts.push(seg);
     }
     let joined = parts.join("/");
     if !valid_rel_path(&joined) {
-        return Err(FsError::invalid_path(format!("npm bin 경로가 올바르지 않아요: {joined}")));
+        return Err(FsError::invalid_path(t!("The npm bin path isn't valid: {joined}", joined)));
     }
     Ok(joined)
 }
 
 fn resolve_npm_bin(tmp_dir: &Path, packages: &BTreeMap<String, String>, bin: &str) -> Result<String, FsError> {
     let canon_root = std::fs::canonicalize(tmp_dir)
-        .map_err(|e| FsError::io(format!("임시 폴더를 확인하지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't check the temporary folder: {e}", e)))?;
     for pkg in packages.keys() {
         let mut pkg_json = tmp_dir.join("node_modules");
         for seg in pkg.split('/') {
@@ -1434,14 +1431,14 @@ fn resolve_npm_bin(tmp_dir: &Path, packages: &BTreeMap<String, String>, bin: &st
             let rel = normalize_npm_bin_rel(pkg, raw_rel)?;
             let full = tmp_dir.join(&rel);
             let canon = std::fs::canonicalize(&full)
-                .map_err(|_| FsError::not_found(format!("npm 실행 파일을 찾을 수 없어요: {rel}")))?;
+                .map_err(|_| FsError::not_found(t!("npm executable not found: {rel}", rel)))?;
             if !canon.starts_with(&canon_root) || !canon.is_file() {
-                return Err(FsError::invalid_path("npm 실행 파일이 설치 폴더 밖에 있어요."));
+                return Err(FsError::invalid_path(t!("The npm executable is outside the install folder.")));
             }
             return Ok(rel);
         }
     }
-    Err(FsError::not_found(format!("설치된 npm 패키지에서 '{bin}' 실행 파일을 찾지 못했어요.")))
+    Err(FsError::not_found(t!("Couldn't find the executable “{bin}” in the installed npm package.", bin)))
 }
 
 async fn install_npm(
@@ -1451,9 +1448,9 @@ async fn install_npm(
     path_env: Option<&OsStr>,
 ) -> Result<InstalledMeta, FsError> {
     let _node = find_first_on_path("node", path_env)
-        .ok_or_else(|| FsError::not_found("Node.js가 필요해요. Node.js(node, npm)를 먼저 설치해 주세요."))?;
+        .ok_or_else(|| FsError::not_found(t!("Node.js is required. Install Node.js (node, npm) first.")))?;
     let npm = find_first_on_path("npm", path_env)
-        .ok_or_else(|| FsError::not_found("Node.js가 필요해요. Node.js(node, npm)를 먼저 설치해 주세요."))?;
+        .ok_or_else(|| FsError::not_found(t!("Node.js is required. Install Node.js (node, npm) first.")))?;
 
     let pkg_json = serde_json::json!({
         "private": true,
@@ -1461,7 +1458,7 @@ async fn install_npm(
     });
     let pkg_bytes = serde_json::to_vec_pretty(&pkg_json).map_err(|e| FsError::io(e.to_string()))?;
     write_atomic_bytes(&tmp_dir.join("package.json"), &pkg_bytes)
-        .map_err(|e| FsError::io(format!("package.json을 쓰지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't write package.json: {e}", e)))?;
 
     let npm_args: Vec<OsString> = ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--omit=dev"]
         .into_iter()
@@ -1472,15 +1469,15 @@ async fn install_npm(
     let out = run_command(&program, &args, Some(tmp_dir), path_env, &[], INSTALL_CMD_TIMEOUT)
         .await
         .map_err(|e| match e {
-            CmdError::Spawn(err) => FsError::io(format!("npm을 실행하지 못했어요: {err}")),
-            CmdError::Timeout => FsError::io("npm 설치 시간이 10분을 초과했어요."),
+            CmdError::Spawn(err) => FsError::io(t!("Couldn't run npm: {err}", err)),
+            CmdError::Timeout => FsError::io(t!("The npm install took longer than 10 minutes.")),
         })?;
     if !out.status.success() {
         let tail = format_stderr_tail(&out.stderr);
         let msg = if tail.is_empty() {
-            format!("npm 설치에 실패했어요 (종료 코드 {:?}).", out.status.code())
+            t!("The npm install failed (exit code {code}).", code = out.status.code().map_or_else(|| "?".to_owned(), |code| code.to_string()))
         } else {
-            format!("npm 설치에 실패했어요:\n{tail}")
+            t!("The npm install failed:\n{tail}", tail)
         };
         return Err(FsError::io(msg));
     }
@@ -1506,24 +1503,24 @@ async fn install_go(
     path_env: Option<&OsStr>,
 ) -> Result<InstalledMeta, FsError> {
     let go = find_first_on_path("go", path_env)
-        .ok_or_else(|| FsError::not_found("Go가 필요해요. Go를 먼저 설치해 주세요."))?;
+        .ok_or_else(|| FsError::not_found(t!("Go is required. Install Go first.")))?;
     let gobin = tmp_dir.join("bin");
-    std::fs::create_dir_all(&gobin).map_err(|e| FsError::io(format!("bin 폴더를 만들지 못했어요: {e}")))?;
+    std::fs::create_dir_all(&gobin).map_err(|e| FsError::io(t!("Couldn't create the bin folder: {e}", e)))?;
 
     let args = [OsString::from("install"), OsString::from(format!("{module}@{version}"))];
     let extra_env = [("GOBIN", gobin.clone().into_os_string())];
     let out = run_command(&go, &args, Some(tmp_dir), path_env, &extra_env, INSTALL_CMD_TIMEOUT)
         .await
         .map_err(|e| match e {
-            CmdError::Spawn(err) => FsError::io(format!("go를 실행하지 못했어요: {err}")),
-            CmdError::Timeout => FsError::io("go 설치 시간이 10분을 초과했어요."),
+            CmdError::Spawn(err) => FsError::io(t!("Couldn't run go: {err}", err)),
+            CmdError::Timeout => FsError::io(t!("go install took longer than 10 minutes.")),
         })?;
     if !out.status.success() {
         let tail = format_stderr_tail(&out.stderr);
         let msg = if tail.is_empty() {
-            format!("go install에 실패했어요 (종료 코드 {:?}).", out.status.code())
+            t!("go install failed (exit code {code}).", code = out.status.code().map_or_else(|| "?".to_owned(), |code| code.to_string()))
         } else {
-            format!("go install에 실패했어요:\n{tail}")
+            t!("go install failed:\n{tail}", tail)
         };
         return Err(FsError::io(msg));
     }
@@ -1536,7 +1533,7 @@ async fn install_go(
     };
     let bin_path = gobin.join(&exe_name);
     if !bin_path.is_file() {
-        return Err(FsError::not_found(format!("go install 뒤 '{exe_name}' 실행 파일을 찾지 못했어요.")));
+        return Err(FsError::not_found(t!("Couldn't find the executable “{exe_name}” after go install.", exe_name)));
     }
     set_executable_if_unix(&bin_path)?;
 
@@ -1554,7 +1551,7 @@ async fn install_download(
 ) -> Result<InstalledMeta, FsError> {
     let target = platform
         .and_then(|p| targets.get(p))
-        .ok_or_else(|| FsError::invalid_path("이 운영체제에서는 자동 설치를 지원하지 않아요."))?;
+        .ok_or_else(|| FsError::invalid_path(t!("Automatic install isn't supported on this operating system.")))?;
     let download_file = tmp_dir.join(".download");
     stream_verified_download(&target.url, &download_file, target.size, &target.sha256).await?;
 
@@ -1601,11 +1598,11 @@ async fn list_servers_inner(data_dir: &Path, path_env: Option<&OsStr>, platform:
                 None => (false, None, None),
                 Some(ServerInstall::Npm { .. }) => {
                     let blocked = (!(has_node && has_npm))
-                        .then(|| "Node.js가 필요해요. Node.js(node, npm)를 먼저 설치해 주세요.".to_string());
+                        .then(|| t!("Node.js is required. Install Node.js (node, npm) first.").to_string());
                     (true, blocked, None)
                 }
                 Some(ServerInstall::Go { .. }) => {
-                    let blocked = (!has_go).then(|| "Go가 필요해요. Go를 먼저 설치해 주세요.".to_string());
+                    let blocked = (!has_go).then(|| t!("Go is required. Install Go first.").to_string());
                     (true, blocked, None)
                 }
                 Some(ServerInstall::Download { targets, .. }) => match platform.and_then(|p| targets.get(p)) {
@@ -1639,17 +1636,17 @@ async fn install_server_inner(
     let install = spec
         .install
         .as_ref()
-        .ok_or_else(|| FsError::invalid_path("이 언어 서버는 자동 설치를 지원하지 않아요."))?;
+        .ok_or_else(|| FsError::invalid_path(t!("This language server doesn't support automatic install.")))?;
 
     let _guard = InFlightGuard::acquire(data_dir, extension, server)?;
 
     let ext_dir = servers_root(data_dir).join(extension);
     let target_dir = ext_dir.join(server);
-    std::fs::create_dir_all(&ext_dir).map_err(|e| FsError::io(format!("언어 서버 폴더를 만들지 못했어요: {e}")))?;
+    std::fs::create_dir_all(&ext_dir).map_err(|e| FsError::io(t!("Couldn't create the language server folder: {e}", e)))?;
     cleanup_leftovers(&ext_dir, Some(server));
 
     let tmp_dir = ext_dir.join(format!(".tmp-{server}-{}", random_hex()));
-    std::fs::create_dir_all(&tmp_dir).map_err(|e| FsError::io(format!("임시 폴더를 만들지 못했어요: {e}")))?;
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| FsError::io(t!("Couldn't create a temporary folder: {e}", e)))?;
 
     let prepared = match install {
         ServerInstall::Download { version, targets } => install_download(&tmp_dir, version, targets, platform).await,
@@ -1674,7 +1671,7 @@ async fn install_server_inner(
     };
     if let Err(e) = write_atomic_bytes(&tmp_dir.join(INSTALLED_FILE), &meta_bytes) {
         let _ = std::fs::remove_dir_all(&tmp_dir);
-        return Err(FsError::io(format!("설치 정보를 저장하지 못했어요: {e}")));
+        return Err(FsError::io(t!("Couldn't save the install details: {e}", e)));
     }
 
     let data_owned = data_dir.to_path_buf();
@@ -1691,7 +1688,7 @@ async fn install_server_inner(
 
 fn uninstall_server_inner(data_dir: &Path, extension: &str, server: &str) -> Result<(), FsError> {
     if !valid_id(extension) || !valid_id(server) {
-        return Err(FsError::invalid_path("올바르지 않은 확장 또는 언어 서버 id예요."));
+        return Err(FsError::invalid_path(t!("The extension or language server ID isn't valid.")));
     }
     let _guard = InFlightGuard::acquire(data_dir, extension, server)?;
     let ext_dir = servers_root(data_dir).join(extension);
@@ -1735,7 +1732,7 @@ async fn launch_inner(
                         .collect();
                     if used_cache {
                         std::fs::create_dir_all(&cache)
-                            .map_err(|e| FsError::io(format!("언어 서버 캐시 폴더를 만들지 못했어요: {e}")))?;
+                            .map_err(|e| FsError::io(t!("Couldn't create the language server cache folder: {e}", e)))?;
                     }
                     expanded
                 };
@@ -1743,7 +1740,7 @@ async fn launch_inner(
             }
             InstalledKind::Node { script } => {
                 let node = find_first_on_path("node", path_env)
-                    .ok_or_else(|| FsError::not_found("Node.js를 찾을 수 없어요. Node.js를 설치해 주세요."))?;
+                    .ok_or_else(|| FsError::not_found(t!("Node.js not found. Install Node.js.")))?;
                 let mut args = Vec::with_capacity(spec_args.len() + 1);
                 args.push(dir.join(script).into_os_string());
                 args.extend(spec_args);
@@ -1753,7 +1750,7 @@ async fn launch_inner(
     }
 
     let Some(sys_path) = find_system_program(&spec.command.program, path_env).await else {
-        return Err(FsError::not_found("언어 서버가 설치되어 있지 않아요."));
+        return Err(FsError::not_found(t!("The language server isn't installed.")));
     };
     let (program, args) = resolve_windows_command(sys_path, &spec_args, path_env, cfg!(windows));
     Ok(Launch { program, args, env })

@@ -58,7 +58,7 @@ impl Permissions {
                 "background" => all.background = flag(name, value)?,
                 "secrets" => all.secrets = flag(name, value)?,
                 "secrets.read" => all.secrets_read = flag(name, value)?,
-                _ => return Err(format!("이 버전의 Baton에 없는 권한이에요: {name}")),
+                _ => return Err(t!("This version of Baton has no permission called {name}", name)),
             }
         }
         Ok(all)
@@ -134,28 +134,28 @@ impl<'de> Deserialize<'de> for Permissions {
 }
 
 fn flag(name: &str, value: &Value) -> Result<bool, String> {
-    value.as_bool().ok_or_else(|| format!("{name} 권한은 true나 false로 적어 주세요."))
+    value.as_bool().ok_or_else(|| t!("The {name} permission must be true or false.", name))
 }
 
 fn patterns(name: &str, value: &Value) -> Result<Vec<String>, String> {
-    list(value, &|why| format!("{name} 권한의 경로가 올바르지 않아요: {why}"), |one| {
+    list(value, &|why| t!("The {name} permission has a path that isn't valid: {why}", name, why), |one| {
         let part = |part: &str| !part.is_empty() && part != "." && part != "..";
         !one.contains(|c: char| c.is_control() || matches!(c, '\\' | ':')) && one.split('/').all(part)
     })
 }
 
 fn addresses(name: &str, value: &Value, right: fn(&str) -> bool) -> Result<Vec<String>, String> {
-    list(value, &|why| format!("{name} 권한의 주소가 올바르지 않아요: {why}"), |one| one == origin::ASK || right(one))
+    list(value, &|why| t!("The {name} permission has an address that isn't valid: {why}", name, why), |one| one == origin::ASK || right(one))
 }
 
 fn apps(name: &str, value: &Value) -> Result<Vec<String>, String> {
-    list(value, &|why| format!("{name} 권한에 이 버전의 Baton이 연결할 수 없는 앱이 있어요: {why}"), |one| IPC_APPS.contains(&one))
+    list(value, &|why| t!("The {name} permission lists an app this version of Baton can't connect to: {why}", name, why), |one| IPC_APPS.contains(&one))
 }
 
 fn list(value: &Value, wrong: &dyn Fn(&str) -> String, right: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
-    let list: Vec<String> = serde_json::from_value(value.clone()).map_err(|_| wrong("글자 목록으로 적어 주세요."))?;
+    let list: Vec<String> = serde_json::from_value(value.clone()).map_err(|_| wrong(t!("Use a list of strings.")))?;
     if list.len() > MAX_PATTERNS {
-        return Err(wrong("50개까지 적을 수 있어요."));
+        return Err(wrong(t!("Up to 50 can be listed.")));
     }
     let mut seen = Vec::with_capacity(list.len());
     for one in list {

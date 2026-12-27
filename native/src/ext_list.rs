@@ -336,7 +336,7 @@ impl ExtList {
                     .role(Role::Button)
                     .aria_expanded(open)
                     .aria_selected(selected)
-                    .aria_label(format!("{title} {count}개"))
+                    .aria_label(tn!(*count, "{title}, {n} item", "{title}, {n} items", title))
                     .tab_index(0)
                     .flex()
                     .items_center()
@@ -527,7 +527,7 @@ fn build_row_menu(menu: PopupMenu, items: &[ExtButton], part: &Part, row: &str, 
 impl Render for ExtList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = if self.items.is_empty() {
-            empty_page("표시할 항목이 없어요.", tokens(cx)).flex_1().size_full().p(px(16.)).into_any_element()
+            empty_page(t!("No items to show."), tokens(cx)).flex_1().size_full().p(px(16.)).into_any_element()
         } else {
             let list = uniform_list(
                 "ext-view-list",
@@ -652,7 +652,7 @@ mod tests {
         let page = json!({ "body": { "type": "list",
             "rows": [
                 { "id": "a", "title": "A", "command": { "command": "a", "args": 1 },
-                  "actions": [{ "label": "지우기", "icon": "trash", "command": "remove" }] },
+                  "actions": [{ "label": "Clear", "icon": "trash", "command": "remove" }] },
                 { "id": "b", "title": "B", "children": [{ "id": "b1", "title": "B1", "command": { "command": "b1" } }] },
             ],
             "sections": [{ "id": "s", "title": "S", "rows": [{ "id": "c", "title": "C" }] }],

@@ -112,7 +112,7 @@ impl ExtCode {
                 let cursor = before.floor_char_boundary(before.len().saturating_sub(from_end));
                 self.editor.update(cx, |editor, cx| replace(editor, &before, cursor, window, cx));
                 struct TooLong;
-                let note = Notification::warning("100만 자까지만 쓸 수 있어요.").id::<TooLong>();
+                let note = Notification::warning(t!("The limit is 1,000,000 characters.")).id::<TooLong>();
                 toast::push(window, note, cx);
             }
             InputEvent::PressEnter { secondary: true, .. } if !self.editor.read(cx).is_composing() => {
@@ -200,7 +200,7 @@ impl Render for ExtCode {
         self.scrolled = None;
         let t = tokens(cx);
         let readonly = self.id.is_none();
-        let name = self.page.title.clone().unwrap_or_else(|| "코드".into());
+        let name = self.page.title.clone().unwrap_or_else(|| t!("Code").into());
         // The find bar is in the same corner.
         let copy = readonly && !self.editor.read(cx).search_session().open;
         let editor = self.editor.clone();
@@ -231,8 +231,8 @@ impl Render for ExtCode {
                         .child(
                             Clipboard::new("ext-code-copy")
                                 .small()
-                                .tooltip("복사")
-                                .accessibility_label("복사")
+                                .tooltip(t!("Copy"))
+                                .accessibility_label(t!("Copy"))
                                 .value_fn(move |_, cx| editor.read(cx).value()),
                         ),
                 )

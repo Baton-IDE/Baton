@@ -6,7 +6,7 @@ use baton_bridge::lsp::WorkspaceSymbol;
 use super::*;
 use crate::{
     code_lsp::{FoundPlace, PlaceList, SymbolRow, best_symbol, find_symbols, place, symbol_rows},
-    lsp::{Lsp, NO_SERVER},
+    lsp::{Lsp, no_server},
 };
 
 /// How long typing has to pause before the servers search.
@@ -49,7 +49,7 @@ pub fn open_places(frame: &Entity<Frame>, places: Rc<PlaceList>, window: &mut Wi
             if view.dialog.is_none() {
                 return;
             }
-            let hint = format!("{} · 입력해서 거르기", places.title);
+            let hint = t!("{title} · type to filter", title = places.title);
             view.input.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
             view.symbols.places = Some(places);
             view.refresh(window, cx);
@@ -94,17 +94,17 @@ impl QuickOpen {
         self.set_hits(Vec::new());
         let path = self.code.read(cx).front().filter(|doc| doc.is_file()).map(|doc| doc.path.clone());
         let (Some(folder), Some(path)) = (self.folder.clone(), path) else {
-            self.symbols.message = Some("먼저 파일을 열어 주세요.".into());
+            self.symbols.message = Some(t!("Open a file first.").into());
             return;
         };
         let Some(lsp) = Lsp::global(cx) else {
-            self.symbols.message = Some(NO_SERVER.into());
+            self.symbols.message = Some(no_server().into());
             return;
         };
         if !lsp.read(cx).capabilities(&folder, &path).document_symbols {
             let missing = lsp.read(cx).missing(&folder, &path);
             self.symbols.message = Some(missing.into());
-            if missing != NO_SERVER {
+            if missing != no_server() {
                 self.symbols.asking = Some(self.look_again(window, cx));
             }
             return;
@@ -160,13 +160,13 @@ impl QuickOpen {
             this.set_hits(Vec::new());
         };
         if query.is_empty() {
-            return nothing(self, "찾을 이름을 입력해 주세요");
+            return nothing(self, t!("Type a name to search for"));
         }
         let (Some(folder), Some(lsp)) = (self.folder.clone(), Lsp::global(cx)) else {
-            return nothing(self, NO_SERVER);
+            return nothing(self, no_server());
         };
         if !lsp.read(cx).has_servers() {
-            return nothing(self, "이 프로젝트에 쓸 언어 서버가 없어요. 확장 탭에서 설치할 수 있어요.");
+            return nothing(self, t!("No language server for this project. You can install one in Extensions."));
         }
         self.ranking = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(QUERY_DELAY).await;
@@ -176,7 +176,7 @@ impl QuickOpen {
                 let found = match answer {
                     Ok(Some(found)) => found,
                     Ok(None) => {
-                        this.symbols.message = Some("이름을 찾아 줄 언어 서버가 아직 없어요. 코드 파일을 열면 시작해요.".into());
+                        this.symbols.message = Some(t!("No language server is running yet. Open a code file to start one.").into());
                         Vec::new()
                     }
                     Err(err) => {

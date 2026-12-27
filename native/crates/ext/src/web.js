@@ -37,6 +37,9 @@
   const promiseReject = Promise_.reject;
   const toWellFormed = String_.prototype.toWellFormed;
 
+  // What Baton says, in the user's language.
+  const texts = __host.texts;
+
   const symIterator = Symbol_.iterator;
   const symAsyncIterator = Symbol_.asyncIterator;
   const symToStringTag = Symbol_.toStringTag;
@@ -1704,7 +1707,7 @@
   const MAX_SOCKETS = 16;
   // One `socket.write` carries at most this: a message holds 8 MB and Baton takes 5 MB.
   const WRITE_PIECE = 1024 * 1024;
-  const SOCKET_CLOSED = "소켓이 닫혔어요.";
+  const SOCKET_CLOSED = texts.socketClosed;
 
   let nextSocketId = 1;
   // Open or connecting.
@@ -1749,7 +1752,7 @@
         return;
       }
     }
-    if (openSockets >= MAX_SOCKETS) throw new Error_("소켓은 한 번에 16개까지 열 수 있어요.");
+    if (openSockets >= MAX_SOCKETS) throw new Error_(texts.tooManySockets);
 
     const id = nextSocketId++;
     openSockets++;
@@ -1845,7 +1848,7 @@
 
     function requireOpen() {
       if (closed) throw new Error_(SOCKET_CLOSED);
-      if (upgrading) throw new Error_("TLS를 시작하는 중이에요.");
+      if (upgrading) throw new Error_(texts.tlsStarting);
     }
     function requireWritable() {
       requireOpen();
@@ -1855,7 +1858,7 @@
     function read() {
       return new Promise_(function (resolve, reject) {
         requireOpen();
-        if (reading) throw new Error_("이 소켓은 이미 읽고 있어요.");
+        if (reading) throw new Error_(texts.alreadyReading);
         if (over) {
           resolve(null);
           return;
@@ -1906,7 +1909,7 @@
           try {
             params.base64 = __host.base64Encode(new Uint8Array_(op.buffer, op.sent, length));
           } catch (err) {
-            failure = "보내지 못했어요.";
+            failure = texts.notSent;
             reflectApply(arrShift, writes, []).reject(err);
             dropWrites(failure);
             return;
@@ -1941,7 +1944,7 @@
     function write(data) {
       return new Promise_(function (resolve, reject) {
         requireWritable();
-        if (ended) throw new Error_("보내기를 끝낸 소켓이에요.");
+        if (ended) throw new Error_(texts.writeEnded);
         // A copy: the script may change its buffer before the data is sent.
         let bytes;
         if (typeof data === "string") {
@@ -1976,7 +1979,7 @@
       return new Promise_(function (resolve, reject) {
         const tls = tlsOptions(options === undefined || options === null ? {} : options);
         requireWritable();
-        if (reading || writes.length > 0) throw new Error_("읽거나 보내는 중에는 TLS를 시작할 수 없어요.");
+        if (reading || writes.length > 0) throw new Error_(texts.tlsBusy);
         upgrading = reject;
         __bridge.request(
           "socket.startTls",
@@ -2075,7 +2078,7 @@
       if (handler === undefined) handler = null;
       if (handler !== null && typeof handler !== "function") throw new TypeError_("fetch must be a function");
       if (files === null && handler === null) throw new TypeError_("start requires files or fetch");
-      if (openServers >= MAX_SERVERS) throw new Error_("서버는 한 번에 4개까지 열 수 있어요.");
+      if (openServers >= MAX_SERVERS) throw new Error_(texts.tooManyServers);
 
       const id = nextServerId++;
       openServers++;
@@ -2159,9 +2162,9 @@
   function wireResponse(response) {
     if (response === null || response === undefined) return null;
     const st = getSlot(responseState, response);
-    if (!st) throw new TypeError_("fetch는 Response나 null을 돌려줘야 해요.");
-    if (st.type === "error") throw new TypeError_("Response.error()는 보낼 수 없어요.");
-    if (st.bodyUsed) throw new TypeError_("이미 사용한 본문은 보낼 수 없어요. 요청마다 새 Response를 만드세요.");
+    if (!st) throw new TypeError_(texts.notResponse);
+    if (st.type === "error") throw new TypeError_(texts.errorResponse);
+    if (st.bodyUsed) throw new TypeError_(texts.bodyUsed);
 
     const headers = sortedHeaderEntries(getSlot(headersState, st.headers));
     let size = st.statusText.length;
@@ -2169,7 +2172,7 @@
       size += headers[i][0].length + headers[i][1].length;
       plain(headers[i]);
     }
-    if (size > MAX_ANSWER_HEADERS) throw new RangeError_("응답 헤더가 너무 커요.");
+    if (size > MAX_ANSWER_HEADERS) throw new RangeError_(texts.headersTooLarge);
 
     let body = st.body;
     let wireBody = null;
@@ -2181,7 +2184,7 @@
       } else {
         const bytes = bodyBytes(body);
         if (reflectApply(taByteLengthGet, bytes, []) > MAX_ANSWER_BYTES) {
-          throw new RangeError_("응답 본문은 5 MB까지예요.");
+          throw new RangeError_(texts.bodyTooLarge);
         }
         wireBody = plain({ base64: __host.base64Encode(bytes) });
       }

@@ -12,7 +12,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const DEFAULT_PROFILE: &str = "default";
 
 /// Label shown on user messages delivered mid-turn through a lead tool result.
-pub const DELIVERED_TAG: &str = "작업 중에 전달됨";
+pub const DELIVERED_TAG: &str = mark!("Delivered during the task");
+
+/// Whether a message's tag says [`DELIVERED_TAG`], as it may be saved in a chat.
+pub fn is_delivered_tag(tag: &str) -> bool {
+    // Older versions saved the Korean text.
+    tag == DELIVERED_TAG || tag == baton_i18n::text(DELIVERED_TAG) || tag == "작업 중에 전달됨"
+}
 
 /// Launch option values fixed when the agent process starts.
 pub type Launch = BTreeMap<String, String>;
@@ -871,7 +877,7 @@ pub struct Session {
     pub created_at: u64,
     /// Last message or reply; drives sidebar ordering.
     pub updated_at: u64,
-    /// Opened via "새 대화" but no message sent yet; hidden from the sidebar.
+    /// Opened via "New chat" but no message sent yet; hidden from the sidebar.
     pub draft: bool,
     /// False for transcripts restored from disk until the agent session is resumed.
     pub attached: bool,

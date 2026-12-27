@@ -44,11 +44,11 @@ const MAX_HOST: usize = 255;
 const USED_IDS: usize = 1024;
 const START_TLS_TIMEOUT: Duration = Duration::from_secs(30);
 
-const FORMAT_ERROR: &str = "요청의 형식이 올바르지 않아요.";
-const CLOSED_ERROR: &str = "소켓이 닫혔어요.";
-const NOT_OPEN_ERROR: &str = "열려 있지 않은 소켓이에요.";
-const NOT_READY_ERROR: &str = "소켓을 아직 연결하고 있어요.";
-const BROKEN_ERROR: &str = "연결이 끊겨서 더 쓸 수 없어요.";
+const FORMAT_ERROR: &str = mark!("The request isn't valid.");
+const CLOSED_ERROR: &str = mark!("The socket is closed.");
+const NOT_OPEN_ERROR: &str = mark!("The socket isn't open.");
+const NOT_READY_ERROR: &str = mark!("The socket is still connecting.");
+const BROKEN_ERROR: &str = mark!("The connection was lost and can't be used anymore.");
 
 pub(crate) trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
@@ -140,7 +140,7 @@ impl Reply {
 impl Drop for Reply {
     fn drop(&mut self) {
         if let Some(answer) = self.0.take() {
-            answer(Err(CLOSED_ERROR.into()));
+            answer(Err(baton_i18n::text(CLOSED_ERROR).into()));
         }
     }
 }
@@ -162,7 +162,7 @@ impl Sockets {
     pub fn request(&mut self, method: &str, params: &Value, answer: impl FnOnce(Result<Value, String>) + Send + 'static) {
         let reply = Reply(Some(Box::new(answer)));
         let Ok(permit) = self.waiting.clone().try_acquire_owned() else {
-            return reply.send(Err("소켓 요청이 너무 많이 밀려 있어요. 앞의 요청이 끝난 뒤에 다시 해 주세요.".into()));
+            return reply.send(Err(t!("Too many socket requests are waiting. Try again after an earlier one finishes.").into()));
         };
         match self.start(method, params) {
             Ok((socket, work)) => {
@@ -185,30 +185,30 @@ impl Sockets {
     }
 
     fn start(&mut self, method: &str, params: &Value) -> Result<(&mut Socket, Work), String> {
-        let id = params["id"].as_u64().ok_or(FORMAT_ERROR)?;
+        let id = params["id"].as_u64().ok_or(baton_i18n::text(FORMAT_ERROR))?;
         if let "socket.connect" | "ipc.connect" = method {
             let (socket, work) = if method == "ipc.connect" { self.connect_app(id, params)? } else { self.connect(id, params)? };
             return Ok((self.sockets.entry(id).insert_entry(socket).into_mut(), work));
         }
-        let socket = self.sockets.get_mut(&id).ok_or(NOT_OPEN_ERROR)?;
+        let socket = self.sockets.get_mut(&id).ok_or(baton_i18n::text(NOT_OPEN_ERROR))?;
         let work = match method {
             "socket.read" => socket.read()?,
             "socket.write" => socket.write(params)?,
             "socket.end" => socket.end()?,
             "socket.startTls" => socket.start_tls(Tls::read(params)?)?,
-            _ => return Err(format!("허용되지 않은 요청이에요: {method}")),
+            _ => return Err(t!("This request isn't allowed: {method}", method)),
         };
         Ok((socket, work))
     }
 
     fn connect(&mut self, id: u64, params: &Value) -> Result<(Socket, Work), String> {
-        let host = params["host"].as_str().filter(|host| host.len() <= MAX_HOST).ok_or("연결할 서버의 이름이 올바르지 않아요.")?;
+        let host = params["host"].as_str().filter(|host| host.len() <= MAX_HOST).ok_or(t!("The name of the server to connect to isn't valid."))?;
         let port = params["port"].as_u64().and_then(|port| u16::try_from(port).ok()).filter(|port| *port > 0);
-        let port = port.ok_or("포트는 1부터 65535까지예요.")?;
-        let address = address_of(host, port).ok_or("연결할 서버의 이름이 올바르지 않아요.")?;
+        let port = port.ok_or(t!("The port must be between 1 and 65535."))?;
+        let address = address_of(host, port).ok_or(t!("The name of the server to connect to isn't valid."))?;
         // The host as it was understood there.
         let url = Url::parse(&address.replacen(TCP, "http://", 1)).ok();
-        let host = url.as_ref().and_then(Url::host).map(|host| host.to_owned()).ok_or("연결할 서버의 이름이 올바르지 않아요.")?;
+        let host = url.as_ref().and_then(Url::host).map(|host| host.to_owned()).ok_or(t!("The name of the server to connect to isn't valid."))?;
         let tls = Some(&params["tls"]).filter(|tls| !tls.is_null()).map(Tls::read).transpose()?;
         let tls = tls.map(|tls| Ok::<_, String>((tls.name(&host)?, tls))).transpose()?;
         let mut budget = Budget::new(parse_timeout(params.get("timeout"))?);
@@ -238,7 +238,7 @@ impl Sockets {
     }
 
     fn connect_app(&mut self, id: u64, params: &Value) -> Result<(Socket, Work), String> {
-        let app = self.apps.find(params["app"].as_str().ok_or(FORMAT_ERROR)?)?;
+        let app = self.apps.find(params["app"].as_str().ok_or(baton_i18n::text(FORMAT_ERROR))?)?;
         let mut budget = Budget::new(parse_timeout(params.get("timeout"))?);
         self.take_place(id)?;
         let (socket, halves) = Socket::new(None);
@@ -250,10 +250,10 @@ impl Sockets {
     fn take_place(&mut self, id: u64) -> Result<(), String> {
         self.sockets.retain(|_, socket| socket.state().phase != Phase::Failed);
         if self.sockets.len() >= MAX_SOCKETS {
-            return Err("소켓은 16개까지 열 수 있어요. 쓰지 않는 소켓을 닫아 주세요.".into());
+            return Err(t!("Up to 16 sockets can be open. Close one you don't use.").into());
         }
         if !self.used.take(id) {
-            return Err("이미 쓴 소켓 번호예요.".into());
+            return Err(t!("This socket number is already used.").into());
         }
         Ok(())
     }
@@ -300,8 +300,8 @@ impl Socket {
         let state = self.state();
         match state.phase {
             Phase::Plain | Phase::Tls => Ok(state),
-            Phase::Opening => Err(NOT_READY_ERROR.into()),
-            Phase::Failed => Err(NOT_OPEN_ERROR.into()),
+            Phase::Opening => Err(baton_i18n::text(NOT_READY_ERROR).into()),
+            Phase::Failed => Err(baton_i18n::text(NOT_OPEN_ERROR).into()),
         }
     }
 
@@ -309,7 +309,7 @@ impl Socket {
     fn read(&mut self) -> Result<Work, String> {
         let mut state = self.opened()?;
         if state.reading {
-            return Err("앞의 read가 아직 끝나지 않았어요. 한 소켓에서는 한 번에 하나만 읽을 수 있어요.".into());
+            return Err(t!("The previous read hasn't finished. A socket can only read one at a time.").into());
         }
         state.reading = true;
         drop(state);
@@ -317,7 +317,7 @@ impl Socket {
         let (reader, state) = (std::mem::replace(&mut self.reader, reader), self.state.clone());
         Ok(Box::pin(async move {
             let result = async {
-                let mut reader = reader.await.map_err(|_| BROKEN_ERROR)?;
+                let mut reader = reader.await.map_err(|_| baton_i18n::text(BROKEN_ERROR))?;
                 let mut buffer = vec![0; MAX_READ];
                 let len = reader.read(&mut buffer).await.map_err(|error| read_error(&error))?;
                 let _ = next.send(reader);
@@ -330,13 +330,13 @@ impl Socket {
     }
 
     fn write(&mut self, params: &Value) -> Result<Work, String> {
-        let text = params["base64"].as_str().ok_or(FORMAT_ERROR)?;
+        let text = params["base64"].as_str().ok_or(baton_i18n::text(FORMAT_ERROR))?;
         if text.len() > MAX_WRITE.div_ceil(3) * 4 {
-            return Err("write 한 번에 5 MB까지 보낼 수 있어요.".into());
+            return Err(t!("One write can send up to 5 MB.").into());
         }
-        let bytes = STANDARD.decode(text).map_err(|_| FORMAT_ERROR)?;
+        let bytes = STANDARD.decode(text).map_err(|_| baton_i18n::text(FORMAT_ERROR))?;
         if bytes.len() > MAX_WRITE {
-            return Err("write 한 번에 5 MB까지 보낼 수 있어요.".into());
+            return Err(t!("One write can send up to 5 MB.").into());
         }
         let len = bytes.len();
         self.send(len, |mut writer| async move {
@@ -365,10 +365,10 @@ impl Socket {
     {
         let mut state = self.opened()?;
         if state.ended {
-            return Err("end를 부른 뒤에는 더 보낼 수 없어요.".into());
+            return Err(t!("Nothing can be sent after end was called.").into());
         }
         if state.queued + len > MAX_QUEUED {
-            return Err("보내지 못하고 기다리는 데이터가 8 MB를 넘어요. 앞의 write가 끝난 뒤에 보내 주세요.".into());
+            return Err(t!("More than 8 MB of data is waiting to be sent. Send more after the earlier write finishes.").into());
         }
         state.queued += len;
         state.writes += 1;
@@ -377,8 +377,8 @@ impl Socket {
         let (writer, state) = (std::mem::replace(&mut self.writer, writer), self.state.clone());
         Ok(Box::pin(async move {
             let result = async {
-                let writer = writer.await.map_err(|_| BROKEN_ERROR)?;
-                let writer = send(writer).await.map_err(|_| "연결이 끊겨서 보내지 못했어요.")?;
+                let writer = writer.await.map_err(|_| baton_i18n::text(BROKEN_ERROR))?;
+                let writer = send(writer).await.map_err(|_| t!("Couldn't send because the connection was lost."))?;
                 let _ = next.send(writer);
                 Ok(Value::Null)
             };
@@ -391,24 +391,24 @@ impl Socket {
     }
 
     fn start_tls(&mut self, tls: Tls) -> Result<Work, String> {
-        let host = self.host.as_ref().ok_or("이 컴퓨터의 앱과의 연결은 암호화할 수 없어요. startTls는 소켓에만 있어요.")?;
+        let host = self.host.as_ref().ok_or(t!("A connection to an app on this computer can't be encrypted. startTls is only for sockets."))?;
         let name = tls.name(host)?;
         let mut state = self.opened()?;
         if state.phase == Phase::Tls {
-            return Err("이미 암호화된 연결이에요.".into());
+            return Err(t!("The connection is already encrypted.").into());
         }
         if state.reading || state.writes > 0 {
-            return Err("read나 write가 끝난 뒤에 startTls를 불러 주세요.".into());
+            return Err(t!("Call startTls after read and write have finished.").into());
         }
         if state.ended {
-            return Err("end를 부른 뒤에는 암호화를 시작할 수 없어요.".into());
+            return Err(t!("Encryption can't be started after end was called.").into());
         }
         state.phase = Phase::Opening;
         drop(state);
         let ((to_reader, reader), (to_writer, writer)) = (oneshot::channel(), oneshot::channel());
         let (reader, writer) = (std::mem::replace(&mut self.reader, reader), std::mem::replace(&mut self.writer, writer));
         Ok(open(self.state.clone(), (to_reader, to_writer), Phase::Tls, async move {
-            let (Ok(reader), Ok(writer)) = (reader.await, writer.await) else { return Err(BROKEN_ERROR.into()) };
+            let (Ok(reader), Ok(writer)) = (reader.await, writer.await) else { return Err(baton_i18n::text(BROKEN_ERROR).into()) };
             Budget::new(START_TLS_TIMEOUT).run(handshake(reader.unsplit(writer), name, tls)).await
         }))
     }
@@ -421,9 +421,9 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 fn read_error(error: &io::Error) -> String {
     match error.kind() {
         // Without the end that TLS has of its own, anyone on the way may have cut it off.
-        io::ErrorKind::UnexpectedEof => "상대가 암호화 연결을 제대로 끝내지 않고 끊었어요. 받은 데이터가 잘렸을 수 있어요.",
-        io::ErrorKind::InvalidData => "암호화된 데이터가 올바르지 않아서 읽지 못했어요.",
-        _ => "연결이 끊겨서 읽지 못했어요.",
+        io::ErrorKind::UnexpectedEof => t!("The other side disconnected without properly closing the encrypted connection. The received data may be cut off."),
+        io::ErrorKind::InvalidData => t!("Couldn't read because the encrypted data isn't valid."),
+        _ => t!("Couldn't read because the connection was lost."),
     }
     .into()
 }
@@ -440,7 +440,7 @@ async fn connect_to(addrs: &[SocketAddr]) -> Result<TcpStream, String> {
             Err(error) => refused |= error.kind() == io::ErrorKind::ConnectionRefused,
         }
     }
-    Err(if refused { "서버가 그 포트에서 연결을 받지 않아요." } else { "서버에 연결하지 못했어요." }.into())
+    Err(if refused { t!("The server isn't accepting connections on that port.") } else { t!("Couldn't connect to the server.") }.into())
 }
 
 struct Tls {
@@ -453,14 +453,14 @@ struct Tls {
 
 impl Tls {
     fn read(options: &Value) -> Result<Self, String> {
-        let options = options.as_object().ok_or(FORMAT_ERROR)?;
+        let options = options.as_object().ok_or(baton_i18n::text(FORMAT_ERROR))?;
         let given = |name: &str| options.get(name).filter(|value| !value.is_null());
         let name = given("servername").map(|name| {
             let name = name.as_str().and_then(|name| ServerName::try_from(name.to_owned()).ok());
-            name.ok_or("servername이 올바르지 않아요.")
+            name.ok_or(t!("The servername isn't valid."))
         });
-        let verify = given("verify").map(|verify| verify.as_bool().ok_or("verify는 true나 false여야 해요."));
-        let ca = given("ca").map(|ca| read_ca(ca.as_str().ok_or(FORMAT_ERROR)?));
+        let verify = given("verify").map(|verify| verify.as_bool().ok_or(t!("verify must be true or false.")));
+        let ca = given("ca").map(|ca| read_ca(ca.as_str().ok_or(baton_i18n::text(FORMAT_ERROR))?));
         Ok(Self { name: name.transpose()?, verify: verify.transpose()?.unwrap_or(true), ca: ca.transpose()? })
     }
 
@@ -469,7 +469,7 @@ impl Tls {
             (Some(name), _) => Ok(name.clone()),
             (None, Host::Ipv4(ip)) => Ok(IpAddr::V4(*ip).into()),
             (None, Host::Ipv6(ip)) => Ok(IpAddr::V6(*ip).into()),
-            (None, Host::Domain(name)) => ServerName::try_from(name.clone()).map_err(|_| "이 서버 이름으로는 암호화할 수 없어요. servername을 적어 주세요.".into()),
+            (None, Host::Domain(name)) => ServerName::try_from(name.clone()).map_err(|_| t!("This server name can't be used for encryption. Set servername.").into()),
         }
     }
 
@@ -499,15 +499,15 @@ impl Tls {
 
 fn read_ca(pem: &str) -> Result<Vec<CertificateDer<'static>>, String> {
     if pem.len() > MAX_CA {
-        return Err("ca는 100 KB까지예요.".into());
+        return Err(t!("ca can be up to 100 KB.").into());
     }
     let mut certs = Vec::new();
     for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
         let cert = cert.ok().filter(|cert| RootCertStore::empty().add(cert.clone()).is_ok());
-        certs.push(cert.ok_or("ca의 인증서를 읽지 못했어요.")?);
+        certs.push(cert.ok_or(t!("Couldn't read the certificate in ca."))?);
     }
     if certs.is_empty() {
-        return Err("ca에 PEM 형식의 인증서가 없어요.".into());
+        return Err(t!("ca has no certificate in PEM format.").into());
     }
     Ok(certs)
 }
@@ -602,7 +602,7 @@ impl ServerCertVerifier for Verifier {
 
 async fn handshake(stream: Stream, name: ServerName<'static>, tls: Tls) -> Result<Stream, String> {
     let config = tokio::task::spawn_blocking(move || tls.config()).await;
-    let config = config.ok().and_then(Result::ok).ok_or("암호화를 준비하지 못했어요.")?;
+    let config = config.ok().and_then(Result::ok).ok_or(t!("Couldn't prepare the encryption."))?;
     let connected = TlsConnector::from(Arc::new(config)).connect(name, stream).await;
     Ok(Box::new(connected.map_err(|error| handshake_error(&error))?))
 }
@@ -610,13 +610,13 @@ async fn handshake(stream: Stream, name: ServerName<'static>, tls: Tls) -> Resul
 fn handshake_error(error: &io::Error) -> String {
     use CertificateError::{Expired, ExpiredContext, NotValidForName, NotValidForNameContext, UnknownIssuer};
     match error.get_ref().and_then(|error| error.downcast_ref()) {
-        Some(rustls::Error::InvalidCertificate(NotValidForName | NotValidForNameContext { .. })) => "서버의 인증서가 이 이름의 것이 아니에요.",
-        Some(rustls::Error::InvalidCertificate(Expired | ExpiredContext { .. })) => "서버의 인증서가 만료됐어요.",
-        Some(rustls::Error::InvalidCertificate(UnknownIssuer)) => "서버의 인증서를 발급한 기관을 믿을 수 없어요.",
-        Some(rustls::Error::InvalidCertificate(_)) => "서버의 인증서를 확인하지 못했어요.",
-        Some(rustls::Error::AlertReceived(_)) => "서버가 암호화 연결을 거절했어요.",
-        Some(_) => "서버의 답이 TLS가 아니거나 맞는 방식이 없어서 암호화하지 못했어요.",
-        None => "암호화를 시작하는 중에 연결이 끊겼어요.",
+        Some(rustls::Error::InvalidCertificate(NotValidForName | NotValidForNameContext { .. })) => t!("The server's certificate isn't for this name."),
+        Some(rustls::Error::InvalidCertificate(Expired | ExpiredContext { .. })) => t!("The server's certificate has expired."),
+        Some(rustls::Error::InvalidCertificate(UnknownIssuer)) => t!("The issuer of the server's certificate isn't trusted."),
+        Some(rustls::Error::InvalidCertificate(_)) => t!("Couldn't verify the server's certificate."),
+        Some(rustls::Error::AlertReceived(_)) => t!("The server refused the encrypted connection."),
+        Some(_) => t!("Couldn't encrypt because the server's reply isn't TLS or there is no method in common."),
+        None => t!("The connection was lost while starting encryption."),
     }
     .into()
 }

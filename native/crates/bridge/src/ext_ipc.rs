@@ -21,7 +21,7 @@ const KNOWN: &[Known] = &[Known {
     name: "discord",
     endpoint: "discord-ipc-",
     folders: &["app/com.discordapp.Discord", "snap.discord"],
-    off: "Discord가 켜져 있지 않아요.",
+    off: mark!("Discord isn't running."),
 }];
 
 /// The apps that one extension may connect to.
@@ -44,9 +44,9 @@ impl Apps {
 
     pub fn find(&self, name: &str) -> Result<App, String> {
         let known = KNOWN.iter().find(|known| known.name == name && IPC_APPS.contains(&name));
-        let known = known.ok_or("이 버전의 Baton이 연결할 수 없는 앱이에요.")?;
+        let known = known.ok_or(t!("This version of Baton can't connect to that app."))?;
         if !self.allowed.iter().any(|allowed| allowed == name) {
-            return Err(format!("{name} 앱은 ipc 권한에 적어 두어야 연결할 수 있어요."));
+            return Err(t!("To connect to {name}, list it in the ipc permission.", name));
         }
         Ok(App { known, places: self.places.clone() })
     }
@@ -55,7 +55,7 @@ impl Apps {
 impl App {
     /// To the first endpoint that takes the connection. May wait, so the caller limits the time.
     pub async fn connect(self) -> Result<Stream, String> {
-        self.places.open(self.known).await.ok_or_else(|| self.known.off.into())
+        self.places.open(self.known).await.ok_or_else(|| baton_i18n::text(self.known.off).into())
     }
 }
 

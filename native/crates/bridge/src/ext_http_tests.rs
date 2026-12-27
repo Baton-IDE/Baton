@@ -323,7 +323,7 @@ async fn listed_public_name_resolving_to_private_is_refused() {
         .fetch(&test_owner(), &origins, &asker, &json!({ "url": format!("http://api.example.com:{port}/") }))
         .await
         .unwrap_err();
-    assert!(err.contains("내부 네트워크") || err.contains("로컬"), "unexpected error: {err}");
+    assert!(err.contains("local network"), "unexpected error: {err}");
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -667,7 +667,7 @@ async fn baton_own_mcp_port_is_refused() {
         .fetch(&test_owner(), &origins, &asker, &json!({ "url": format!("http://127.0.0.1:{mcp_port}/mcp") }))
         .await
         .unwrap_err();
-    assert!(err.contains("내부 포트"), "{err}");
+    assert!(err.contains("own port"), "{err}");
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -782,7 +782,7 @@ async fn timeout_fires_on_slow_server_but_excludes_user_wait() {
         .fetch(&test_owner(), &origins, &asker, &json!({ "url": format!("{origin}/slow"), "timeout": 80 }))
         .await
         .unwrap_err();
-    assert!(err.contains("시간"), "{err}");
+    assert!(err.contains("timed out"), "{err}");
 
     // Waiting 200 ms for the user with an 80 ms HTTP timeout must still succeed on a fast server.
     let origins_ask = Origins::new(vec![ASK.into()], BTreeMap::new());

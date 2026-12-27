@@ -19,7 +19,7 @@ const BOILERPLATE: &[&str] = &[
     "Please answer the following questions.",
 ];
 const CODEX_OTHER: &str = "None of the above";
-pub const OTHER_LABEL: &str = "직접 입력";
+pub const OTHER_LABEL: &str = mark!("Other");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuestionKind {
@@ -39,7 +39,7 @@ pub struct Choice {
     pub preview: Option<String>,
 }
 
-/// Companion free-text field ("직접 입력"). A `replaces` one stands in for the
+/// Companion free-text field ("Other"). A `replaces` one stands in for the
 /// choice (Claude); otherwise it is a note sent along with it (Codex).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomField {
@@ -233,13 +233,13 @@ pub fn parse_questions(request: &ElicitationRequest) -> Vec<Question> {
                     choices = vec![
                         Choice {
                             value: "true".to_owned(),
-                            label: "예".to_owned(),
+                            label: t!("Yes").to_owned(),
                             description: None,
                             preview: None,
                         },
                         Choice {
                             value: "false".to_owned(),
-                            label: "아니요".to_owned(),
+                            label: t!("No").to_owned(),
                             description: None,
                             preview: None,
                         },
@@ -256,7 +256,7 @@ pub fn parse_questions(request: &ElicitationRequest) -> Vec<Question> {
                 && let Some(other) = choices.iter_mut().find(|c| c.value == CODEX_OTHER)
             {
                 other_value = Some(other.value.clone());
-                other.label = OTHER_LABEL.to_owned();
+                other.label = baton_i18n::text(OTHER_LABEL).to_owned();
                 other.description = None;
             }
 
@@ -479,7 +479,7 @@ pub fn is_complete(questions: &[Question], answers: &Answers) -> bool {
 }
 
 /// Whether the answers can be sent. An agent's own question (as opposed to an
-/// all-optional MCP form) needs at least one answer; leaving it is "건너뛰기".
+/// all-optional MCP form) needs at least one answer; leaving it is "Skip".
 pub fn can_submit(request: &ElicitationRequest, questions: &[Question], answers: &Answers) -> bool {
     if !is_complete(questions, answers) {
         return false;
@@ -560,7 +560,7 @@ fn answer_label(q: &Question, a: Option<&Answer>) -> String {
     }
     let mut parts: Vec<String> = selection(q, a)
         .into_iter()
-        // The note says more than the "직접 입력" choice it came with.
+        // The note says more than the "Other" choice it came with.
         .filter(|v| !(!text.is_empty() && q.other_value.as_deref() == Some(v.as_str())))
         .filter_map(|v| q.choices.iter().find(|c| c.value == v).map(|c| c.label.clone()))
         .collect();
@@ -609,12 +609,12 @@ pub fn answer_notice(questions: &[Question], answers: &Answers) -> String {
         .filter(|s| !s.is_empty())
         .collect();
     if !parts.is_empty() {
-        return format!("답변했어요: {}", parts.join(" · "));
+        return t!("Answered: {answers}", answers = parts.join(" · "));
     }
     if questions.iter().any(|q| q.secret) {
-        "답변했어요 (비밀 값은 기록하지 않아요)".to_owned()
+        t!("Answered (secret values aren't recorded)").to_owned()
     } else {
-        "답변했어요".to_owned()
+        t!("Answered").to_owned()
     }
 }
 
@@ -887,7 +887,7 @@ mod tests {
         let late_fields: Vec<_> = late_questions(&codex).into_iter().map(|q| q.field).collect();
         assert_eq!(late_fields, vec!["db"]);
         assert_eq!(format_late_answer(&codex, &answers), "> Which database?\n\nSQLite");
-        assert_eq!(answer_notice(&qs, &answers), "답변했어요: SQLite");
+        assert_eq!(answer_notice(&qs, &answers), "Answered: SQLite");
     }
 
     #[test]
@@ -952,7 +952,7 @@ mod tests {
         );
         assert_eq!(
             format_late_answer(&form, &answers),
-            "> Name\n\nKim\n\n> count\n\n3\n\n> ok\n\n아니요"
+            "> Name\n\nKim\n\n> count\n\n3\n\n> ok\n\nNo"
         );
     }
 

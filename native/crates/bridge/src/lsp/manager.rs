@@ -73,7 +73,7 @@ impl Spawner for CoreSpawner {
                 .await
                 .map_err(|e| SpawnError::Launch(e.message))?;
             Transport::spawn_process(&launch, &root)
-                .map_err(|e| SpawnError::Process(format!("언어 서버를 실행하지 못했어요: {e}")))
+                .map_err(|e| SpawnError::Process(t!("Couldn't run the language server: {e}", e)))
         })
     }
 }
@@ -1251,7 +1251,7 @@ impl LspActor {
             self.refresh_snapshot();
             self.emit_status(&folder, &key, &name, ServerState::Starting);
         } else {
-            let msg = format!("언어 서버가 반복해서 종료되어 중단했어요.\n{detail}");
+            let msg = t!("The language server was stopped because it kept exiting.\n{detail}", detail);
             inst.phase = InstancePhase::Failed;
             self.refresh_snapshot();
             self.emit_status(&folder, &key, &name, ServerState::Failed(msg));
@@ -1661,7 +1661,7 @@ impl LspActor {
                     let res = await_json_value(pending, timeout, cancel_rx).await.and_then(|opt| {
                         let Some(val) = opt else { return Ok(None) };
                         let resp: CompletionResponse = serde_json::from_value(val)
-                            .map_err(|e| format!("언어 서버 응답을 해석하지 못했어요: {e}"))?;
+                            .map_err(|e| t!("Couldn't parse the language server's response: {e}", e))?;
                         let mut list = match resp {
                             CompletionResponse::Array(items) => {
                                 CompletionList { is_incomplete: false, items }
@@ -1701,7 +1701,7 @@ impl LspActor {
                     let res = await_json_value(pending, timeout, cancel_rx).await.and_then(|opt| {
                         let Some(val) = opt else { return Ok(None) };
                         let mut resolved: CompletionItem = serde_json::from_value(val)
-                            .map_err(|e| format!("언어 서버 응답을 해석하지 못했어요: {e}"))?;
+                            .map_err(|e| t!("Couldn't parse the language server's response: {e}", e))?;
                         if encoding != PositionEncoding::Utf32
                             && let Some(text) = doc_text.as_deref()
                         {
@@ -1733,7 +1733,7 @@ impl LspActor {
                     let res = await_json_value(pending, timeout, cancel_rx).await.and_then(|opt| {
                         let Some(val) = opt else { return Ok(None) };
                         let mut hover: Hover = serde_json::from_value(val)
-                            .map_err(|e| format!("언어 서버 응답을 해석하지 못했어요: {e}"))?;
+                            .map_err(|e| t!("Couldn't parse the language server's response: {e}", e))?;
                         if encoding != PositionEncoding::Utf32
                             && let Some(text) = doc_text.as_deref()
                         {
@@ -1773,8 +1773,8 @@ impl LspActor {
                                 Ok(Some(normalize_definition(resp, Path::new(&folder), encoding, &mut cache)))
                             })
                             .await
-                            .unwrap_or_else(|_| Err("결과 변환 작업이 중단됐어요.".into())),
-                            Err(e) => Err(format!("언어 서버 응답을 해석하지 못했어요: {e}")),
+                            .unwrap_or_else(|_| Err(t!("Converting the results was interrupted.").into())),
+                            Err(e) => Err(t!("Couldn't parse the language server's response: {e}", e)),
                         },
                         Ok(None) => Ok(None),
                         Err(e) => Err(e),
@@ -1811,8 +1811,8 @@ impl LspActor {
                                 Ok(Some(normalize_locations(locs, Path::new(&folder), encoding, &mut cache)))
                             })
                             .await
-                            .unwrap_or_else(|_| Err("결과 변환 작업이 중단됐어요.".into())),
-                            Err(e) => Err(format!("언어 서버 응답을 해석하지 못했어요: {e}")),
+                            .unwrap_or_else(|_| Err(t!("Converting the results was interrupted.").into())),
+                            Err(e) => Err(t!("Couldn't parse the language server's response: {e}", e)),
                         },
                         Ok(None) => Ok(None),
                         Err(e) => Err(e),
@@ -1845,8 +1845,8 @@ impl LspActor {
                                 Ok(Some(normalize_document_symbols(resp, &uri, encoding, &mut cache)))
                             })
                             .await
-                            .unwrap_or_else(|_| Err("결과 변환 작업이 중단됐어요.".into())),
-                            Err(e) => Err(format!("언어 서버 응답을 해석하지 못했어요: {e}")),
+                            .unwrap_or_else(|_| Err(t!("Converting the results was interrupted.").into())),
+                            Err(e) => Err(t!("Couldn't parse the language server's response: {e}", e)),
                         },
                         Ok(None) => Ok(None),
                         Err(e) => Err(e),
@@ -1892,7 +1892,7 @@ impl LspActor {
                     let res = await_json_value(pending, timeout, cancel_rx).await.and_then(|opt| {
                         let Some(val) = opt else { return Ok(None) };
                         let mut help: SignatureHelp = serde_json::from_value(val)
-                            .map_err(|e| format!("언어 서버 응답을 해석하지 못했어요: {e}"))?;
+                            .map_err(|e| t!("Couldn't parse the language server's response: {e}", e))?;
                         convert_signature_help_from_wire(&mut help, encoding);
                         Ok(Some(help))
                     });
@@ -1919,7 +1919,7 @@ impl LspActor {
                     let res = await_json_value(pending, timeout, cancel_rx).await.and_then(|opt| {
                         let Some(val) = opt else { return Ok(None) };
                         let mut resp: PrepareRenameResponse = serde_json::from_value(val)
-                            .map_err(|e| format!("언어 서버 응답을 해석하지 못했어요: {e}"))?;
+                            .map_err(|e| t!("Couldn't parse the language server's response: {e}", e))?;
                         if encoding != PositionEncoding::Utf32
                             && let Some(text) = doc_text.as_deref()
                         {
@@ -1968,8 +1968,8 @@ impl LspActor {
                                     .map(Some)
                             })
                             .await
-                            .unwrap_or_else(|_| Err("결과 변환 작업이 중단됐어요.".into())),
-                            Err(e) => Err(format!("언어 서버 응답을 해석하지 못했어요: {e}")),
+                            .unwrap_or_else(|_| Err(t!("Converting the results was interrupted.").into())),
+                            Err(e) => Err(t!("Couldn't parse the language server's response: {e}", e)),
                         },
                         Ok(None) => Ok(None),
                         Err(e) => Err(e),
@@ -2002,7 +2002,7 @@ impl LspActor {
                     let res = await_json_value(pending, timeout, cancel_rx).await.and_then(|opt| {
                         let Some(val) = opt else { return Ok(None) };
                         let mut edits: Vec<TextEdit> = serde_json::from_value(val)
-                            .map_err(|e| format!("언어 서버 응답을 해석하지 못했어요: {e}"))?;
+                            .map_err(|e| t!("Couldn't parse the language server's response: {e}", e))?;
                         if encoding != PositionEncoding::Utf32
                             && let Some(text) = doc_text.as_deref()
                         {
@@ -2069,8 +2069,8 @@ impl LspActor {
                                 ))
                             })
                             .await
-                            .unwrap_or_else(|_| Err("결과 변환 작업이 중단됐어요.".into())),
-                            Err(e) => Err(format!("언어 서버 응답을 해석하지 못했어요: {e}")),
+                            .unwrap_or_else(|_| Err(t!("Converting the results was interrupted.").into())),
+                            Err(e) => Err(t!("Couldn't parse the language server's response: {e}", e)),
                         },
                         Ok(None) => Ok(Vec::new()),
                         Err(e) => Err(e),
@@ -2108,7 +2108,7 @@ impl LspActor {
             let result = if any_ok {
                 Ok(Some(combined))
             } else {
-                Err(first_err.unwrap_or_else(|| "심볼 검색에 실패했어요.".into()))
+                Err(first_err.unwrap_or_else(|| t!("The symbol search failed.").into()))
             };
             let _ = reply.try_send(result);
         });
@@ -2135,7 +2135,7 @@ impl LspActor {
     async fn handle_shutdown(&mut self) {
         // Fail any queued startup requests cleanly.
         for req in self.queued_requests.drain(..) {
-            req.kind.send_err("백엔드가 종료됐어요.".into());
+            req.kind.send_err(t!("The backend has stopped.").into());
         }
 
         let mut clients = Vec::new();
@@ -2226,7 +2226,7 @@ fn start_json_request(
     method: &str,
     serialized: serde_json::Result<Value>,
 ) -> Result<PendingRequest, String> {
-    let val = serialized.map_err(|e| format!("요청을 직렬화하지 못했어요: {e}"))?;
+    let val = serialized.map_err(|e| t!("Couldn't serialize the request: {e}", e))?;
     client.start_request(method, val)
 }
 
@@ -2524,7 +2524,7 @@ pub(crate) fn normalize_workspace_edit(
     enc: PositionEncoding,
     cache: &mut TextCache,
 ) -> Result<Vec<FileEdits>, String> {
-    const RESOURCE_OP_ERR: &str = "파일을 만들거나 이름을 바꾸거나 지우는 변경은 아직 지원하지 않아요.";
+    const RESOURCE_OP_ERR: &str = mark!("Changes that create, rename, or delete files aren't supported yet.");
 
     let mut by_uri: BTreeMap<Uri, Vec<TextEdit>> = BTreeMap::new();
 
@@ -2541,7 +2541,7 @@ pub(crate) fn normalize_workspace_edit(
             DocumentChanges::Operations(ops) => {
                 for op in ops {
                     match op {
-                        DocumentChangeOperation::Op(_) => return Err(RESOURCE_OP_ERR.into()),
+                        DocumentChangeOperation::Op(_) => return Err(baton_i18n::text(RESOURCE_OP_ERR).into()),
                         DocumentChangeOperation::Edit(tde) => {
                             let list = by_uri.entry(tde.text_document.uri).or_default();
                             for e in tde.edits {
@@ -2561,7 +2561,7 @@ pub(crate) fn normalize_workspace_edit(
     let mut out = Vec::with_capacity(by_uri.len());
     for (uri, mut edits) in by_uri {
         let path = uri_to_path(&uri)
-            .ok_or_else(|| format!("파일 경로로 바꿀 수 없는 URI예요: {}", uri.as_str()))?;
+            .ok_or_else(|| t!("This URI can't be turned into a file path: {uri}", uri = uri.as_str()))?;
         for te in &mut edits {
             te.range = cache.range_wire_to_char(&uri, te.range, enc);
         }

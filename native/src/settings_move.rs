@@ -55,12 +55,12 @@ impl MoveApi for Admin {
 
 /// Human-readable summary of a completed move, matching `MigratePanel.tsx`.
 fn format_summary(summary: &MigrateSummary) -> String {
-    let mut text = format!("대화 {}개와 Claude 기록 {}개를 옮겼어요", summary.baton_chats, summary.claude_sessions);
+    let mut text = t!("Chats moved: {chats} · Claude sessions: {claude}", chats = summary.baton_chats, claude = summary.claude_sessions);
     if summary.codex_sessions > 0 {
-        text += &format!(" · Codex 기록 {}개", summary.codex_sessions);
+        text += &t!(" · Codex sessions: {codex}", codex = summary.codex_sessions);
     }
     if !summary.backup_dir.is_empty() {
-        text += &format!(" · 백업: {}", summary.backup_dir);
+        text += &t!(" · Backup: {path}", path = summary.backup_dir);
     }
     if !summary.notes.is_empty() {
         text += &format!(" · {}", summary.notes.join(" "));
@@ -186,13 +186,13 @@ impl MovePanel {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("새 폴더 선택".into()),
+            prompt: Some(t!("Choose the new folder").into()),
         });
         self.pick_task = Some(cx.spawn_in(window, async move |this, cx| {
             let path = match picked.await {
                 Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
                 Ok(Err(error)) => {
-                    let message = format!("폴더 선택 창을 열 수 없어요: {error}");
+                    let message = t!("Couldn't open the folder picker: {error}", error);
                     let _ = cx.update(|window, cx| toast::push(window, Notification::error(message), cx));
                     None
                 }
@@ -211,7 +211,7 @@ impl MovePanel {
 
     fn on_folder_picked(&mut self, path: PathBuf, orphan: Option<MigrateOrphan>, cx: &mut Context<Self>) {
         let Ok(new_path) = path.into_os_string().into_string() else {
-            self.error = Some("폴더 이름에 읽을 수 없는 글자가 있어서 열 수 없어요.".into());
+            self.error = Some(t!("Couldn't open the folder: its name has unreadable characters.").into());
             cx.notify();
             return;
         };
@@ -242,7 +242,7 @@ impl MovePanel {
                         });
                     }
                     Err(error) => {
-                        this.error = Some(format!("폴더를 검사하지 못했어요. {error}"));
+                        this.error = Some(t!("Couldn't scan the folder. {error}", error));
                     }
                 }
                 cx.notify();
@@ -274,7 +274,7 @@ impl MovePanel {
                         this.pending = None;
                         this.load_orphans(cx);
                     }
-                    Err(error) => this.apply_error = Some(format!("옮기지 못했어요. {error}")),
+                    Err(error) => this.apply_error = Some(t!("Couldn't move the chats. {error}", error)),
                 }
                 cx.notify();
             })
@@ -294,16 +294,16 @@ impl MovePanel {
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
-                    .child(div().text_size(text(13.)).font_weight(FontWeight::MEDIUM).text_color(tokens(cx).muted).child("기존 Baton에서 가져오기"))
+                    .child(div().text_size(text(13.)).font_weight(FontWeight::MEDIUM).text_color(tokens(cx).muted).child(t!("Import from the previous Baton")))
                     .child(
                         Button::new("move-open-import")
                             .debug_selector(|| "move-open-import".into())
                             .small()
-                            .label("가져오기…")
+                            .label(t!("Import…"))
                             .on_click(cx.listener(|this, _, window, cx| this.open_import(window, cx))),
                     ),
             )
-            .child(settings::note("기존 Baton 앱의 대화, 계정, 팀을 이 앱으로 복사해 올 수 있어요.", cx))
+            .child(settings::note(t!("Copy chats, accounts, and teams from the previous Baton into this app."), cx))
     }
 
     fn pending_card(&self, pending: &PendingMove, t: &Tokens, cx: &mut Context<Self>) -> Div {
@@ -324,16 +324,13 @@ impl MovePanel {
         match pending {
             PendingMove::Orphan { old_path, new_path, claude_sessions, candidate } => {
                 let detail = match candidate {
-                    Some(c) => format!(
-                        "Baton 대화 {}개 · Claude 기록 {}개 · Codex 기록 {}개",
-                        c.baton_chats, c.claude_sessions, c.codex_sessions
-                    ),
-                    None => format!("Claude 기록 {claude_sessions}개"),
+                    Some(c) => t!("Baton chats: {baton} · Claude sessions: {claude} · Codex sessions: {codex}", baton = c.baton_chats, claude = c.claude_sessions, codex = c.codex_sessions),
+                    None => t!("Claude sessions: {claude_sessions}", claude_sessions),
                 };
                 let (old_for_apply, new_for_apply) = (old_path.clone(), new_path.clone());
                 card.child(div().text_size(text(13.)).font_weight(FontWeight::MEDIUM).child(format!("‘{old_path}’ → ‘{new_path}’")))
                     .child(settings::note(detail, cx))
-                    .child(settings::note("옮기기 전에 백업을 만들어 둬요.", cx))
+                    .child(settings::note(t!("A backup is made before moving."), cx))
                     .children(error)
                     .child(
                         div()
@@ -345,7 +342,7 @@ impl MovePanel {
                                 Button::new("move-cancel")
                                     .debug_selector(|| "move-cancel".into())
                                     .small()
-                                    .label("취소")
+                                    .label(t!("Cancel"))
                                     .disabled(busy)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.pending = None;
@@ -357,7 +354,7 @@ impl MovePanel {
                                     .debug_selector(|| "move-apply".into())
                                     .primary()
                                     .small()
-                                    .label("옮기기")
+                                    .label(t!("Move"))
                                     .loading(self.applying)
                                     .disabled(busy)
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -372,13 +369,13 @@ impl MovePanel {
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
-                    .child(div().text_size(text(13.)).font_weight(FontWeight::MEDIUM).truncate().child(format!("검사한 폴더: {new_path}")))
+                    .child(div().text_size(text(13.)).font_weight(FontWeight::MEDIUM).truncate().child(t!("Scanned folder: {new_path}", new_path)))
                     .child(
                         Button::new("move-cancel")
                             .debug_selector(|| "move-cancel".into())
                             .ghost()
                             .small()
-                            .label("닫기")
+                            .label(t!("Close"))
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.pending = None;
@@ -386,7 +383,7 @@ impl MovePanel {
                             })),
                     );
                 if candidates.is_empty() {
-                    return card.child(header).child(settings::note("선택한 폴더에서 예전 위치 기록을 찾지 못했어요.", cx));
+                    return card.child(header).child(settings::note(t!("Found no records from an old location for this folder."), cx));
                 }
                 let rows = candidates.iter().enumerate().map(|(i, c)| {
                     let (old, new) = (c.old_path.clone(), new_path.clone());
@@ -398,10 +395,7 @@ impl MovePanel {
                                 .min_w_0()
                                 .child(div().truncate().child(c.old_path.clone()))
                                 .child(settings::note(
-                                    format!(
-                                        "Baton 대화 {}개 · Claude 기록 {}개 · Codex 기록 {}개",
-                                        c.baton_chats, c.claude_sessions, c.codex_sessions
-                                    ),
+                                    t!("Baton chats: {baton} · Claude sessions: {claude} · Codex sessions: {codex}", baton = c.baton_chats, claude = c.claude_sessions, codex = c.codex_sessions),
                                     cx,
                                 )),
                         )
@@ -410,7 +404,7 @@ impl MovePanel {
                                 .debug_selector(move || sel.clone())
                                 .primary()
                                 .small()
-                                .label("옮기기")
+                                .label(t!("Move"))
                                 .loading(self.applying)
                                 .disabled(busy)
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -420,7 +414,7 @@ impl MovePanel {
                 });
                 card.child(header)
                     .children(rows)
-                    .child(settings::note("옮기기 전에 백업을 만들어 둬요.", cx))
+                    .child(settings::note(t!("A backup is made before moving."), cx))
                     .children(error)
             }
         }
@@ -439,12 +433,12 @@ impl Render for MovePanel {
             .gap(px(8.))
             .when(self.can_import, |d| d.mt(px(18.)))
             .mb(px(8.))
-            .child(div().text_size(text(13.)).font_weight(FontWeight::MEDIUM).text_color(t.muted).child("대화 이전하기"))
+            .child(div().text_size(text(13.)).font_weight(FontWeight::MEDIUM).text_color(t.muted).child(t!("Move chats from an old location")))
             .child(
                 Button::new("move-scan-folder")
                     .debug_selector(|| "move-scan-folder".into())
                     .small()
-                    .label("폴더 검사…")
+                    .label(t!("Scan folder…"))
                     .loading(self.scanning)
                     .disabled(busy || self.api.is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.pick_folder(None, window, cx))),
@@ -461,9 +455,9 @@ impl Render for MovePanel {
                 .text_size(text(12.5))
                 .text_color(t.muted)
                 .child(Spinner::new().small())
-                .child("기록을 찾는 중이에요…")
+                .child(t!("Looking for records…"))
                 .into_any_element(),
-            Some(list) if list.is_empty() => settings::note("폴더가 사라진 기록이 없어요.", cx).into_any_element(),
+            Some(list) if list.is_empty() => settings::note(t!("No records with a missing folder."), cx).into_any_element(),
             Some(list) => {
                 let rows = list.iter().enumerate().map(|(i, orphan)| {
                     let picked = orphan.clone();
@@ -486,7 +480,7 @@ impl Render for MovePanel {
                                         .child(orphan.old_path.clone()),
                                 )
                                 .child(settings::note(
-                                    format!("Claude 기록 {}개 · 마지막 사용 {last}", orphan.claude_sessions),
+                                    t!("Claude sessions: {count} · Last used {last}", count = orphan.claude_sessions, last),
                                     cx,
                                 )),
                         )
@@ -494,7 +488,7 @@ impl Render for MovePanel {
                             Button::new(SharedString::from(format!("move-pick-{i}")))
                                 .debug_selector(move || sel.clone())
                                 .small()
-                                .label("새 폴더 고르기")
+                                .label(t!("Choose new folder"))
                                 .disabled(busy)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.pick_folder(Some(picked.clone()), window, cx);
@@ -513,7 +507,7 @@ impl Render for MovePanel {
             .when(self.can_import, |d| d.child(self.import_section(cx)))
             .child(move_header)
             .child(settings::note(
-                "운영체제를 다시 설치하고 파일을 복원했는데 프로젝트 폴더 위치가 달라졌다면, 예전 위치의 Claude 기록을 새 폴더로 옮겨서 이어서 대화할 수 있어요. 폴더 안 .baton 대화와 ~/.claude 등은 미리 복원해 두세요.",
+                t!("If you reinstalled your system and restored your files, and a project folder is now somewhere else, you can move the Claude records of the old location to the new folder and keep chatting. Restore the .baton chats in the folder, ~/.claude, and so on first."),
                 cx,
             ))
             .children(self.load_error.clone().map(|msg| settings::note(msg, cx)))
@@ -600,7 +594,7 @@ mod tests {
         cx.update(|window, cx| {
             shell_menu::install(&frame, cx);
             let view = cx.new(|cx| MovePanel::new(panel_frame, Some(panel_api), window, cx));
-            window.open_dialog(cx, move |dialog, _, _| dialog.w(px(640.)).title("설정").child(view.clone()));
+            window.open_dialog(cx, move |dialog, _, _| dialog.w(px(640.)).title("Settings").child(view.clone()));
         });
         cx.run_until_parked();
         (store_api, api, frame, cx)
@@ -618,7 +612,7 @@ mod tests {
         };
         assert_eq!(
             format_summary(&summary),
-            "대화 2개와 Claude 기록 3개를 옮겼어요 · Codex 기록 1개 · 백업: /backup/1 · 참고"
+            "Chats moved: 2 · Claude sessions: 3 · Codex sessions: 1 · Backup: /backup/1 · 참고"
         );
     }
 

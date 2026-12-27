@@ -13,7 +13,7 @@ use std::{
 
 use baton_bridge::Admin;
 use baton_core::{
-    extensions::{InstalledExtension, Registry, RegistryEntry},
+    extensions::{InstalledExtension, Registry, RegistryEntry, TRANSLATIONS, Translation},
     lang_servers::{self, ServerInstall, ServerSource, ServerSpec, ServerStatus},
 };
 use baton_ext::{manifest::Contributions, permissions::Permissions};
@@ -42,7 +42,7 @@ pub const CODE: &str = "code";
 pub const VIEWS: &str = "views";
 pub const COMMANDS: &str = "commands";
 /// The extension is there, but can't do what was agreed to.
-const GRANT_FAILED: &str = "허락한 권한을 저장하지 못했어요.";
+const GRANT_FAILED: &str = mark!("Couldn't save the allowed permissions.");
 /// How often enabled dev extensions are checked for saved changes.
 pub const DEV_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// When to look whether the backend has saved an address that was just always allowed; it doesn't tell.
@@ -116,6 +116,14 @@ impl ExtensionsApi for Admin {
 /// The language servers of the installed extensions, after the first read and after every change.
 pub struct ServersChanged(pub Vec<ServerStatus>);
 
+/// What an extension says about itself, which a language pack may translate (`extension|<the English>`).
+fn described(description: &str) -> String {
+    baton_i18n::data_text("extension", description).to_owned()
+}
+
+/// An extension with this id was installed that wasn't there before; not by loading it from its author's folder.
+pub struct Installed(pub String);
+
 /// What is being done to an extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Busy {
@@ -134,19 +142,19 @@ pub enum Busy {
 impl Busy {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Install => "설치 중…",
-            Self::Update => "업데이트 중…",
-            Self::Download => "내려받는 중…",
-            Self::Uninstall | Self::RemoveServer => "삭제 중…",
-            Self::Toggle => "바꾸는 중…",
-            Self::Check => "확인 중…",
-            Self::Reload => "불러오는 중…",
-            Self::Unlist => "빼는 중…",
+            Self::Install => t!("Installing…"),
+            Self::Update => t!("Updating…"),
+            Self::Download => t!("Downloading…"),
+            Self::Uninstall | Self::RemoveServer => t!("Deleting…"),
+            Self::Toggle => t!("Changing…"),
+            Self::Check => t!("Checking…"),
+            Self::Reload => t!("Loading…"),
+            Self::Unlist => t!("Removing…"),
         }
     }
 }
 
-/// What "다시 시도" does.
+/// What "Try again" does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Retry {
     Install,
@@ -178,6 +186,7 @@ pub struct Extension {
     pub servers: bool,
     pub file_icons: bool,
     pub code: bool,
+    pub translations: bool,
     /// Minimum Baton version required by the installable/updatable registry entry, if any.
     pub baton: Option<String>,
     /// `None`: not installed; otherwise whether it is in use.
@@ -233,20 +242,20 @@ fn is_newer(listed: &str, installed: &str) -> bool {
     matches!((version(listed), version(installed)), (Some(listed), Some(installed)) if listed.cmp(&installed) == Ordering::Greater)
 }
 
-/// Returns `"Baton x.y.z 이상 필요해요"` if `needed` parses as a version greater than `current`.
+/// Returns `"Needs Baton x.y.z or later"` if `needed` parses as a version greater than `current`.
 /// Unparsable versions are allowed (`None`).
 pub fn version_notice(needed: Option<&str>, current: &str) -> Option<String> {
     let req = needed?.trim();
     if is_newer(req, current) {
         let display = req.strip_prefix('v').unwrap_or(req);
-        Some(format!("Baton {display} 이상 필요해요"))
+        Some(t!("Needs Baton {display} or later", display))
     } else {
         None
     }
 }
 
 fn shown_kind(kind: &str) -> bool {
-    matches!(kind, THEMES | FILE_ICONS | CODE | VIEWS | COMMANDS) || kind == lang_servers::KIND
+    matches!(kind, THEMES | FILE_ICONS | CODE | VIEWS | COMMANDS | TRANSLATIONS) || kind == lang_servers::KIND
 }
 
 /// The `languageServers` of a manifest that can be read.
@@ -296,21 +305,23 @@ pub fn source_text(spec: &ServerSpec) -> String {
     match &spec.install {
         Some(ServerInstall::Npm { packages, .. }) => {
             let list = packages.iter().map(|(name, version)| format!("{name}@{version}")).collect::<Vec<_>>();
-            format!("npm 패키지 {}", list.join(", "))
+            t!("npm packages: {list}", list = list.join(", "))
         }
         Some(ServerInstall::Download { version, targets }) => {
             let target = targets.get(&platform()).or_else(|| targets.values().next());
-            let from = target.map_or(String::new(), |target| format!("{}에서 ", host(&target.url)));
-            format!("{from}내려받는 {version} 버전")
+            match target {
+                Some(target) => t!("Version {version}, downloaded from {host}", version, host = host(&target.url)),
+                None => t!("Version {version}, downloaded", version),
+            }
         }
-        Some(ServerInstall::Go { module, version, .. }) => format!("Go 모듈 {module}@{version}"),
-        None => format!("이 컴퓨터에 설치된 {}만 사용해요", spec.command.program),
+        Some(ServerInstall::Go { module, version, .. }) => t!("Go module {module}@{version}", module, version),
+        None => t!("Only uses {program} installed on this computer", program = spec.command.program),
     }
 }
 
 pub fn size_text(bytes: u64) -> String {
     const MB: u64 = 1024 * 1024;
-    if bytes >= MB { format!("약 {} MB", (bytes + MB / 2) / MB) } else { format!("약 {} KB", bytes.div_ceil(1024)) }
+    if bytes >= MB { t!("About {size} MB", size = (bytes + MB / 2) / MB) } else { t!("About {size} KB", size = bytes.div_ceil(1024)) }
 }
 
 /// What the dialog before the first download says.
@@ -319,10 +330,7 @@ fn consent_text(servers: &[&ServerStatus]) -> String {
         let size = server.size.map_or(String::new(), |size| format!(" ({})", size_text(size)));
         format!("• {}: {}{size}", server.spec.name, source_text(&server.spec))
     });
-    format!(
-        "게시자가 배포하는 프로그램을 내려받아 이 컴퓨터에서 실행해요.\n{}",
-        lines.collect::<Vec<_>>().join("\n")
-    )
+    t!("Programs from their publishers will be downloaded and run on this computer.\n{list}", list = lines.collect::<Vec<_>>().join("\n"))
 }
 
 fn consented(extension: &str, wanted: &[String], cx: &App) -> bool {
@@ -409,6 +417,8 @@ impl Default for ExtensionsStore {
 
 impl EventEmitter<ServersChanged> for ExtensionsStore {}
 
+impl EventEmitter<Installed> for ExtensionsStore {}
+
 impl ExtensionsStore {
     /// Takes the backend and reads what is installed, in the background. The list of the registry is
     /// only fetched once something shows it ([`Self::ensure_catalog`]).
@@ -487,7 +497,7 @@ impl ExtensionsStore {
                         list.extensions.retain(|entry| entry.kinds.iter().any(|kind| shown_kind(kind)));
                         this.catalog = Some((url, list.extensions));
                     }
-                    Err(error) => this.load_error = Some(format!("확장 목록을 불러오지 못했어요: {error}")),
+                    Err(error) => this.load_error = Some(t!("Couldn't load the extension list: {error}", error)),
                 }
                 cx.notify();
             });
@@ -541,7 +551,7 @@ impl ExtensionsStore {
             id: manifest.id.clone(),
             name: manifest.name.clone(),
             version: manifest.version.clone(),
-            description: manifest.description.clone(),
+            description: manifest.description.as_deref().map(described),
             publisher: manifest.publisher.clone(),
             author: manifest.author.clone(),
             license: manifest.license.clone(),
@@ -551,6 +561,7 @@ impl ExtensionsStore {
             servers: manifest.contributes.contains_key(lang_servers::KIND),
             file_icons: manifest.contributes.contains_key(FILE_ICONS),
             code: manifest.contributes.contains_key(CODE),
+            translations: manifest.contributes.contains_key(TRANSLATIONS),
             baton: if is_dev { None } else { listed.and_then(|entry| entry.baton.clone()) },
             enabled: Some(installed.enabled),
             update: if is_dev {
@@ -567,7 +578,7 @@ impl ExtensionsStore {
             id: entry.id.clone(),
             name: entry.name.clone(),
             version: entry.version.clone(),
-            description: entry.description.clone(),
+            description: entry.description.as_deref().map(described),
             publisher: entry.publisher.clone(),
             author: entry.author.clone(),
             license: entry.license.clone(),
@@ -577,6 +588,7 @@ impl ExtensionsStore {
             servers: entry.kinds.iter().any(|kind| kind == lang_servers::KIND),
             file_icons: entry.kinds.iter().any(|kind| kind == FILE_ICONS),
             code: entry.kinds.iter().any(|kind| matches!(kind.as_str(), CODE | VIEWS | COMMANDS)),
+            translations: entry.kinds.iter().any(|kind| kind == TRANSLATIONS),
             baton: entry.baton.clone(),
             enabled: None,
             update: None,
@@ -584,7 +596,7 @@ impl ExtensionsStore {
         }
     }
 
-    /// The installed extensions with themes, file icons, code or language servers (plus all dev extensions);
+    /// The installed extensions with themes, file icons, languages, code or language servers (plus all dev extensions);
     /// the others are grammars for the desktop app's editor, which this one can't use.
     pub fn installed(&self, cx: &App) -> Vec<Extension> {
         let shown = themes::installed(cx)
@@ -606,6 +618,14 @@ impl ExtensionsStore {
         match themes::installed(cx).iter().find(|one| one.manifest.id == id) {
             Some(installed) => Some(self.of_installed(installed, cx)),
             None => self.listed(id, cx).map(Self::from_listed),
+        }
+    }
+
+    /// The languages of a language pack: the installed one's, or else the listed one's.
+    pub fn translations(&self, id: &str, cx: &App) -> Vec<Translation> {
+        match find_installed(id, cx) {
+            Some(installed) => installed.manifest.translations(),
+            None => self.listed(id, cx).map(|entry| entry.translations.clone()).unwrap_or_default(),
         }
     }
 
@@ -680,7 +700,7 @@ impl ExtensionsStore {
         let Some(Ok(requested)) = find_installed(id, cx).map(requested_by) else { return };
         let (extension, granted) = (id.to_owned(), switched(&requested, &self.granted(id, cx), part, on));
         let work = async move |api: Rc<dyn ExtensionsApi>| api.grant(extension, granted).await;
-        self.change(id, Busy::Toggle, "권한을 바꾸지 못했어요", work, cx);
+        self.change(id, Busy::Toggle, t!("Couldn't change the permission"), work, cx);
     }
 
     /// The addresses an installed extension may always send requests to; `true`: also in the user's own network.
@@ -692,7 +712,7 @@ impl ExtensionsStore {
     pub fn forget_origin(&mut self, id: &str, origin: &str, cx: &mut Context<Self>) {
         let (extension, origin) = (id.to_owned(), origin.to_owned());
         let work = async move |api: Rc<dyn ExtensionsApi>| api.forget_origin(extension, origin).await;
-        self.change(id, Busy::Toggle, "허락한 주소를 지우지 못했어요", work, cx);
+        self.change(id, Busy::Toggle, t!("Couldn't remove the allowed address"), work, cx);
     }
 
     /// Reads the list again to show an address that the user has just always allowed.
@@ -778,7 +798,7 @@ impl ExtensionsStore {
     /// Creates a starter extension folder at `<parent>/<id>` without loading it.
     pub fn create(&mut self, parent: String, id: String, name: String, cx: &mut Context<Self>) -> Task<Result<String, String>> {
         let Some(api) = self.api.clone() else {
-            return Task::ready(Err("확장 기능이 연결되지 않았어요.".to_owned()));
+            return Task::ready(Err(t!("Extensions aren't connected.").to_owned()));
         };
         let fut = api.create(parent, id, name);
         cx.spawn(async move |_, _| fut.await)
@@ -793,7 +813,7 @@ impl ExtensionsStore {
         cx: &mut Context<Self>,
     ) -> Task<Result<String, String>> {
         let Some(api) = self.api.clone() else {
-            return Task::ready(Err("확장 기능이 연결되지 않았어요.".to_owned()));
+            return Task::ready(Err(t!("Extensions aren't connected.").to_owned()));
         };
         let fut = api.load_dev(folder);
         cx.spawn(async move |this, cx| {
@@ -806,7 +826,7 @@ impl ExtensionsStore {
                 this.dev_errors.remove(&id);
                 this.failures.remove(&id);
                 if let Err(error) = granted {
-                    this.failures.insert(id.clone(), Failure { text: format!("{GRANT_FAILED}: {error}"), retry: None });
+                    this.failures.insert(id.clone(), Failure { text: format!("{}: {error}", baton_i18n::text(GRANT_FAILED)), retry: None });
                 }
                 this.reload(cx)
             });
@@ -916,7 +936,7 @@ impl ExtensionsStore {
         let wanted = match self.requested_in_list(id, cx) {
             Ok(wanted) => wanted,
             Err(error) => {
-                let text = format!("요청하는 권한을 읽을 수 없어서 설치하지 않았어요: {error}");
+                let text = t!("Not installed, because the requested permissions couldn't be read: {error}", error);
                 self.failures.insert(id.to_owned(), Failure { text, retry: None });
                 return cx.notify();
             }
@@ -933,11 +953,11 @@ impl ExtensionsStore {
         if !new.is_empty() {
             let (store, id) = (cx.weak_entity(), id.to_owned());
             let question = Question {
-                title: format!("‘{}’ 확장이 다음을 할 수 있게 허락할까요?", one.name),
-                lines: same.map(|_| "이번 업데이트에서 새로 필요해요.".to_owned()).into_iter().collect(),
+                title: t!("Allow “{name}” to do the following?", name = one.name),
+                lines: same.map(|_| t!("New in this update.").to_owned()).into_iter().collect(),
                 wanted: new.clone(),
                 has: granted.with(&agreed),
-                ok: if update { "허락하고 업데이트" } else { "허락하고 설치" },
+                ok: if update { t!("Allow and update") } else { t!("Allow and install") },
             };
             let agreed = agreed.with(&new);
             return question.ask(
@@ -967,13 +987,14 @@ impl ExtensionsStore {
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 let (failed, retry) = match (&installed, &allowed) {
-                    (Err(_), _) => ("확장을 설치하지 못했어요", Some(Retry::Install)),
-                    (_, Err(_)) => (GRANT_FAILED, None),
-                    _ => ("설치한 확장의 상태를 읽지 못했어요", None),
+                    (Err(_), _) => (t!("Couldn't install the extension"), Some(Retry::Install)),
+                    (_, Err(_)) => (baton_i18n::text(GRANT_FAILED), None),
+                    _ => (t!("Couldn't read the installed extension's status"), None),
                 };
                 if this.end(&id, installed.and(allowed).and(read), failed, retry, cx) {
                     if !update {
                         file_icons::select_if_default(&id, cx);
+                        cx.emit(Installed(id.clone()));
                     }
                     let wanted = this.servers_of(&id).filter(|server| wants_download(server, update));
                     let wanted: Vec<_> = wanted.map(|server| server.spec.id.clone()).collect();
@@ -994,7 +1015,7 @@ impl ExtensionsStore {
         let from: Vec<String> = wanted.iter().flat_map(|server| sources(&server.spec)).collect();
         if !consented(id, &from, cx) {
             let name = self.extension(id, cx).map_or_else(|| id.to_owned(), |one| one.name);
-            let title = SharedString::from(format!("{name} 언어 서버를 설치할까요?"));
+            let title = SharedString::from(t!("Install the {name} language server?", name));
             let text = SharedString::from(consent_text(&wanted));
             let (store, id) = (cx.weak_entity(), id.to_owned());
             // The caller may be inside something that draws the window's root.
@@ -1006,8 +1027,8 @@ impl ExtensionsStore {
                         .title(title.clone())
                         .description(text.clone())
                         .confirm()
-                        .ok_text("설치")
-                        .cancel_text("취소")
+                        .ok_text(t!("Install"))
+                        .cancel_text(t!("Cancel"))
                         .on_ok(move |_, window, cx| {
                             consent(&id, from.clone(), cx);
                             let _ = store.update(cx, |store, cx| store.download(&id, servers.clone(), window, cx));
@@ -1030,7 +1051,7 @@ impl ExtensionsStore {
             let Ok(reload) = this.update(cx, |this, cx| this.reload(cx)) else { return };
             let read = reload.await;
             let _ = this.update(cx, |this, cx| {
-                this.end(&id, done.and(read), "언어 서버를 설치하지 못했어요", Some(Retry::Download(servers)), cx);
+                this.end(&id, done.and(read), t!("Couldn't install the language server"), Some(Retry::Download(servers)), cx);
             });
         })
         .detach();
@@ -1060,8 +1081,8 @@ impl ExtensionsStore {
     /// could remove those afterwards. The folder of one that is being made stays.
     pub fn uninstall(&mut self, id: &str, cx: &mut Context<Self>) {
         let (busy, failed) = match self.extension(id, cx).is_some_and(|one| one.is_dev()) {
-            true => (Busy::Unlist, "확장을 목록에서 빼지 못했어요"),
-            false => (Busy::Uninstall, "확장을 삭제하지 못했어요"),
+            true => (Busy::Unlist, t!("Couldn't remove the extension from the list")),
+            false => (Busy::Uninstall, t!("Couldn't uninstall the extension")),
         };
         let (extension, servers) = (id.to_owned(), self.removable(id));
         let work = async move |api: Rc<dyn ExtensionsApi>| {
@@ -1078,7 +1099,7 @@ impl ExtensionsStore {
         let on = themes::installed(cx).iter().any(|one| one.manifest.id == id && one.enabled);
         let extension = id.to_owned();
         let work = async move |api: Rc<dyn ExtensionsApi>| api.enable(extension, !on).await;
-        self.change(id, Busy::Toggle, "확장 상태를 바꾸지 못했어요", work, cx);
+        self.change(id, Busy::Toggle, t!("Couldn't change the extension's status"), work, cx);
     }
 
     /// Removes Baton's own copies of these language servers.
@@ -1090,13 +1111,13 @@ impl ExtensionsStore {
             }
             Ok(())
         };
-        self.change(id, Busy::RemoveServer, "언어 서버를 삭제하지 못했어요", work, cx);
+        self.change(id, Busy::RemoveServer, t!("Couldn't delete the language server"), work, cx);
     }
 
     /// Looks again at what stands in the way of a language server.
     pub fn check(&mut self, id: &str, cx: &mut Context<Self>) {
         let work = async |_: Rc<dyn ExtensionsApi>| Ok(());
-        self.change(id, Busy::Check, "언어 서버 상태를 확인하지 못했어요", work, cx);
+        self.change(id, Busy::Check, t!("Couldn't check the language server"), work, cx);
     }
 
     /// Does again what failed.
@@ -1135,6 +1156,7 @@ mod tests {
             kinds: vec![lang_servers::KIND.into()],
             keywords: Some(vec!["rust".into(), ".rs".into(), "Cargo.toml".into()]),
             permissions: None,
+            translations: Vec::new(),
             files: Vec::new(),
         });
         let files = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
@@ -1146,14 +1168,14 @@ mod tests {
 
     #[test]
     fn sizes_and_hosts() {
-        assert_eq!((size_text(100), size_text(3 * 1024 * 1024 + 700_000)), ("약 1 KB".into(), "약 4 MB".into()));
+        assert_eq!((size_text(100), size_text(3 * 1024 * 1024 + 700_000)), ("About 1 KB".into(), "About 4 MB".into()));
         assert_eq!(host("https://github.com/a/b.gz"), "github.com");
     }
 
     #[test]
     fn baton_version_requirement_text_and_code_kinds() {
-        assert_eq!(version_notice(Some("0.4.0"), "0.3.4"), Some("Baton 0.4.0 이상 필요해요".into()));
-        assert_eq!(version_notice(Some("v1.0.0"), "0.3.4"), Some("Baton 1.0.0 이상 필요해요".into()));
+        assert_eq!(version_notice(Some("0.4.0"), "0.3.4"), Some("Needs Baton 0.4.0 or later".into()));
+        assert_eq!(version_notice(Some("v1.0.0"), "0.3.4"), Some("Needs Baton 1.0.0 or later".into()));
         assert_eq!(version_notice(Some("0.3.4"), "0.3.4"), None);
         assert_eq!(version_notice(Some("0.2.0"), "0.3.4"), None);
         // Unparsable versions are allowed.
@@ -1161,6 +1183,6 @@ mod tests {
         assert_eq!(version_notice(Some("0.4"), "0.3.4"), None);
         assert_eq!(version_notice(None, "0.3.4"), None);
 
-        assert!(shown_kind(CODE) && shown_kind(VIEWS) && shown_kind(COMMANDS));
+        assert!(shown_kind(CODE) && shown_kind(VIEWS) && shown_kind(COMMANDS) && shown_kind(TRANSLATIONS));
     }
 }

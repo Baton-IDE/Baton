@@ -127,7 +127,7 @@ impl McpPanel {
             let _ = this.update(cx, |this, cx| {
                 let errors = [list.as_ref().err(), support.as_ref().err(), own.as_ref().err()];
                 let error = errors.into_iter().flatten().next();
-                this.load_error = error.map(|error| format!("MCP 설정을 불러오지 못했어요: {error}"));
+                this.load_error = error.map(|error| t!("Couldn't load the MCP settings: {error}", error));
                 this.servers = list.unwrap_or_default();
                 this.support = support.unwrap_or_default();
                 this.own = own.unwrap_or_default();
@@ -203,13 +203,13 @@ impl McpPanel {
     fn toggle(&mut self, name: &str, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut next = self.servers.clone();
         next.iter_mut().filter(|server| server.name == name).for_each(|server| server.enabled = enabled);
-        self.save(next, "MCP 설정을 저장하지 못했어요", window, cx);
+        self.save(next, t!("Couldn't save the MCP settings"), window, cx);
     }
 
     fn delete(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let next = self.servers.iter().filter(|server| server.name != name).cloned().collect();
         self.focus.focus(window, cx);
-        self.save(next, "MCP 서버를 삭제하지 못했어요", window, cx);
+        self.save(next, t!("Couldn't delete the MCP server"), window, cx);
     }
 
     fn ask_delete(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -299,12 +299,12 @@ impl McpPanel {
             let (this, then) = (this.clone(), then.clone());
             dialog
                 .centered()
-                .title("변경 사항 버리기")
+                .title(t!("Discard changes"))
                 .description(message.clone())
                 .confirm()
-                .ok_text("버리기")
+                .ok_text(t!("Discard"))
                 .ok_variant(ButtonVariant::Danger)
-                .cancel_text("취소")
+                .cancel_text(t!("Cancel"))
                 .on_ok(move |_, window, cx| {
                     this.update(cx, |this, cx| then(this, window, cx));
                     true
@@ -322,14 +322,14 @@ impl McpPanel {
             // The question itself closes first.
             window.defer(cx, |window, cx| window.close_dialog(cx));
         };
-        self.ask("저장하지 않은 변경 사항이 있어요. 버리고 설정을 닫을까요?".to_owned(), discard, window, cx);
+        self.ask(t!("You have unsaved changes. Discard them and close Settings?").to_owned(), discard, window, cx);
         false
     }
 
     /// Back to the list; what was typed is asked about first.
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.unsaved(cx) {
-            let message = "저장하지 않은 변경 사항이 있어요. 버리고 목록으로 돌아갈까요?".to_owned();
+            let message = t!("You have unsaved changes. Discard them and go back to the list?").to_owned();
             self.ask(message, |this, window, cx| this.show_list(window, cx), window, cx);
         } else {
             self.show_list(window, cx);
@@ -417,31 +417,31 @@ impl McpPanel {
                         .text_size(text(12.5))
                         .checked(server.enabled)
                         .disabled(self.locked())
-                        .label(if server.enabled { "사용" } else { "사용 안 함" })
-                        .accessibility_label(format!("{name} 사용"))
+                        .label(if server.enabled { t!("Enabled") } else { t!("Disabled") })
+                        .accessibility_label(t!("Enable {name}", name))
                         .on_change(cx.listener(move |this, on: &bool, window, cx| this.toggle(&toggled, *on, window, cx))),
                 )
                 .into_any_element(),
             button(format!("mcp-check-{name}"))
                 .icon(Icon::new(IconName::Plug))
                 .loading(checking)
-                .label(if checking { "확인 중…" } else { "연결 확인" })
+                .label(if checking { t!("Checking…") } else { t!("Check connection") })
                 .disabled(checking || self.api.is_none())
                 .on_click(cx.listener(move |this, _, _, cx| this.check(checked.clone(), cx)))
                 .into_any_element(),
             button(format!("mcp-edit-{name}"))
                 .ghost()
                 .icon(Icon::new(IconName::Pencil))
-                .tooltip("편집")
-                .accessibility_label(format!("{name} 편집"))
+                .tooltip(t!("Edit"))
+                .accessibility_label(t!("Edit {name}", name))
                 .disabled(self.locked())
                 .on_click(cx.listener(move |this, _, window, cx| this.show_form(Some(&edited), window, cx)))
                 .into_any_element(),
             button(format!("mcp-delete-{name}"))
                 .ghost()
                 .icon(Icon::new(IconName::Trash))
-                .tooltip("삭제")
-                .accessibility_label(format!("{name} 삭제"))
+                .tooltip(t!("Delete"))
+                .accessibility_label(t!("Delete {name}", name))
                 .disabled(self.locked())
                 .on_click(cx.listener(move |this, _, window, cx| this.ask_delete(Some(deleted.clone()), window, cx)))
                 .into_any_element(),
@@ -452,15 +452,15 @@ impl McpPanel {
     fn delete_question(&self, name: &str, cx: &Context<Self>) -> Vec<AnyElement> {
         let name = name.to_owned();
         vec![
-            div().flex_none().text_size(text(12.5)).child("이 서버를 삭제할까요?").into_any_element(),
+            div().flex_none().text_size(text(12.5)).child(t!("Delete this server?")).into_any_element(),
             button("mcp-delete-no".into())
-                .label("취소")
+                .label(t!("Cancel"))
                 .disabled(self.saving)
                 .on_click(cx.listener(|this, _, window, cx| this.ask_delete(None, window, cx)))
                 .into_any_element(),
             button("mcp-delete-yes".into())
                 .danger()
-                .label(if self.saving { "삭제 중…" } else { "삭제" })
+                .label(if self.saving { t!("Deleting…") } else { t!("Delete") })
                 .disabled(self.saving)
                 .on_click(cx.listener(move |this, _, window, cx| this.delete(&name, window, cx)))
                 .into_any_element(),
@@ -474,46 +474,46 @@ impl McpPanel {
         let check_all = button("mcp-check-all".into())
             .icon(Icon::new(IconName::Plug))
             .loading(checking)
-            .label(if checking { "확인 중…" } else { "모두 확인" })
-            .tooltip("사용 중인 서버의 연결을 모두 확인해요")
+            .label(if checking { t!("Checking…") } else { t!("Check all") })
+            .tooltip(t!("Check the connection of every enabled server"))
             .disabled(checking || self.api.is_none())
             .on_click(cx.listener(|this, _, _, cx| this.check_all(cx)));
         let import = button("mcp-import".into())
             .icon(Icon::new(IconName::FileBraces))
-            .label("JSON·TOML로 가져오기")
+            .label(t!("Import JSON or TOML"))
             .disabled(self.locked())
             .on_click(cx.listener(|this, _, window, cx| this.show_import(window, cx)));
         let add = button("mcp-add".into())
             .primary()
             .icon(Icon::new(IconName::Plus))
-            .label("추가")
+            .label(t!("Add"))
             .disabled(self.locked())
             .on_click(cx.listener(|this, _, window, cx| this.show_form(None, window, cx)));
         let buttons = div().flex().gap(px(6.)).children(any.then_some(check_all)).child(import).child(add);
-        let intro = "여기 등록한 서버는 Baton이 시작하는 모든 에이전트 대화에 붙어요. 새로 시작하거나 다시 연결한 대화부터 적용돼요.";
+        let intro = t!("Servers added here are attached to every agent chat Baton starts. They apply to chats started or reconnected from now on.");
         let small = |text: &'static str| settings::note(text, cx);
         let servers = if self.loading {
-            vec![small("MCP 설정을 불러오는 중이에요…").debug_selector(|| "mcp-loading".into())]
+            vec![small(t!("Loading MCP settings…")).debug_selector(|| "mcp-loading".into())]
         } else if self.servers.is_empty() && self.load_error.is_none() {
-            vec![small("등록된 공통 MCP 서버가 없어요.").debug_selector(|| "mcp-empty".into())]
+            vec![small(t!("No shared MCP servers yet.")).debug_selector(|| "mcp-empty".into())]
         } else {
             self.servers.iter().map(|server| self.server_row(server, cx)).collect()
         };
         div()
             .child(
-                div().flex().items_center().justify_between().child(settings::heading("공통 MCP 서버", cx).mt_0().mb_0()).child(buttons),
+                div().flex().items_center().justify_between().child(settings::heading(t!("Shared MCP servers"), cx).mt_0().mb_0()).child(buttons),
             )
             .child(small(intro).mt(px(4.)).mb(px(10.)))
             .children(self.load_error.as_ref().map(|error| failure(error, cx).debug_selector(|| "mcp-load-error".into())))
             .children(self.action_error.as_ref().map(|error| failure(error, cx).debug_selector(|| "mcp-action-error".into())))
             .children(servers)
-            .child(settings::heading("에이전트 지원", cx).mb(px(4.)))
-            .child(small("stdio 서버는 모든 에이전트가 지원해요. http 서버는 지원하지 않는 에이전트에서는 빠져요.").mb(px(6.)))
-            .when(self.support.is_empty() && !self.loading, |list| list.child(small("설치된 에이전트 정보가 없어요.")))
+            .child(settings::heading(t!("Agent support"), cx).mb(px(4.)))
+            .child(small(t!("Every agent supports stdio servers. HTTP servers are left out for agents that don't support them.")).mb(px(6.)))
+            .when(self.support.is_empty() && !self.loading, |list| list.child(small(t!("No information about installed agents."))))
             .children(self.support.iter().map(|agent| support_row(agent, cx)))
-            .child(settings::heading("에이전트 자체 설정", cx).mb(px(4.)))
-            .child(small("각 에이전트가 자체 설정 파일에 두고 있는 서버예요. 원래대로 그 에이전트에서만 작동해요.").mb(px(8.)))
-            .when(self.own.is_empty() && !self.loading, |list| list.child(small("감지된 에이전트 자체 MCP 설정이 없어요.")))
+            .child(settings::heading(t!("Agents' own settings"), cx).mb(px(4.)))
+            .child(small(t!("Servers each agent keeps in its own config files. They still work only in that agent.")).mb(px(8.)))
+            .when(self.own.is_empty() && !self.loading, |list| list.child(small(t!("No MCP servers found in the agents' own settings."))))
             .child(self.own_servers(cx))
     }
 
@@ -646,14 +646,14 @@ pub(crate) fn check_banner(
         .bg(t.surface_2)
         .text_size(text(12.5));
     if !result.ok {
-        let error = result.error.as_deref().filter(|error| !error.is_empty()).unwrap_or("연결을 확인하지 못했어요.");
+        let error = result.error.as_deref().filter(|error| !error.is_empty()).unwrap_or(t!("Couldn't check the connection."));
         return banner.text_color(t.danger).child(error.to_owned());
     }
     let more = (!result.tools.is_empty()).then(|| {
         button(format!("mcp-tools-{name}"))
             .ghost()
             .icon(Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }))
-            .label(if expanded { "도구 목록 접기" } else { "도구 목록 보기" })
+            .label(if expanded { t!("Hide tools") } else { t!("Show tools") })
             .aria_expanded(expanded)
             .on_click(toggle)
     });
@@ -690,7 +690,7 @@ fn support_row(agent: &McpAgentSupport, cx: &App) -> Div {
         let answer = match supported {
             Some(true) => div().text_color(t.ok).font_weight(FontWeight::SEMIBOLD).child("✓"),
             Some(false) => div().text_color(t.danger).child("✗"),
-            None => div().text_color(t.muted).child("아직 모름 (한 번 실행되면 알 수 있어요)"),
+            None => div().text_color(t.muted).child(t!("Unknown (shown after it runs once)")),
         };
         div().flex().items_center().gap(px(5.)).child(div().text_color(t.muted).child(kind)).child(answer)
     };
@@ -741,7 +741,7 @@ fn demo_servers() -> Vec<McpServerConfig> {
     let command = |args, env| McpTransport::Stdio { command: "npx".into(), args, env };
     let token = McpEnvVar { name: "API_TOKEN".into(), value: "demo".into() };
     vec![
-        server("filesystem", true, command(args(&["-y", "@modelcontextprotocol/server-filesystem", "/예시"]), Vec::new())),
+        server("filesystem", true, command(args(&["-y", "@modelcontextprotocol/server-filesystem", "/example"]), Vec::new())),
         server("docs", true, McpTransport::Http { url: "https://docs.example.com/mcp".into(), headers: Vec::new() }),
         server("tickets", false, command(args(&["-y", "tickets-mcp"]), vec![token])),
     ]

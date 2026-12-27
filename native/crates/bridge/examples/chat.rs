@@ -80,7 +80,7 @@ fn main() {
         let session_id = session["sessionId"]
             .as_str()
             .ok_or_else(|| baton_bridge::HubError {
-                message: "세션 ID가 응답에 없어요.".into(),
+                message: "The response has no session ID.".into(),
                 auth_required: false,
                 auth_methods: Value::Null,
             })?;

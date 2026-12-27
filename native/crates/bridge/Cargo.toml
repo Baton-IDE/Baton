@@ -9,6 +9,7 @@ description = "Bridge between baton-core and the native front end (tokio runtime
 [dependencies]
 cargo-packager-updater = "=0.2.3"
 baton-core = { path = "../../../src-tauri/crates/core" }
+baton-i18n = { path = "../../../src-tauri/crates/i18n" }
 baton-ext = { path = "../ext" }
 async-channel = "=2.5.0"
 base64 = "=0.22.1"

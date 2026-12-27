@@ -7,6 +7,9 @@
 //! unbounded [`Receiver`], and exposes runtime-independent async command
 //! methods whose futures can be awaited on any executor.
 
+#[macro_use]
+extern crate baton_i18n;
+
 use std::ffi::OsString;
 use std::future::Future;
 use std::io;
@@ -85,7 +88,7 @@ const STOP_AGENTS_TIMEOUT: Duration = Duration::from_secs(2);
 const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 /// Each holds up to about 64 KB of output.
 const MAX_TERMINAL_EVENTS: usize = 16;
-const SHUTDOWN_MESSAGE: &str = "백엔드가 종료됐어요.";
+const SHUTDOWN_MESSAGE: &str = mark!("The backend has stopped.");
 
 struct ChannelSink {
     events: async_channel::Sender<Event>,
@@ -568,7 +571,7 @@ impl Backend {
         async move {
             rx.recv().await.unwrap_or_else(|_| {
                 Err(HubError {
-                    message: SHUTDOWN_MESSAGE.into(),
+                    message: baton_i18n::text(SHUTDOWN_MESSAGE).into(),
                     auth_required: false,
                     auth_methods: Value::Null,
                 })
@@ -587,7 +590,7 @@ impl Backend {
         self.handle.spawn(async move {
             let _ = tx.try_send(work(core).await);
         });
-        async move { rx.recv().await.unwrap_or_else(|_| Err(SHUTDOWN_MESSAGE.into())) }
+        async move { rx.recv().await.unwrap_or_else(|_| Err(baton_i18n::text(SHUTDOWN_MESSAGE).into())) }
     }
 }
 
@@ -606,10 +609,10 @@ fn default_dirs_from(home_override: Option<OsString>) -> io::Result<Dirs> {
         });
     }
     let config = dirs::config_dir()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "설정 폴더를 찾을 수 없어요."))?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, t!("Couldn't find the config folder.")))?
         .join(NATIVE_IDENTIFIER);
     let data = dirs::data_dir()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "데이터 폴더를 찾을 수 없어요."))?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, t!("Couldn't find the data folder.")))?
         .join(NATIVE_IDENTIFIER);
     Ok(Dirs { config, data })
 }

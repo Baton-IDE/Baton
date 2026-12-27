@@ -45,35 +45,35 @@ pub(crate) fn now_ms() -> u64 {
 pub(crate) fn fmt_reset_remaining(resets_at_ms: u64, now_ms: u64) -> String {
     let total_secs = resets_at_ms.saturating_sub(now_ms) / 1000;
     if total_secs < 60 {
-        return "곧 초기화".to_owned();
+        return t!("Resets soon").to_owned();
     }
     let total_mins = total_secs / 60;
     let days = total_mins / (24 * 60);
     let hours = (total_mins / 60) % 24;
     let mins = total_mins % 60;
     if days > 0 && hours > 0 {
-        format!("{days}일 {hours}시간 뒤 초기화")
+        t!("Resets in {days}d {hours}h", days, hours)
     } else if days > 0 {
-        format!("{days}일 뒤 초기화")
+        t!("Resets in {days}d", days)
     } else if hours > 0 && mins > 0 {
-        format!("{hours}시간 {mins}분 뒤 초기화")
+        t!("Resets in {hours}h {mins}m", hours, mins)
     } else if hours > 0 {
-        format!("{hours}시간 뒤 초기화")
+        t!("Resets in {hours}h", hours)
     } else {
-        format!("{mins}분 뒤 초기화")
+        t!("Resets in {mins}m", mins)
     }
 }
 
 pub(crate) fn fmt_age(modified_ms: u64, now_ms: u64) -> String {
     let diff_secs = now_ms.saturating_sub(modified_ms) / 1000;
     if diff_secs < 60 {
-        "방금 전".to_owned()
+        t!("just now").to_owned()
     } else if diff_secs < 3600 {
-        format!("{}분 전", diff_secs / 60)
+        t!("{minutes}m ago", minutes = diff_secs / 60)
     } else if diff_secs < 86_400 {
-        format!("{}시간 전", diff_secs / 3600)
+        t!("{hours}h ago", hours = diff_secs / 3600)
     } else {
-        format!("{}일 전", diff_secs / 86_400)
+        t!("{days}d ago", days = diff_secs / 86_400)
     }
 }
 
@@ -81,12 +81,9 @@ pub(crate) fn format_apply_result(file: &str, result: Result<ApplyOutcome, Strin
     match result {
         Ok(r) if r.applied => format!("{file}: {}", r.message),
         Ok(r) if !r.conflicts.is_empty() => {
-            format!(
-                "{file}: {} 파일에 충돌 표시가 남아 있어요. 직접 해결해 주세요.",
-                r.conflicts.join(", ")
-            )
+            t!("{file}: Conflict markers are left in {files}. Resolve them by hand.", file, files = r.conflicts.join(", "))
         }
-        Ok(r) => format!("{file}: 적용하지 못했어요. {}", r.message),
+        Ok(r) => t!("{file}: Couldn't apply. {message}", file, message = r.message),
         Err(e) => format!("{file}: {e}"),
     }
 }
@@ -293,14 +290,12 @@ impl ChatBanners {
                 let file_for_ok = file.clone();
                 dialog
                     .centered()
-                    .title("병합하지 않은 작업 삭제")
-                    .description(format!(
-                        "'{file}'을(를) 삭제할까요? 이 작업 내용은 되돌릴 수 없어요."
-                    ))
+                    .title(t!("Delete unmerged work"))
+                    .description(t!("Delete “{file}”? This work can't be recovered.", file))
                     .confirm()
-                    .ok_text("삭제")
+                    .ok_text(t!("Delete"))
                     .ok_variant(ButtonVariant::Danger)
-                    .cancel_text("취소")
+                    .cancel_text(t!("Cancel"))
                     .on_ok(move |_, _, cx| {
                         let _ = view.update(cx, |this, cx| {
                             this.delete_patch(file_for_ok.clone(), cx);
@@ -372,24 +367,21 @@ impl ChatBanners {
         cx: &mut Context<Self>,
     ) -> Div {
         let heading = match limit.resets_at {
-            Some(at) => format!(
-                "총괄({agent_name})이 사용량 한도에 걸렸어요 · {}",
-                fmt_reset_remaining(at, now)
-            ),
-            None => format!("총괄({agent_name})이 사용량 한도에 걸렸어요"),
+            Some(at) => t!("The lead ({agent_name}) hit its usage limit · {reset}", agent_name, reset = fmt_reset_remaining(at, now)),
+            None => t!("The lead ({agent_name}) hit its usage limit", agent_name),
         };
         let candidates = candidates.into_iter().enumerate().map(|(i, (id, name))| {
             banner_button(("handoff", i))
                 .primary()
                 .disabled(connecting)
-                .label(format!("{name}로 이어서 하기"))
+                .label(t!("Continue with {name}", name))
                 .on_click(cx.listener(move |this, _, _, cx| this.handoff(id.clone(), cx)))
         });
         let candidates: Vec<_> = candidates.collect();
         let close = banner_button("dismiss-limit")
-            .label("닫기")
+            .label(t!("Close"))
             .on_click(cx.listener(|this, _, _, cx| this.dismiss_limit(cx)));
-        let text = "지금까지 대화를 정리해서 다른 에이전트에게 넘길 수 있어요. 정리한 내용만 넘어가서 세세한 맥락은 빠질 수 있어요.";
+        let text = t!("You can summarize this chat and hand it over to another agent. Only the summary carries over, so some details may be lost.");
         let actions = h_flex().flex_wrap().gap(px(6.)).children(candidates).child(close);
         banner(cx).child(banner_text(heading, text, cx)).child(actions)
     }
@@ -415,7 +407,7 @@ impl ChatBanners {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("병합하지 않은 작업 {count}개가 남아 있어요")),
+                            .child(tn!(count, "{n} unmerged task left", "{n} unmerged tasks left")),
                     )
                     .children(self.unmerged_result.clone().map(|res| {
                         div().text_xs().text_color(t.muted).child(res)
@@ -424,7 +416,7 @@ impl ChatBanners {
             .child(if has_patches {
                 Button::new("toggle-unmerged")
                     .small()
-                    .label(if open { "접기" } else { "펼치기" })
+                    .label(if open { t!("Collapse") } else { t!("Expand") })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.unmerged_open = !this.unmerged_open;
                         cx.notify();
@@ -433,7 +425,7 @@ impl ChatBanners {
                 Button::new("clear-unmerged-result")
                     .ghost()
                     .small()
-                    .label("닫기")
+                    .label(t!("Close"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.unmerged_result = None;
                         cx.notify();
@@ -458,9 +450,9 @@ impl ChatBanners {
                 let file_for_delete = file.clone();
                 let busy = self.busy_patch.as_deref() == Some(file.as_str());
                 let meta = if patch.modified > 0 {
-                    format!("파일 {}개 · {}", patch.files.len(), fmt_age(patch.modified, now))
+                    tn!(patch.files.len(), "{n} file · {age}", "{n} files · {age}", age = fmt_age(patch.modified, now))
                 } else {
-                    format!("파일 {}개", patch.files.len())
+                    tn!(patch.files.len(), "{n} file", "{n} files")
                 };
                 let tip = patch.files.join("\n");
                 let mut name_el = div()
@@ -497,7 +489,7 @@ impl ChatBanners {
                                         .primary()
                                         .small()
                                         .disabled(busy)
-                                        .label("적용")
+                                        .label(t!("Apply"))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.apply_patch(file_for_apply.clone(), cx);
                                         })),
@@ -506,7 +498,7 @@ impl ChatBanners {
                                     Button::new(("delete-unmerged", i))
                                         .small()
                                         .disabled(busy)
-                                        .label("삭제")
+                                        .label(t!("Delete"))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.confirm_delete_patch(
                                                 file_for_delete.clone(),
@@ -524,15 +516,15 @@ impl ChatBanners {
 
     /// A finished task: its worktree is gone, so its chat can only be read.
     fn render_archived(&self, cx: &App) -> Div {
-        let text = "작업 폴더가 정리돼서 기록만 볼 수 있어요. 이어서 할 일은 총괄 대화에서 새로 맡겨 주세요.";
-        banner(cx).border_color(tokens(cx).border).child(banner_text("끝난 작업이에요", text, cx))
+        let text = t!("The task's folder was cleaned up, so you can only read its history. For follow-up work, hand out a new task from the lead chat.");
+        banner(cx).border_color(tokens(cx).border).child(banner_text(t!("This task is finished"), text, cx))
     }
 
     fn render_failed(&self, error: String, cx: &mut Context<Self>) -> Div {
-        let retry = banner_button("retry-attach").primary().label("다시 시도").on_click(cx.listener(|this, _, _, cx| {
+        let retry = banner_button("retry-attach").primary().label(t!("Try again")).on_click(cx.listener(|this, _, _, cx| {
             this.store.update(cx, |store, cx| store.retry_attach(&this.key, cx));
         }));
-        banner(cx).child(banner_text("대화를 다시 연결하지 못했어요", error, cx)).child(retry)
+        banner(cx).child(banner_text(t!("Couldn't reconnect the chat"), error, cx)).child(retry)
     }
 }
 
@@ -624,7 +616,7 @@ impl Render for OtherWork {
         let Some((others, signature)) = self.shown(cx) else { return Empty.into_any_element() };
         let t = tokens(cx);
         let chips = others.iter().take(MAX_OTHER_WORK_CHIPS).enumerate().map(|(i, (key, title))| {
-            let label = if title.is_empty() { "새 대화".to_owned() } else { title.clone() };
+            let label = if title.is_empty() { t!("New chat").to_owned() } else { title.clone() };
             let (store, key) = (self.store.clone(), key.clone());
             div()
                 .id(("other-work", i))
@@ -646,7 +638,7 @@ impl Render for OtherWork {
             .flex_wrap()
             .gap(px(4.))
             .children(chips)
-            .when(more > 0, |d| d.child(div().text_color(t.muted).child(format!("외 {more}개"))));
+            .when(more > 0, |d| d.child(div().text_color(t.muted).child(t!("+{more} more", more))));
         let body = h_flex()
             .flex_1()
             .min_w_0()
@@ -654,9 +646,9 @@ impl Render for OtherWork {
             .gap_x(px(8.))
             .gap_y(px(2.))
             // The width lets it wrap in the narrow dock.
-            .child(div().max_w_full().child("같은 폴더에서 다른 대화가 작업 중이에요 · 같은 파일을 고치면 서로 덮어쓸 수 있어요"))
+            .child(div().max_w_full().child(t!("Other chats are working in this folder · editing the same files can overwrite each other's changes")))
             .child(list);
-        let mut close = Trigger::new("dismiss-other-work").p(px(2.)).text_color(t.muted).named("닫기");
+        let mut close = Trigger::new("dismiss-other-work").p(px(2.)).text_color(t.muted).named(t!("Close"));
         close.hovered = Some((transparent_black(), t.text_2.into()));
         let close = close.child(Icon::new(IconName::Close).size(px(12.))).on_click(cx.listener(move |this, _, _, cx| {
             this.dismissed = Some(signature.clone());
@@ -784,27 +776,27 @@ mod tests {
     #[test]
     fn formats_remaining_reset_time_and_age() {
         let now = 1_000_000_000;
-        assert_eq!(fmt_reset_remaining(now, now), "곧 초기화");
-        assert_eq!(fmt_reset_remaining(now + 45_000, now), "곧 초기화");
-        assert_eq!(fmt_reset_remaining(now + 15 * 60_000, now), "15분 뒤 초기화");
-        assert_eq!(fmt_reset_remaining(now + 2 * 3_600_000, now), "2시간 뒤 초기화");
+        assert_eq!(fmt_reset_remaining(now, now), "Resets soon");
+        assert_eq!(fmt_reset_remaining(now + 45_000, now), "Resets soon");
+        assert_eq!(fmt_reset_remaining(now + 15 * 60_000, now), "Resets in 15m");
+        assert_eq!(fmt_reset_remaining(now + 2 * 3_600_000, now), "Resets in 2h");
         assert_eq!(
             fmt_reset_remaining(now + (2 * 60 + 10) * 60_000, now),
-            "2시간 10분 뒤 초기화"
+            "Resets in 2h 10m"
         );
         assert_eq!(
             fmt_reset_remaining(now + 24 * 3_600_000, now),
-            "1일 뒤 초기화"
+            "Resets in 1d"
         );
         assert_eq!(
             fmt_reset_remaining(now + (2 * 24 + 5) * 3_600_000, now),
-            "2일 5시간 뒤 초기화"
+            "Resets in 2d 5h"
         );
 
-        assert_eq!(fmt_age(now - 30_000, now), "방금 전");
-        assert_eq!(fmt_age(now - 10 * 60_000, now), "10분 전");
-        assert_eq!(fmt_age(now - 3 * 3_600_000, now), "3시간 전");
-        assert_eq!(fmt_age(now - 2 * 86_400_000, now), "2일 전");
+        assert_eq!(fmt_age(now - 30_000, now), "just now");
+        assert_eq!(fmt_age(now - 10 * 60_000, now), "10m ago");
+        assert_eq!(fmt_age(now - 3 * 3_600_000, now), "3h ago");
+        assert_eq!(fmt_age(now - 2 * 86_400_000, now), "2d ago");
     }
 
     #[test]
@@ -829,7 +821,7 @@ mod tests {
                     message: String::new(),
                 })
             ),
-            "b.patch: src/a.rs, src/b.rs 파일에 충돌 표시가 남아 있어요. 직접 해결해 주세요."
+            "b.patch: Conflict markers are left in src/a.rs, src/b.rs. Resolve them by hand."
         );
         assert_eq!(
             format_apply_result(
@@ -840,7 +832,7 @@ mod tests {
                     message: "git 오류".to_owned(),
                 })
             ),
-            "c.patch: 적용하지 못했어요. git 오류"
+            "c.patch: Couldn't apply. git 오류"
         );
         assert_eq!(
             format_apply_result("d.patch", Err("실패".to_owned())),

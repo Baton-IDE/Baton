@@ -123,7 +123,7 @@ fn read_source(path: &Path) -> Option<Vec<u8>> {
         Ok(bytes) => Some(bytes),
         Err(e) => {
             if e.kind() != io::ErrorKind::NotFound {
-                eprintln!("{} 파일을 읽지 못해 건너뛰었어요: {e}", path.display());
+                eprintln!("skipped {}, couldn't read the file: {e}", path.display());
             }
             None
         }
@@ -136,7 +136,7 @@ fn copy_json(from: &Path, to: &Path) -> io::Result<()> {
     }
     let Some(bytes) = read_source(from) else { return Ok(()) };
     if serde_json::from_slice::<IgnoredAny>(&bytes).is_err() {
-        eprintln!("{} 파일이 올바른 JSON이 아니라 건너뛰었어요.", from.display());
+        eprintln!("skipped {}, the file isn't valid JSON", from.display());
         return Ok(());
     }
     if let Some(dir) = to.parent() {
@@ -174,7 +174,7 @@ fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     let entries = match fs::read_dir(from) {
         Ok(entries) => entries,
         Err(e) => {
-            eprintln!("{} 폴더를 읽지 못해 건너뛰었어요: {e}", from.display());
+            eprintln!("skipped {}, couldn't read the folder: {e}", from.display());
             return Ok(());
         }
     };

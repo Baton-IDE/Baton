@@ -81,7 +81,7 @@ impl Resolver for FakeResolver {
             .unwrap()
             .get(host)
             .map(|ips| ips.iter().map(|&ip| SocketAddr::new(ip, port)).collect::<Vec<_>>());
-        Box::pin(async move { addrs.ok_or_else(|| "호스트 주소를 찾지 못했어요.".to_owned()) })
+        Box::pin(async move { addrs.ok_or_else(|| "Couldn't find the host address.".to_owned()) })
     }
 }
 
@@ -217,6 +217,6 @@ fn web_requests_and_sockets_are_allowed_apart() {
         assert_eq!(decide(&origins, saved), Decision::Allow);
         assert_eq!(decide(&origins, other), Decision::Ask);
     }
-    assert!(unlisted_origin_error(web).contains("http 권한"));
-    assert!(unlisted_origin_error(socket).starts_with("db.example.com:5432 주소는 socket 권한"));
+    assert!(unlisted_origin_error(web).contains("http permission"));
+    assert!(unlisted_origin_error(socket).starts_with("To connect to db.example.com:5432, list it in the socket permission"));
 }

@@ -375,7 +375,7 @@ impl Shell {
                 .gap(px(12.))
                 .text_color(t.muted)
                 .child(Spinner::new().large())
-                .child(format!("{agent}에 연결하고 있어요…"))
+                .child(t!("Connecting to {agent}…", agent))
                 .into_any_element(),
             PaneBody::NoDoc => middle().debug_selector(|| "no-doc".into()).child(empty_logo(cx)).into_any_element(),
             PaneBody::NoChat => no_chat_view(self.frame.clone(), cx),

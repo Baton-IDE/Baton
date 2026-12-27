@@ -12,13 +12,13 @@ pub struct AccountLimit {
 
 fn claude_limit_label(kind: &str) -> &'static str {
     match kind {
-        "five_hour" => "5시간 한도",
-        "seven_day" => "주간 한도",
-        "seven_day_opus" => "주간 Opus 한도",
-        "seven_day_sonnet" => "주간 Sonnet 한도",
-        "seven_day_overage_included" => "주간 한도 (추가 사용량 포함)",
-        "overage" => "추가 사용량",
-        _ => "구독 한도",
+        "five_hour" => t!("5-hour limit"),
+        "seven_day" => t!("Weekly limit"),
+        "seven_day_opus" => t!("Weekly Opus limit"),
+        "seven_day_sonnet" => t!("Weekly Sonnet limit"),
+        "seven_day_overage_included" => t!("Weekly limit (incl. extra usage)"),
+        "overage" => t!("Extra usage"),
+        _ => t!("Subscription limit"),
     }
 }
 
@@ -75,7 +75,7 @@ fn from_claude(update: &Value) -> Vec<QuotaEntry> {
         .get("isUsingOverage")
         .and_then(Value::as_bool)
         .filter(|b| *b)
-        .map(|_| "추가 사용량으로 사용 중");
+        .map(|_| t!("Using extra usage"));
     let rate_limit_type = info.get("rateLimitType").and_then(Value::as_str);
 
     if let Some(windows) = info.get("unifiedWindows").and_then(Value::as_object) {
@@ -114,31 +114,28 @@ fn group_label(name: Option<&str>) -> String {
         Some("Claude and GPT models") => "Claude·GPT".to_owned(),
         Some("codex") => "Codex".to_owned(),
         Some(other) => other.to_owned(),
-        None => "모델".to_owned(),
+        None => t!("Model").to_owned(),
     }
 }
 
 fn window_label(window: Option<&str>, fallback: Option<&str>) -> String {
     if window == Some("weekly") {
-        return "주간 한도".to_owned();
+        return tc!("after a group name", "weekly limit").to_owned();
     }
     if let Some(w) = window
         && w.len() >= 2
     {
         let (digits, unit) = w.split_at(w.len() - 1);
         if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-            let suffix = match unit {
-                "m" => Some("분"),
-                "h" => Some("시간"),
-                "d" => Some("일"),
-                _ => None,
-            };
-            if let Some(suffix) = suffix {
-                return format!("{digits}{suffix} 한도");
+            match unit {
+                "m" => return t!("{digits}-minute limit", digits),
+                "h" => return t!("{digits}-hour limit", digits),
+                "d" => return t!("{digits}-day limit", digits),
+                _ => {}
             }
         }
     }
-    fallback.unwrap_or("한도").to_owned()
+    fallback.unwrap_or(tc!("after a group name", "limit")).to_owned()
 }
 
 /// Normalize an `account-usage` report payload into [`QuotaEntry`] values.
@@ -398,11 +395,11 @@ mod tests {
         let entries = quotas_from_update(&update);
         assert_eq!(entries.len(), 2);
         let five = entries.iter().find(|e| e.id == "claude:five_hour").unwrap();
-        assert_eq!(five.label, "5시간 한도");
+        assert_eq!(five.label, "5-hour limit");
         assert_eq!(five.status, QuotaStatus::Ok);
         assert_eq!(five.utilization, Some(25.0));
         assert_eq!(five.resets_at, Some(1000));
-        assert_eq!(five.detail.as_deref(), Some("추가 사용량으로 사용 중"));
+        assert_eq!(five.detail.as_deref(), Some("Using extra usage"));
 
         let seven = entries.iter().find(|e| e.id == "claude:seven_day").unwrap();
         assert_eq!(seven.status, QuotaStatus::Limited);
@@ -433,14 +430,14 @@ mod tests {
         let entries = quotas_from_usage_report(&report);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].id, "antigravity:b1");
-        assert_eq!(entries[0].label, "Codex 5시간 한도");
+        assert_eq!(entries[0].label, "Codex 5-hour limit");
         assert_eq!(entries[0].status, QuotaStatus::Warning);
         assert!((entries[0].utilization.unwrap() - 95.0).abs() < 1e-9);
         assert_eq!(entries[0].resets_at, Some(1_700_000_000_000));
         assert_eq!(entries[0].detail.as_deref(), Some("GPT-5"));
 
         assert_eq!(entries[1].id, "antigravity:Gemini Models-weekly");
-        assert_eq!(entries[1].label, "Gemini 주간 한도");
+        assert_eq!(entries[1].label, "Gemini weekly limit");
         assert_eq!(entries[1].status, QuotaStatus::Limited);
         assert_eq!(entries[1].utilization, Some(100.0));
         assert_eq!(

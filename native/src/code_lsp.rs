@@ -221,7 +221,7 @@ pub fn severity_order(problem: &Diagnostic) -> u8 {
 }
 
 pub fn severity_name(problem: &Diagnostic) -> &'static str {
-    ["오류", "경고", "정보", "힌트"][severity_order(problem) as usize]
+    [t!("Error"), t!("Warning"), t!("Info"), t!("Hint")][severity_order(problem) as usize]
 }
 
 /// Who reports it, such as `rustc E0308`.
@@ -608,25 +608,25 @@ pub fn best_symbol(query: &str, rows: &[SymbolRow], found: &[(usize, Vec<usize>)
 
 pub fn kind_name(kind: SymbolKind) -> &'static str {
     match kind {
-        SymbolKind::FILE => "파일",
-        SymbolKind::MODULE | SymbolKind::NAMESPACE | SymbolKind::PACKAGE => "모듈",
-        SymbolKind::CLASS => "클래스",
-        SymbolKind::METHOD => "메서드",
-        SymbolKind::PROPERTY => "속성",
-        SymbolKind::FIELD => "필드",
-        SymbolKind::CONSTRUCTOR => "생성자",
-        SymbolKind::ENUM => "열거형",
-        SymbolKind::ENUM_MEMBER => "열거 값",
-        SymbolKind::INTERFACE => "인터페이스",
-        SymbolKind::FUNCTION => "함수",
-        SymbolKind::VARIABLE => "변수",
-        SymbolKind::CONSTANT => "상수",
-        SymbolKind::STRUCT => "구조체",
-        SymbolKind::TYPE_PARAMETER => "타입",
-        SymbolKind::OBJECT => "객체",
-        SymbolKind::EVENT => "이벤트",
-        SymbolKind::OPERATOR => "연산자",
-        _ => "값",
+        SymbolKind::FILE => t!("File"),
+        SymbolKind::MODULE | SymbolKind::NAMESPACE | SymbolKind::PACKAGE => t!("Module"),
+        SymbolKind::CLASS => t!("Class"),
+        SymbolKind::METHOD => t!("Method"),
+        SymbolKind::PROPERTY => t!("Property"),
+        SymbolKind::FIELD => t!("Field"),
+        SymbolKind::CONSTRUCTOR => t!("Constructor"),
+        SymbolKind::ENUM => t!("Enum"),
+        SymbolKind::ENUM_MEMBER => t!("Enum member"),
+        SymbolKind::INTERFACE => t!("Interface"),
+        SymbolKind::FUNCTION => t!("Function"),
+        SymbolKind::VARIABLE => t!("Variable"),
+        SymbolKind::CONSTANT => t!("Constant"),
+        SymbolKind::STRUCT => t!("Struct"),
+        SymbolKind::TYPE_PARAMETER => t!("Type"),
+        SymbolKind::OBJECT => t!("Object"),
+        SymbolKind::EVENT => t!("Event"),
+        SymbolKind::OPERATOR => t!("Operator"),
+        _ => t!("Value"),
     }
 }
 

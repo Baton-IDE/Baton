@@ -7,6 +7,7 @@ publish = false
 description = "Extensions with code: what they contribute, the messages between Baton and the helper process that runs them. No UI toolkit."
 
 [dependencies]
+baton-i18n = { path = "../../../src-tauri/crates/i18n" }
 base64 = "=0.22.1"
 rquickjs = { version = "=0.15.0", default-features = false, features = ["std"] }
 serde = { version = "=1.0.230", features = ["derive"] }

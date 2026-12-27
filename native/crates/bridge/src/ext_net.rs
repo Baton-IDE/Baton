@@ -23,7 +23,7 @@ const MIN_TIMEOUT_MS: u64 = 1;
 const MAX_TIMEOUT_MS: u64 = 120_000;
 const DENY_COOLDOWN: Duration = Duration::from_secs(10);
 
-pub(crate) const TIMEOUT_ERROR: &str = "요청 시간이 초과됐어요.";
+pub(crate) const TIMEOUT_ERROR: &str = mark!("The request timed out.");
 
 /// Where one run of an extension may send web requests, or open sockets. Those are apart: an address of one is never
 /// an address of the other (`tcp://`), so neither a pattern nor an answer counts for both.
@@ -81,10 +81,10 @@ impl Resolver for SystemResolver {
         Box::pin(async move {
             let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
                 .await
-                .map_err(|_| "호스트 주소를 찾지 못했어요.".to_owned())?
+                .map_err(|_| t!("Couldn't find the host address.").to_owned())?
                 .collect();
             if addrs.is_empty() {
-                return Err("호스트 주소를 찾지 못했어요.".to_owned());
+                return Err(t!("Couldn't find the host address.").to_owned());
             }
             Ok(addrs)
         })
@@ -135,7 +135,7 @@ impl Net {
         let private = addrs.iter().any(|addr| is_private_ip(addr.ip()));
         let own_port = self.core.try_state::<Orchestra>().map(|orchestra| orchestra.port());
         if addrs.iter().any(|addr| is_private_ip(addr.ip()) && Some(addr.port()) == own_port) {
-            return Err("Baton 내부 포트에는 요청을 보낼 수 없어요.".into());
+            return Err(t!("Requests can't be sent to Baton's own port.").into());
         }
         authorize_origin(&self.core, origins, asker, origin, private).await?;
         Ok(Checked { addrs, private })
@@ -154,14 +154,14 @@ impl Budget {
 
     pub async fn run<T>(&mut self, fut: impl Future<Output = Result<T, String>>) -> Result<T, String> {
         if self.remaining.is_zero() {
-            return Err(TIMEOUT_ERROR.into());
+            return Err(baton_i18n::text(TIMEOUT_ERROR).into());
         }
         let started = Instant::now();
         let outcome = tokio::time::timeout(self.remaining, fut).await;
         self.remaining = self.remaining.saturating_sub(started.elapsed());
         match outcome {
             Ok(res) => res,
-            Err(_) => Err(TIMEOUT_ERROR.into()),
+            Err(_) => Err(baton_i18n::text(TIMEOUT_ERROR).into()),
         }
     }
 }
@@ -176,8 +176,8 @@ enum Decision {
 fn unlisted_origin_error(origin: &str) -> String {
     // As it is written in the permission.
     match origin.strip_prefix(TCP) {
-        Some(address) => format!("{address} 주소는 socket 권한에 적어 두어야 연결할 수 있어요."),
-        None => format!("{origin} 주소는 http 권한에 적어 두어야 요청할 수 있어요."),
+        Some(address) => t!("To connect to {address}, list it in the socket permission.", address),
+        None => t!("To send requests to {origin}, list it in the http permission.", origin),
     }
 }
 
@@ -192,10 +192,10 @@ pub(crate) fn parse_timeout(val: Option<&Value>) -> Result<Duration, String> {
             } else if let Some(f) = n.as_f64().filter(|f| f.is_finite()) {
                 (f.round() as i64).clamp(MIN_TIMEOUT_MS as i64, MAX_TIMEOUT_MS as i64) as u64
             } else {
-                return Err("timeout 값이 올바르지 않아요.".into());
+                return Err(t!("The timeout value isn't valid.").into());
             }
         }
-        Some(_) => return Err("timeout 값이 올바르지 않아요.".into()),
+        Some(_) => return Err(t!("The timeout value isn't valid.").into()),
     };
     Ok(Duration::from_millis(ms))
 }
@@ -310,7 +310,7 @@ fn decide_access(listed: &[String], state: &OriginState, origin: &str, private: 
         if !private || matched.iter().any(|p| pattern_allows_private(p)) {
             return Decision::Allow;
         }
-        return Decision::Deny(format!("{origin} 주소가 로컬이나 내부 네트워크를 가리키고 있어 요청을 거절했어요."));
+        return Decision::Deny(t!("The request was refused because {origin} points to this computer or a local network.", origin));
     }
 
     if !listed.iter().any(|p| p == ASK) {
@@ -324,7 +324,7 @@ fn decide_access(listed: &[String], state: &OriginState, origin: &str, private: 
     }
 
     if state.denied.get(origin).is_some_and(|&until| now < until) {
-        return Decision::Deny(format!("{origin} 요청이 거절돼 있어요. 잠시 뒤에 다시 시도해 주세요."));
+        return Decision::Deny(t!("Requests to {origin} are being refused. Try again in a moment.", origin));
     }
 
     Decision::Ask
@@ -366,7 +366,7 @@ async fn authorize_origin(
         let _guard = guard;
         ask_origin(&core, ext, &state, &asker, origin, private).await
     });
-    asked.await.unwrap_or_else(|_| Err("요청을 처리하지 못했어요.".into()))
+    asked.await.unwrap_or_else(|_| Err(t!("Couldn't handle the request.").into()))
 }
 
 /// Asks the user about `origin` and keeps the answer.
@@ -386,7 +386,7 @@ async fn ask_origin(
             Answer::Always => &mut state.always,
             Answer::Deny | Answer::Secret(_) | Answer::Key(_) => {
                 state.denied.insert(origin.clone(), Instant::now() + DENY_COOLDOWN);
-                return Err(format!("{origin} 요청을 사용자가 거절했어요."));
+                return Err(t!("The user denied the request to {origin}.", origin));
             }
         };
         // Asked again only for more than before, so `private` is never less than what is there.

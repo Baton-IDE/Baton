@@ -33,12 +33,12 @@ pub async fn read_or_save(keys: &dyn KeyStore, new: Key, cx: &AsyncApp) -> Resul
         return Ok(new);
     }
     // Another Baton was faster.
-    let found = read().await?.ok_or("저장된 열쇠를 다시 읽을 수 없어요.")?;
+    let found = read().await?.ok_or(t!("Couldn't read the saved key back."))?;
     key_of(&found)
 }
 
 fn key_of(found: &[u8]) -> Result<Key, String> {
-    found.try_into().map(Key).map_err(|_| "저장된 열쇠의 길이가 맞지 않아요.".to_owned())
+    found.try_into().map(Key).map_err(|_| t!("The saved key has the wrong length.").to_owned())
 }
 
 /// The key store of the system. Tests and builds that are driven by a script never touch it.

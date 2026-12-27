@@ -62,15 +62,15 @@ fn account_status_text(identity: Option<&AuthStatus>, is_default: bool) -> Strin
         };
     }
     if let Some(label) = identity.and_then(|id| id.label.as_deref()) {
-        return format!("로그인됨 · {label}");
+        return t!("Signed in · {label}", label);
     }
     if identity.is_some_and(|id| id.kind == "none") {
-        return "로그인 안 됨".to_owned();
+        return t!("Not signed in").to_owned();
     }
     if is_default {
-        "기존 로그인 사용".to_owned()
+        t!("Uses your existing sign-in").to_owned()
     } else {
-        "로그인 상태는 이 계정으로 대화하면 표시돼요".to_owned()
+        t!("Sign-in status appears after you chat with this account").to_owned()
     }
 }
 
@@ -78,9 +78,9 @@ fn account_status_text(identity: Option<&AuthStatus>, is_default: bool) -> Strin
 /// Shared accounts adopted from the shipping app keep their folder on disk.
 fn delete_confirm_message(label: &str, shared: bool) -> String {
     if shared {
-        format!("'{label}' 계정을 삭제할까요? 기존 Baton의 로그인은 그대로 남아요.")
+        t!("Delete the account “{label}”? The previous Baton stays signed in.", label)
     } else {
-        format!("'{label}' 계정을 삭제할까요? 이 계정의 로그인 정보도 지워져요.")
+        t!("Delete the account “{label}”? Its sign-in data is deleted too.", label)
     }
 }
 
@@ -134,7 +134,7 @@ impl AccountsPanel {
             if select_all {
                 state.default_value(initial)
             } else {
-                state.placeholder("계정 이름 (예: 회사)")
+                state.placeholder(t!("Account name (e.g. Work)"))
             }
         });
         let submit_agent = agent_id.clone();
@@ -239,17 +239,17 @@ impl AccountsPanel {
         let has_workspace = self.frame.read(cx).store.read(cx).state.workspace.is_some();
         if !has_workspace {
             let message = if after_create {
-                "계정을 만들었어요. 로그인 터미널을 열려면 먼저 폴더를 열어 주세요."
+                t!("Account created. To open the sign-in terminal, open a folder first.")
             } else {
-                "로그인 터미널을 열려면 먼저 폴더를 열어 주세요."
+                t!("To open the sign-in terminal, open a folder first.")
             };
             self.errors.insert(agent_id.to_owned(), message.to_owned());
             cx.notify();
             return;
         }
         let title = match profile_name {
-            Some(name) => format!("{agent_name} ({name}) 로그인"),
-            None => format!("{agent_name} 로그인"),
+            Some(name) => t!("Sign in to {agent_name} ({name})", agent_name, name),
+            None => t!("Sign in to {agent_name}", agent_name),
         };
         let login = LoginRequest {
             agent_id: agent_id.to_owned(),
@@ -280,12 +280,12 @@ impl AccountsPanel {
             let (agent_id, profile_id) = (agent_id.clone(), profile.id.clone());
             dialog
                 .centered()
-                .title("계정 삭제")
+                .title(t!("Delete account"))
                 .description(div().debug_selector(move || selector.into()).child(message.clone()))
                 .confirm()
-                .ok_text("삭제")
+                .ok_text(t!("Delete"))
                 .ok_variant(ButtonVariant::Danger)
-                .cancel_text("취소")
+                .cancel_text(t!("Cancel"))
                 .on_ok(move |_, window, cx| {
                     let _ = panel.update(cx, |this, cx| this.delete_profile(agent_id.clone(), profile_id.clone(), window, cx));
                     true
@@ -325,7 +325,7 @@ impl AccountsPanel {
                     .debug_selector(move || save_sel.clone())
                     .primary()
                     .small()
-                    .label("저장")
+                    .label(t!("Save"))
                     .loading(busy)
                     .disabled(!can_save)
                     .on_click(cx.listener(move |this, _, window, cx| this.submit_edit(&save_agent, window, cx))),
@@ -334,7 +334,7 @@ impl AccountsPanel {
                 Button::new(SharedString::from(format!("acct-cancel-{agent_id}")))
                     .debug_selector(move || cancel_sel.clone())
                     .small()
-                    .label("취소")
+                    .label(t!("Cancel"))
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, _, cx| this.cancel_edit(&cancel_agent, cx))),
             )
@@ -358,8 +358,8 @@ impl AccountsPanel {
                 .id(SharedString::from(format!("acct-single-{agent_id}")))
                 .text_size(text(12.5))
                 .text_color(t.muted)
-                .tooltip(tip("이 에이전트는 로그인 정보를 한곳에만 저장해서 계정을 나눌 수 없어요"))
-                .child("계정 하나만 쓸 수 있어요")
+                .tooltip(tip(t!("This agent keeps its sign-in in one place, so it can't have separate accounts")))
+                .child(t!("One account only"))
                 .into_any_element()
         } else if edit.is_none() {
             let add_agent = agent_id.clone();
@@ -368,7 +368,7 @@ impl AccountsPanel {
                 .debug_selector(move || add_sel.clone())
                 .small()
                 .icon(IconName::Plus)
-                .label("계정 추가")
+                .label(t!("Add account"))
                 .disabled(self.api.is_none() || busy)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.begin_edit(add_agent.clone(), None, String::new(), window, cx);
@@ -390,7 +390,7 @@ impl AccountsPanel {
                 .ghost()
                 .small()
                 .icon(Icon::new(IconName::LogIn))
-                .tooltip("로그인")
+                .tooltip(t!("Sign in"))
                 .disabled(busy)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_login(&id, &name, DEFAULT_PROFILE, None, false, window, cx);
@@ -405,7 +405,7 @@ impl AccountsPanel {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_color(t.text).child("기본"))
+                        .child(div().text_color(t.text).child(t!("Default")))
                         .child(
                             div()
                                 .text_size(text(12.5))
@@ -436,7 +436,7 @@ impl AccountsPanel {
                         .ghost()
                         .small()
                         .icon(Icon::new(IconName::LogIn))
-                        .tooltip("로그인")
+                        .tooltip(t!("Sign in"))
                         .disabled(busy)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_login(&aid, &aname, &pid, Some(&pname), false, window, cx);
@@ -470,7 +470,7 @@ impl AccountsPanel {
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::Pencil))
-                            .tooltip("이름 변경")
+                            .tooltip(t!("Rename"))
                             .disabled(self.api.is_none() || busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.begin_edit(edit_aid.clone(), Some(edit_pid.clone()), edit_name.clone(), window, cx);
@@ -482,7 +482,7 @@ impl AccountsPanel {
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::Trash))
-                            .tooltip("삭제")
+                            .tooltip(t!("Delete"))
                             .disabled(self.api.is_none() || busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.confirm_delete(del_aid.clone(), del_profile.clone(), window, cx);
@@ -503,7 +503,7 @@ impl AccountsPanel {
             );
         }
 
-        let login_note = (!agent.login_note.is_empty()).then(|| settings::note(format!("로그인: {}", agent.login_note), cx));
+        let login_note = (!agent.login_note.is_empty()).then(|| settings::note(t!("Sign-in: {note}", note = agent.login_note), cx));
         let error = self.errors.get(&agent_id).cloned().map(|msg| {
             let sel = format!("acct-error-{agent_id}");
             div().debug_selector(move || sel.clone()).text_size(text(12.5)).text_color(t.danger).child(msg)
@@ -545,7 +545,7 @@ impl Render for AccountsPanel {
             (agents, profiles, identities)
         };
         if agents.is_empty() {
-            return div().child(settings::note("계정을 설정할 수 있는 설치된 에이전트가 없어요.", cx));
+            return div().child(settings::note(t!("No installed agent supports accounts."), cx));
         }
         let sections = agents.into_iter().map(|agent| {
             let own: Vec<Profile> = profiles.iter().filter(|p| p.agent_id == agent.id).cloned().collect();
@@ -652,7 +652,7 @@ mod tests {
         cx.update(|window, cx| {
             shell_menu::install(&frame, cx);
             let view = cx.new(|cx| AccountsPanel::new(panel_frame, Some(panel_api), window, cx));
-            window.open_dialog(cx, move |dialog, _, _| dialog.w(px(640.)).title("설정").child(view.clone()));
+            window.open_dialog(cx, move |dialog, _, _| dialog.w(px(640.)).title("Settings").child(view.clone()));
         });
         cx.run_until_parked();
         (store_api, fake_api, frame, cx)
@@ -669,19 +669,19 @@ mod tests {
         let email_only = AuthStatus { label: None, ..email.clone() };
         assert_eq!(account_status_text(Some(&email_only), true), "a@b.com");
         let label_only = AuthStatus { account: None, ..email };
-        assert_eq!(account_status_text(Some(&label_only), false), "로그인됨 · Max");
+        assert_eq!(account_status_text(Some(&label_only), false), "Signed in · Max");
         let none = AuthStatus { kind: "none".into(), label: None, account: None };
-        assert_eq!(account_status_text(Some(&none), true), "로그인 안 됨");
-        assert_eq!(account_status_text(None, true), "기존 로그인 사용");
-        assert_eq!(account_status_text(None, false), "로그인 상태는 이 계정으로 대화하면 표시돼요");
+        assert_eq!(account_status_text(Some(&none), true), "Not signed in");
+        assert_eq!(account_status_text(None, true), "Uses your existing sign-in");
+        assert_eq!(account_status_text(None, false), "Sign-in status appears after you chat with this account");
 
         assert_eq!(
             delete_confirm_message("회사", false),
-            "'회사' 계정을 삭제할까요? 이 계정의 로그인 정보도 지워져요."
+            "Delete the account “회사”? Its sign-in data is deleted too."
         );
         assert_eq!(
             delete_confirm_message("회사", true),
-            "'회사' 계정을 삭제할까요? 기존 Baton의 로그인은 그대로 남아요."
+            "Delete the account “회사”? The previous Baton stays signed in."
         );
     }
 
@@ -737,7 +737,7 @@ mod tests {
         // Delete own account: shows own confirmation message.
         click("acct-delete-claude-p1", cx);
         assert!(cx.debug_bounds("acct-delete-own").is_some());
-        // The focus starts on "취소".
+        // The focus starts on "Cancel".
         press_enter(cx);
         assert!(api.deletes.borrow().is_empty());
         click("acct-delete-claude-p1", cx);
@@ -807,7 +807,7 @@ mod tests {
         let panel_api = api.clone();
         cx.update(|window, cx| {
             let view = cx.new(|cx| AccountsPanel::new(panel_frame, Some(panel_api), window, cx));
-            window.open_dialog(cx, move |dialog, _, _| dialog.w(px(640.)).title("설정").child(view.clone()));
+            window.open_dialog(cx, move |dialog, _, _| dialog.w(px(640.)).title("Settings").child(view.clone()));
         });
         cx.run_until_parked();
         click("acct-login-claude-default", cx);

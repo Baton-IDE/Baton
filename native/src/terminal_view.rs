@@ -26,7 +26,7 @@ const PADDING: Edges<Pixels> = Edges { top: px(12.), right: px(8.), bottom: px(1
 const BLINK: Duration = Duration::from_millis(530);
 const AUTOSCROLL: Duration = Duration::from_millis(50);
 const MIN_THUMB: Pixels = px(24.);
-const LINK_HINT: &str = if MAC { "⌘-클릭으로 링크를 열어요." } else { "Ctrl-클릭으로 링크를 열어요." };
+const LINK_HINT: &str = if MAC { mark!("⌘-click to open the link.") } else { mark!("Ctrl-click to open the link.") };
 
 actions!(baton_terminal, [Clear, ScrollToTop, ScrollToBottom]);
 
@@ -794,11 +794,11 @@ impl TerminalView {
             PopupMenuItem::new(label.to_owned()).on_click(move |_, _, cx| view.update(cx, run))
         };
         let selected = view.read(cx).terminal.read(cx).emulator.selected_text().is_some();
-        menu.item(item("복사", |this, cx| this.copy(false, cx)).disabled(!selected))
-            .item(item("붙여넣기", Self::paste_clipboard))
-            .item(item("모두 선택", Self::select_all))
+        menu.item(item(t!("Copy"), |this, cx| this.copy(false, cx)).disabled(!selected))
+            .item(item(t!("Paste"), Self::paste_clipboard))
+            .item(item(t!("Select all"), Self::select_all))
             .item(PopupMenuItem::separator())
-            .item(item("지우기", Self::clear))
+            .item(item(t!("Clear"), Self::clear))
     }
 }
 
@@ -849,7 +849,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(|this, _: &ScrollToBottom, _, cx| this.scroll_to(ScrollTo::Bottom, cx)))
             .size_full()
             .bg(terminal_colours(cx).background)
-            .when(self.link.is_some() && !self.armed && self.drag.is_none(), |view| view.tooltip(tip(LINK_HINT)))
+            .when(self.link.is_some() && !self.armed && self.drag.is_none(), |view| view.tooltip(tip(baton_i18n::text(LINK_HINT))))
             .child(screen)
             .context_menu(move |popup, _, cx| Self::menu(&menu, popup, cx))
     }

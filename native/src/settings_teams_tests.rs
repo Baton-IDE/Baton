@@ -63,7 +63,7 @@ impl TeamsApi for Fake {
 }
 
 fn team(id: &str, name: &str, builtin: bool) -> Team {
-    let member = json!({ "id": "claude-default", "name": "Claude Code · 기본 모델", "agentId": "claude", "profileId": "default", "role": "검토" });
+    let member = json!({ "id": "claude-default", "name": "Claude Code · Default model", "agentId": "claude", "profileId": "default", "role": "검토" });
     serde_json::from_value(json!({
         "id": id, "name": name, "builtin": builtin, "members": [member], "maxParallel": 3, "isolation": "worktree",
     }))
@@ -79,7 +79,7 @@ struct Shown {
 fn show(cx: &mut TestAppContext) -> (Shown, &mut VisualTestContext) {
     cx.update(gpui_component::init);
     let api = Rc::new(Fake::default());
-    *api.teams.borrow_mut() = vec![team("auto", "자동", true), team("mine", "빠르게", false)];
+    *api.teams.borrow_mut() = vec![team("auto", "Auto", true), team("mine", "빠르게", false)];
     let agent: AgentInfo =
         serde_json::from_value(json!({ "id": "claude", "name": "Claude Code", "installed": true, "multiAccount": true }))
             .unwrap();
@@ -98,7 +98,7 @@ fn show(cx: &mut TestAppContext) -> (Shown, &mut VisualTestContext) {
         let shown = panel.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             let closing = shown.clone();
-            let dialog = dialog.w(px(680.)).title("설정").child(shown.clone());
+            let dialog = dialog.w(px(680.)).title("Settings").child(shown.clone());
             dialog.on_ok(|_, _, _| false).on_cancel(move |_, window, cx| closing.update(cx, |panel, cx| panel.may_close(window, cx)))
         });
         panel
@@ -167,7 +167,7 @@ fn a_new_team_is_checked_saved_and_given_to_the_store(cx: &mut TestAppContext) {
     click("team-new", cx);
     click("team-save", cx);
     assert!(drawn("team-error", cx) && app.api.calls.borrow().is_empty(), "it has no name");
-    type_into("team-name", "새 팀", cx);
+    type_into("team-name", "New team", cx);
     type_into("team-rules", "Gemini를 먼저 써 주세요", cx);
     click("team-save", cx);
     assert!(app.api.calls.borrow().is_empty(), "nor members");
@@ -179,9 +179,9 @@ fn a_new_team_is_checked_saved_and_given_to_the_store(cx: &mut TestAppContext) {
     assert_eq!(app.draft(cx).unwrap().members[0].role, "테스트 작성");
     click("team-save", cx);
     assert!(app.in_list(cx));
-    assert_eq!(app.stored(cx), ["자동", "빠르게", "새 팀"], "the picker sees it");
+    assert_eq!(app.stored(cx), ["Auto", "빠르게", "New team"], "the picker sees it");
     let saved = app.api.teams.borrow().last().unwrap().clone();
-    assert_eq!((saved.members[0].id.as_str(), saved.members[0].name.as_str()), ("claude-default", "Claude Code · 기본 모델"));
+    assert_eq!((saved.members[0].id.as_str(), saved.members[0].name.as_str()), ("claude-default", "Claude Code · Default model"));
     assert_eq!(saved.members[0].role, "테스트 작성");
     assert_eq!(saved.rules, "Gemini를 먼저 써 주세요");
 }
@@ -304,7 +304,7 @@ fn the_keyboard_reaches_fields_and_buttons(cx: &mut TestAppContext) {
     keys("tab", cx);
     keys("tab", cx);
     keys("tab", cx);
-    // Past the two menus and the rules: "멤버 추가". A button is pressed when its key comes up.
+    // Past the two menus and the rules: "Add member". A button is pressed when its key comes up.
     keys("enter", cx);
     cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse("enter").unwrap() });
     settle(cx);
@@ -317,11 +317,11 @@ fn built_in_and_own_teams_are_duplicated(cx: &mut TestAppContext) {
     let (app, cx) = show(cx);
     click("team-copy-1", cx);
     let draft = app.draft(cx).unwrap();
-    assert_eq!((draft.name.as_str(), draft.builtin), ("내 팀", false));
+    assert_eq!((draft.name.as_str(), draft.builtin), ("My team", false));
     keys("escape", cx);
     click("team-copy-0", cx);
     click("team-save", cx);
-    assert_eq!(app.stored(cx), ["자동", "빠르게", "빠르게 복사본"]);
+    assert_eq!(app.stored(cx), ["Auto", "빠르게", "빠르게 copy"]);
     assert_ne!(app.api.teams.borrow()[2].id, "mine");
 }
 
@@ -334,7 +334,7 @@ fn a_team_is_deleted_after_a_question(cx: &mut TestAppContext) {
     click("team-delete-0", cx);
     keys("enter", cx);
     assert_eq!(app.last_call(), "delete mine");
-    assert_eq!(app.stored(cx), ["자동"]);
+    assert_eq!(app.stored(cx), ["Auto"]);
     assert!(!drawn("team-delete-0", cx));
     keys("escape", cx);
     assert!(!is_open(cx));
@@ -364,7 +364,7 @@ fn teams_are_exported_and_imported(cx: &mut TestAppContext) {
     keys("down down enter", cx);
     click("import-run", cx);
     assert!(app.in_list(cx));
-    assert_eq!(app.stored(cx), ["자동", "빠르게", "새 것"], "overwritten and added");
+    assert_eq!(app.stored(cx), ["Auto", "빠르게", "새 것"], "overwritten and added");
     let teams = app.api.teams.borrow();
     assert_eq!(teams[1].id, "mine");
     assert_eq!(teams[2].members[0].profile_id, "default");

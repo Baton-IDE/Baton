@@ -173,9 +173,9 @@ fn nothing_released_yet_is_no_update_but_a_broken_server_is_an_error() {
         block_on(updater(&base, Some(Path::new("/x"))).check())
     };
     assert_eq!(check(404, ""), Ok(None));
-    assert_eq!(check(503, ""), Err("업데이트 서버가 응답하지 않아요 (503).".into()));
+    assert_eq!(check(503, ""), Err("The update server isn't responding (503).".into()));
     assert_eq!(check(200, "<html>"), Err(BAD_MANIFEST.into()));
-    assert!(block_on(updater("http://127.0.0.1:1", None).check()).unwrap_err().contains("연결"));
+    assert!(block_on(updater("http://127.0.0.1:1", None).check()).unwrap_err().contains("connect"));
 }
 
 /// A shipping release has one `latest.json`, which the Tauri updater reads as well.
@@ -217,7 +217,7 @@ fn the_manifest_shared_with_the_tauri_updater_offers_the_next_version() {
 fn a_release_without_this_platform_is_only_news_to_packages() {
     let base = serve(|_, _| (200, json!({ "version": "9.0.0", "platforms": {} }).to_string().into_bytes()));
     let error = block_on(updater(&base, Some(Path::new("/x"))).check()).unwrap_err();
-    assert_eq!(error, "이 컴퓨터에 맞는 새 버전이 아직 없어요.");
+    assert_eq!(error, "There is no new version for this computer yet.");
     let packaged = updater(&base, None);
     assert_eq!(block_on(packaged.check()), Ok(Some(Release { version: "9.0.0".into(), notes: None })));
     assert!(download(&packaged).1.is_err());
@@ -230,13 +230,13 @@ fn a_package_that_does_not_match_its_signature_is_refused() {
     for (signature, package) in [(SIGNATURE, &PACKAGE[1..]), ("bm90IGEgc2lnbmF0dXJl", PACKAGE), ("?", PACKAGE)] {
         let updater = updater(&release("0.2.0", signature, package), Some(&target));
         block_on(updater.check()).unwrap();
-        assert_eq!(download(&updater).1, Err("내려받은 파일의 서명이 맞지 않아서 설치하지 않았어요.".into()));
+        assert_eq!(download(&updater).1, Err("The downloaded file wasn't installed because its signature doesn't match.".into()));
         assert_eq!(block_on(updater.install()), Err(NOT_INSTALLED.into()));
     }
     let mut other_key = updater(&release("0.2.0", SIGNATURE, PACKAGE), Some(&target));
     other_key.public_key = PUBLIC_KEY.into();
     block_on(other_key.check()).unwrap();
-    assert!(download(&other_key).1.unwrap_err().contains("서명"));
+    assert!(download(&other_key).1.unwrap_err().contains("signature"));
 }
 
 // The Windows installer would end the test process.
@@ -275,7 +275,7 @@ fn a_place_that_cannot_be_updated_is_refused_before_downloading() {
     assert_eq!(download(&updater), (Vec::new(), Err(READ_ONLY.into())));
 
     assert_eq!(check_place(Path::new("/System/Volumes/없는 곳/Baton Preview.app")), Ok(()), "only a read-only disk counts");
-    assert!(check_place(&dir.0.join("it's/Baton Preview.app")).unwrap_err().contains("따옴표"));
+    assert!(check_place(&dir.0.join("it's/Baton Preview.app")).unwrap_err().contains("quote"));
 }
 
 #[test]

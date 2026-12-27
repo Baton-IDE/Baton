@@ -142,7 +142,7 @@ impl App {
     }
 
     fn move_in(&self, cx: &mut VisualTestContext) {
-        cx.update(|window, cx| move_chats(&self.frame, window, cx));
+        cx.update(|window, cx| move_chats(&self.frame, window, cx).detach());
         cx.run_until_parked();
     }
 
@@ -362,7 +362,7 @@ fn only_the_shipping_build_moves_chats(cx: &mut TestAppContext) {
     let api = api_with(Opened::default());
     let store = open_store(&api, None, cx);
     let (app, cx) = App::new(api, store, cx);
-    cx.update(|window, cx| with_window(&app.frame, window, cx));
+    cx.update(|window, cx| with_window(&app.frame, window, cx).detach());
     settle(cx);
     assert_eq!(app.api.previews.borrow().len(), usize::from(edition::SHIPPING));
 }
@@ -371,11 +371,11 @@ fn only_the_shipping_build_moves_chats(cx: &mut TestAppContext) {
 fn results_are_told_in_words() {
     let done = Imported { folders: vec![counted("/a", 2, 1, 0)], accounts: 1, teams: 2, ..Imported::default() };
     let (title, more) = summary(&done).unwrap();
-    assert_eq!((title.as_str(), more), ("대화 3개를 가져왔어요.", vec!["계정 1개, 팀 2개도 함께 가져왔어요.".to_owned()]));
+    assert_eq!((title.as_str(), more), ("Imported 3 chats.", vec!["Also imported 1 account, 2 teams.".to_owned()]));
 
     let done = Imported { folders: vec![counted("/a", 1, 0, 2)], failed: vec!["/b: 이유".into()], ..Imported::default() };
     let (_, more) = summary(&done).unwrap();
-    assert!(more[0].starts_with("대화 2개는"));
-    assert_eq!(more[1..], ["가져오지 못한 항목이 1개 있어요.", HINT]);
+    assert!(more[0].starts_with("Skipped 2 chats"));
+    assert_eq!(more[1..], ["Couldn't import 1 item.", HINT]);
     assert_eq!(summary(&Imported::default()), None);
 }

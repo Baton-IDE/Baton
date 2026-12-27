@@ -78,7 +78,9 @@ pub fn open_in_terminal(cmdline: &str) -> Result<(), String> {
     } else if cfg!(windows) {
         with_path(Command::new("cmd")).args(["/C", "start", "", "cmd", "/K", cmdline]).spawn()
     } else {
-        let script = format!("{cmdline}; printf '\\n완료되면 Enter를 누르세요...'; read _");
+        // Quoted for the shell: a translation may have an apostrophe too.
+        let wait = t!("Press Enter when you're done…").replace('\'', r"'\''");
+        let script = format!("{cmdline}; printf '\\n%s' '{wait}'; read _");
         let mut candidates: Vec<String> = std::env::var("TERMINAL").ok().filter(|t| !t.trim().is_empty()).into_iter().collect();
         candidates.extend(LINUX_TERMINALS.iter().map(|t| t.to_string()));
         candidates
@@ -91,7 +93,7 @@ pub fn open_in_terminal(cmdline: &str) -> Result<(), String> {
                 cmd.args(terminal_args(term, &script));
                 cmd.spawn().ok()
             })
-            .ok_or_else(|| std::io::Error::other("터미널 프로그램을 찾지 못했습니다"))
+            .ok_or_else(|| std::io::Error::other(t!("Couldn't find a terminal program")))
     };
     result.map(|_| ()).map_err(|e| e.to_string())
 }

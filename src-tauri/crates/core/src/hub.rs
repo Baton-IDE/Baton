@@ -87,6 +87,19 @@ fn take_where<T>(map: &mut HashMap<String, T>, matches: impl Fn(&T) -> bool) -> 
     keys.into_iter().filter_map(|k| map.remove_entry(&k)).collect()
 }
 
+/// The launch options, with the built-in names and descriptions in the user's language.
+fn shown_options(options: &[LaunchOption]) -> Vec<LaunchOption> {
+    let mut options = options.to_vec();
+    for option in &mut options {
+        option.name = crate::agents::shown_text(&option.name);
+        for choice in &mut option.choices {
+            choice.name = crate::agents::shown_text(&choice.name);
+            choice.description = crate::agents::shown_text(&choice.description);
+        }
+    }
+    options
+}
+
 /// Whether a `$/cancel_request` from `runtime_key` names this pending request.
 /// Ids are only unique within one process.
 fn same_request(runtime_key: &str, request_id: &Value, other_key: &str, other_id: &Value) -> bool {
@@ -101,7 +114,7 @@ fn is_form_elicitation(params: &Value) -> bool {
 
 /// Build the `elicitation/create` result from what the UI sent.
 fn elicitation_result(action: &str, content: Option<Value>) -> Result<Value, &'static str> {
-    const BAD: &str = "답변 형식이 올바르지 않아요.";
+    let bad = t!("The answer isn't in a valid format.");
     match action {
         "accept" => {
             let content = content.unwrap_or_else(|| json!({}));
@@ -111,12 +124,12 @@ fn elicitation_result(action: &str, content: Option<Value>) -> Result<Value, &'s
                 _ => false,
             };
             if !content.as_object().is_some_and(|o| o.values().all(scalar)) {
-                return Err(BAD);
+                return Err(bad);
             }
             Ok(json!({ "action": "accept", "content": content }))
         }
         "decline" | "cancel" => Ok(json!({ "action": action })),
-        _ => Err(BAD),
+        _ => Err(bad),
     }
 }
 
@@ -272,17 +285,17 @@ impl Hub {
                 id: def.id.clone(),
                 name: def.name.clone(),
                 description: def.description.clone(),
-                login_hint: def.login_hint.clone(),
+                login_hint: crate::agents::shown_text(&def.login_hint),
                 running,
-                launch_options: def.launch_options.clone(),
+                launch_options: shown_options(&def.launch_options),
                 multi_account: def.profile_env.is_some(),
-                login_note: def.login_note.clone(),
+                login_note: crate::agents::shown_text(&def.login_note),
                 can_login: !def.login_args.is_empty(),
                 installed: crate::agents::command_exists(&def.command),
                 install: def.install.as_ref().map(|i| InstallInfo {
                     command: i.command().map(str::to_owned),
                     url: i.url.clone(),
-                    note: i.note.clone(),
+                    note: crate::agents::shown_text(&i.note),
                     missing: i.requires.iter().filter(|r| !crate::agents::command_exists(r)).cloned().collect(),
                 }),
             });
@@ -371,7 +384,7 @@ impl Hub {
         }
         let profile_id = self.profile_of(&def, launch);
         if let Some((var, home)) = self.profile_env(&def, &profile_id) {
-            std::fs::create_dir_all(&home).map_err(|e| HubError::plain(format!("계정 폴더 생성 실패: {e}")))?;
+            std::fs::create_dir_all(&home).map_err(|e| HubError::plain(t!("Couldn't create the account folder: {e}", e)))?;
             env.insert(var, home.display().to_string());
         }
 
@@ -383,7 +396,7 @@ impl Hub {
             cwd: def.process_per_workspace.then_some(cwd),
         })
         .map_err(|e| {
-            let msg = format!("`{}` 실행 실패: {e}", def.command);
+            let msg = t!("Couldn't run `{command}`: {e}", command = def.command, e);
             self.emit_status(agent_id, "error", Some(&msg));
             HubError::plain(msg)
         })?;
@@ -419,7 +432,7 @@ impl Hub {
             }
             Err(_) => {
                 conn.kill();
-                let msg = "에이전트 초기화 시간 초과";
+                let msg = t!("The agent took too long to start");
                 self.emit_status(agent_id, "error", Some(msg));
                 return Err(HubError::plain(msg));
             }
@@ -474,7 +487,7 @@ impl Hub {
                         configured = true;
                     }
                 }
-                Err(e) => self.emit_log(agent_id, &format!("[hub] default config {config_id} 적용 실패: {e}")),
+                Err(e) => self.emit_log(agent_id, &format!("[hub] couldn't apply default config {config_id}: {e}")),
             }
         }
         if configured {
@@ -613,7 +626,7 @@ impl Hub {
             .unwrap()
             .get(&(agent_id.to_string(), session_id.to_string()))
             .cloned()
-            .ok_or_else(|| HubError::plain("연결되지 않은 대화예요"))?;
+            .ok_or_else(|| HubError::plain(t!("This chat isn't connected")))?;
         rt.conn.request("session/close", json!({ "sessionId": session_id })).await?;
         rt.active_sessions.lock().unwrap().remove(session_id);
         self.resume_session(agent_id, session_id, &home.cwd, &home.launch, mcp_servers, meta).await
@@ -670,7 +683,7 @@ impl Hub {
             .unwrap()
             .get(&(agent_id.to_string(), session_id.to_string()))
             .cloned()
-            .ok_or_else(|| HubError::plain("연결되지 않은 대화예요. 대화를 다시 열어 주세요."))?;
+            .ok_or_else(|| HubError::plain(t!("This chat isn't connected. Open it again.")))?;
         let live = self.slot(&home.runtime_key).lock().await.clone();
         match live {
             Some(rt) if rt.active_sessions.lock().unwrap().contains(session_id) => Ok(rt),
@@ -678,7 +691,7 @@ impl Hub {
                 self.resume_session(agent_id, session_id, &home.cwd, &home.launch, home.mcp_servers.clone(), home.meta.clone())
                     .await?;
                 let rt = self.slot(&home.runtime_key).lock().await.clone();
-                rt.ok_or_else(|| HubError::plain("에이전트를 다시 시작하지 못했어요"))
+                rt.ok_or_else(|| HubError::plain(t!("Couldn't restart the agent")))
             }
         }
     }
@@ -758,14 +771,14 @@ impl Hub {
             let usage = match read {
                 Ok(usage) => usage,
                 Err(e) => {
-                    hub.emit_log(&agent_id, &format!("[hub] 사용량을 읽지 못했어요: {e}"));
+                    hub.emit_log(&agent_id, &format!("[hub] couldn't read usage: {e}"));
                     return false;
                 }
             };
             let count: usize = usage["groups"].as_array().map_or(0, |g| {
                 g.iter().map(|g| g["buckets"].as_array().map_or(0, Vec::len)).sum()
             });
-            hub.emit_log(&agent_id, &format!("[hub] 사용량 갱신: 한도 {count}개"));
+            hub.emit_log(&agent_id, &format!("[hub] usage updated, limits: {count}"));
             hub.store_quota(&agent_id, &profile_id, usage.clone());
             let _ = app.emit("account-usage", json!({ "agentId": agent_id, "profileId": profile_id, "usage": usage }));
             true
@@ -881,7 +894,7 @@ impl Hub {
             .lock()
             .unwrap()
             .remove(key)
-            .ok_or_else(|| HubError::plain("이미 처리된 권한 요청입니다"))?;
+            .ok_or_else(|| HubError::plain(t!("This permission request was already handled")))?;
         let result = match option_id {
             Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
             None => permission_cancelled(),
@@ -960,7 +973,7 @@ impl Hub {
             .lock()
             .unwrap()
             .remove(key)
-            .ok_or_else(|| HubError::plain("이미 처리된 질문이에요"))?;
+            .ok_or_else(|| HubError::plain(t!("This question was already handled")))?;
         let _ = pending.reply.send(Ok(result));
         Ok(())
     }

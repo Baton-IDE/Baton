@@ -18,7 +18,7 @@ use crate::{
     file_icons::FileIcons,
     file_tree_rows::join_native_path,
     git_model::split_path,
-    history::{History, LocalDate, day_heading, format_time, local_datetime},
+    history::{History, LocalDate, day_heading, format_time, local_datetime, who_label},
     shell_menu::tip,
     side_ui::{self, empty_page},
     theme::{MONO_FONT, font_scale, text, tokens},
@@ -159,7 +159,7 @@ impl HistoryPanel {
                     let place = line.map(|l| Place { line: l.max(1) as usize, column: 1 });
                     code.open(Doc::file(path), place, cx);
                 } else {
-                    code.problem("파일을 찾을 수 없어요", cx);
+                    code.problem(t!("File not found"), cx);
                 }
             });
         })
@@ -172,14 +172,14 @@ impl HistoryPanel {
         let (diff_code, diff_path) = (self.code.clone(), path.clone());
         let (reveal_code, reveal_path) = (self.code.clone(), path);
         menu.min_w(px(210.))
-            .item(PopupMenuItem::new("변경 내용 보기").on_click(move |_, _, cx| {
+            .item(PopupMenuItem::new(t!("Show changes")).on_click(move |_, _, cx| {
                 diff_code.update(cx, |code, cx| code.open(Doc::diff(diff_path.clone(), false), None, cx));
             }))
-            .item(PopupMenuItem::new("익스플로러에서 보기").on_click(move |_, _, cx| {
+            .item(PopupMenuItem::new(t!("Reveal in Explorer view")).on_click(move |_, _, cx| {
                 reveal_code.update(cx, |code, cx| code.reveal_in_tree(&reveal_path, cx));
             }))
             .separator()
-            .item(PopupMenuItem::new("경로 복사").on_click(move |_, _, cx| {
+            .item(PopupMenuItem::new(t!("Copy path")).on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(abs_text.clone()));
             }))
     }
@@ -208,7 +208,7 @@ impl HistoryPanel {
                 let (name, dir) = split_path(&entry.path);
                 let deleted = entry.kind == EditKind::Deleted;
                 let dt = local_datetime(entry.time);
-                let meta = format!("{} · {}", entry.who, format_time(dt.hour, dt.minute));
+                let meta = format!("{} · {}", who_label(&entry.who), format_time(dt.hour, dt.minute));
                 let added = entry.added.filter(|&n| n > 0);
                 let removed = entry.removed.filter(|&n| n > 0);
 
@@ -269,7 +269,7 @@ impl HistoryPanel {
 
                 let (open_path, open_line) = (entry.path.clone(), entry.line);
                 let (menu_path, panel) = (entry.path.clone(), cx.weak_entity());
-                let tip_text = format!("{} · {}", entry.path, entry.who);
+                let tip_text = format!("{} · {}", entry.path, who_label(&entry.who));
 
                 Some(
                     div()
@@ -317,7 +317,7 @@ impl Render for HistoryPanel {
             .bg(t.sidebar)
             .text_color(t.text);
         if self.rows.is_empty() {
-            return root.child(empty_page("아직 수정한 파일이 없어요", t).flex_1().px(px(16.)).text_center());
+            return root.child(empty_page(t!("No files changed yet"), t).flex_1().px(px(16.)).text_center());
         }
         let list = v_virtual_list(cx.entity(), "history-rows", self.sizes.clone(), |this, range, _, cx| {
             range.filter_map(|at| this.render_row(at, cx)).collect::<Vec<_>>()
@@ -383,10 +383,10 @@ mod tests {
         ];
         let rows = flatten_rows(&entries, today);
         assert_eq!(rows.len(), 5);
-        assert_eq!(rows[0], HistoryRow::Day("오늘".into()));
+        assert_eq!(rows[0], HistoryRow::Day("Today".into()));
         assert_eq!(rows[1], HistoryRow::Entry(0));
         assert_eq!(rows[2], HistoryRow::Entry(1));
-        assert_eq!(rows[3], HistoryRow::Day("어제".into()));
+        assert_eq!(rows[3], HistoryRow::Day("Yesterday".into()));
         assert_eq!(rows[4], HistoryRow::Entry(2));
     }
 
@@ -423,6 +423,6 @@ mod tests {
 
         panel.update(cx, |p, cx| p.open_entry("gone.rs".into(), None, cx));
         cx.run_until_parked();
-        assert_eq!(problems.borrow().as_slice(), ["파일을 찾을 수 없어요"]);
+        assert_eq!(problems.borrow().as_slice(), ["File not found"]);
     }
 }

@@ -23,8 +23,8 @@ const MAX_TITLE_CHARS: usize = 200;
 const MAX_VALUE_BYTES: usize = 64 * 1024;
 const MAX_ITEMS: usize = 100;
 
-const KEY_STORE_ERROR: &str = "운영체제의 키 저장소를 쓸 수 없어서 비밀번호를 보관하지 못해요.";
-const OPEN_ERROR: &str = "보관한 비밀번호를 열 수 없어요. 다시 입력해 주세요.";
+const KEY_STORE_ERROR: &str = mark!("Passwords can't be saved because the system's key store isn't available.");
+const OPEN_ERROR: &str = mark!("Couldn't open the saved password. Enter it again.");
 
 /// Whose passwords: another extension with the same id (from another registry or folder) gets none of them.
 #[derive(Clone, Debug, PartialEq)]
@@ -86,7 +86,7 @@ impl Secrets {
     pub async fn handle(&self, owner: &Owner, asker: &Asker, method: &str, params: &Value) -> Result<Value, String> {
         let path = self.file_path(owner)?;
         if !params.is_object() {
-            return Err("요청 형식이 올바르지 않아요.".into());
+            return Err(t!("The request isn't valid.").into());
         }
         match method {
             "secrets.ask" => self.handle_ask(owner, asker, path, params).await,
@@ -95,7 +95,7 @@ impl Secrets {
             "secrets.delete" => self.handle_delete(owner, path, params).await,
             "secrets.keys" => self.handle_keys(owner, path).await,
             "secrets.get" => self.handle_get(owner, asker, path, params).await,
-            _ => Err(format!("허용되지 않은 요청이에요: {method}")),
+            _ => Err(t!("This request isn't allowed: {method}", method)),
         }
     }
 
@@ -111,10 +111,10 @@ impl Secrets {
             })
             .await?;
         let Some(item) = item else {
-            return Err(format!("보관한 비밀번호가 없어요: {name}"));
+            return Err(t!("No saved password: {name}", name));
         };
         if item.origin.as_deref() != Some(origin) {
-            return Err(format!("{name} 비밀번호는 이 주소로 보낼 수 없어요."));
+            return Err(t!("The password “{name}” can't be sent to this address.", name));
         }
         let key = self.get_key(asker).await?;
         let plain = decrypt(&owner.ext, &owner.source, name, &item, &key)?;
@@ -209,7 +209,7 @@ impl Secrets {
         self.with_file(move || {
             let mut loaded = load_file(&path, &source)?;
             if !loaded.file.items.contains_key(&name) && loaded.file.items.len() >= MAX_ITEMS {
-                return Err(format!("비밀번호는 최대 {MAX_ITEMS}개까지 보관할 수 있어요."));
+                return Err(t!("Up to {max} passwords can be saved.", max = MAX_ITEMS));
             }
             loaded.file.items.insert(name, item);
             save_file(&path, &loaded.file, loaded.broken)
@@ -219,7 +219,7 @@ impl Secrets {
 
     fn file_path(&self, owner: &Owner) -> Result<PathBuf, String> {
         if !valid_ext(&owner.ext) {
-            return Err("올바르지 않은 확장 id예요.".into());
+            return Err(t!("The extension id isn't valid.").into());
         }
         Ok(self.data_dir.join("extension-storage").join(&owner.ext).join("secrets.json"))
     }
@@ -233,13 +233,13 @@ impl Secrets {
         let mut raw = [0u8; 32];
         SystemRandom::new()
             .fill(&mut raw)
-            .map_err(|_| "암호화 열쇠를 만들지 못했어요.".to_owned())?;
+            .map_err(|_| t!("Couldn't create the encryption key.").to_owned())?;
         match asker.ask(Ask::Key { new: Key(raw) }).await {
             Answer::Key(key) => {
                 *guard = Some(key.clone());
                 Ok(key)
             }
-            _ => Err(KEY_STORE_ERROR.into()),
+            _ => Err(baton_i18n::text(KEY_STORE_ERROR).into()),
         }
     }
 
@@ -254,7 +254,7 @@ impl Secrets {
             f()
         })
         .await
-        .map_err(|e| format!("비밀번호 작업을 처리하지 못했어요: {e}"))?
+        .map_err(|e| t!("Couldn't complete the password operation: {e}", e))?
     }
 }
 
@@ -278,9 +278,9 @@ fn require_name(params: &Value) -> Result<&str, String> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
-        .ok_or_else(|| "비밀번호 이름이 올바르지 않아요.".to_owned())?;
+        .ok_or_else(|| t!("The password name isn't valid.").to_owned())?;
     if !valid_name(name) {
-        return Err("비밀번호 이름이 올바르지 않아요.".into());
+        return Err(t!("The password name isn't valid.").into());
     }
     Ok(name)
 }
@@ -289,9 +289,9 @@ fn require_value(params: &Value) -> Result<&str, String> {
     let value = params
         .get("value")
         .and_then(Value::as_str)
-        .ok_or_else(|| "비밀번호 값이 올바르지 않아요.".to_owned())?;
+        .ok_or_else(|| t!("The password value isn't valid.").to_owned())?;
     if value.is_empty() {
-        return Err("비밀번호가 비어 있어요.".into());
+        return Err(t!("The password is empty.").into());
     }
     check_value_len(value)?;
     Ok(value)
@@ -299,7 +299,7 @@ fn require_value(params: &Value) -> Result<&str, String> {
 
 fn check_value_len(value: &str) -> Result<(), String> {
     if value.len() > MAX_VALUE_BYTES {
-        return Err("비밀번호가 너무 길어요(최대 64 KB).".into());
+        return Err(t!("The password is too long (64 KB at most).").into());
     }
     Ok(())
 }
@@ -308,7 +308,7 @@ fn optional_origin(params: &Value) -> Result<Option<String>, String> {
     match params.get("origin") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(origin)) if is_exact_origin(origin) => Ok(Some(origin.clone())),
-        Some(_) => Err("올바르지 않은 주소예요.".into()),
+        Some(_) => Err(t!("The address isn't valid.").into()),
     }
 }
 
@@ -323,7 +323,7 @@ fn parse_title(params: &Value, name: &str) -> Result<String, String> {
                 Ok(trimmed.chars().take(MAX_TITLE_CHARS).collect())
             }
         }
-        Some(_) => Err("제목이 올바르지 않아요.".into()),
+        Some(_) => Err(t!("The title isn't valid.").into()),
     }
 }
 
@@ -341,31 +341,31 @@ fn encrypt(
     key: &Key,
 ) -> Result<StoredItem, String> {
     let unbound = UnboundKey::new(&CHACHA20_POLY1305, &key.0)
-        .map_err(|_| "암호화 열쇠가 올바르지 않아요.".to_owned())?;
+        .map_err(|_| t!("The encryption key isn't valid.").to_owned())?;
     let cipher = LessSafeKey::new(unbound);
     let mut nonce_bytes = [0u8; NONCE_LEN];
     SystemRandom::new()
         .fill(&mut nonce_bytes)
-        .map_err(|_| "난수를 만들지 못했어요.".to_owned())?;
+        .map_err(|_| t!("Couldn't generate random numbers.").to_owned())?;
     let aad = aad_text(ext, source, name, origin.as_deref());
     let mut data = plaintext.as_bytes().to_vec();
     cipher
         .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce_bytes), Aad::from(aad.as_bytes()), &mut data)
-        .map_err(|_| "비밀번호를 암호화하지 못했어요.".to_owned())?;
+        .map_err(|_| t!("Couldn't encrypt the password.").to_owned())?;
     Ok(StoredItem { origin, nonce: STANDARD.encode(nonce_bytes), data: STANDARD.encode(data) })
 }
 
 fn decrypt(ext: &str, source: &str, name: &str, item: &StoredItem, key: &Key) -> Result<String, String> {
-    let unbound = UnboundKey::new(&CHACHA20_POLY1305, &key.0).map_err(|_| OPEN_ERROR.to_owned())?;
+    let unbound = UnboundKey::new(&CHACHA20_POLY1305, &key.0).map_err(|_| baton_i18n::text(OPEN_ERROR).to_owned())?;
     let cipher = LessSafeKey::new(unbound);
-    let nonce_vec = STANDARD.decode(&item.nonce).map_err(|_| OPEN_ERROR.to_owned())?;
-    let nonce_bytes: [u8; NONCE_LEN] = nonce_vec.try_into().map_err(|_| OPEN_ERROR.to_owned())?;
-    let mut data = STANDARD.decode(&item.data).map_err(|_| OPEN_ERROR.to_owned())?;
+    let nonce_vec = STANDARD.decode(&item.nonce).map_err(|_| baton_i18n::text(OPEN_ERROR).to_owned())?;
+    let nonce_bytes: [u8; NONCE_LEN] = nonce_vec.try_into().map_err(|_| baton_i18n::text(OPEN_ERROR).to_owned())?;
+    let mut data = STANDARD.decode(&item.data).map_err(|_| baton_i18n::text(OPEN_ERROR).to_owned())?;
     let aad = aad_text(ext, source, name, item.origin.as_deref());
     let plain = cipher
         .open_in_place(Nonce::assume_unique_for_key(nonce_bytes), Aad::from(aad.as_bytes()), &mut data)
-        .map_err(|_| OPEN_ERROR.to_owned())?;
-    String::from_utf8(plain.to_vec()).map_err(|_| OPEN_ERROR.to_owned())
+        .map_err(|_| baton_i18n::text(OPEN_ERROR).to_owned())?;
+    String::from_utf8(plain.to_vec()).map_err(|_| baton_i18n::text(OPEN_ERROR).to_owned())
 }
 
 fn load_file(path: &Path, expected_source: &str) -> Result<Loaded, String> {
@@ -374,7 +374,7 @@ fn load_file(path: &Path, expected_source: &str) -> Result<Loaded, String> {
         Err(e) if e.kind() == ErrorKind::NotFound => {
             return Ok(Loaded { file: SecretFile::empty(expected_source), broken: false });
         }
-        Err(e) => return Err(format!("비밀번호 파일을 읽지 못했어요: {e}")),
+        Err(e) => return Err(t!("Couldn't read the password file: {e}", e)),
     };
     let Ok(raw) = serde_json::from_slice::<Value>(&bytes) else {
         return Ok(Loaded { file: SecretFile::empty(expected_source), broken: true });
@@ -384,7 +384,7 @@ fn load_file(path: &Path, expected_source: &str) -> Result<Loaded, String> {
     };
     match obj.get("version").and_then(Value::as_u64) {
         Some(v) if v > u64::from(FILE_VERSION) => {
-            return Err("더 새 버전의 비밀번호 파일이라 읽을 수 없어요.".into());
+            return Err(t!("The password file was made by a newer version and can't be read.").into());
         }
         Some(1) => {}
         _ => return Ok(Loaded { file: SecretFile::empty(expected_source), broken: true }),
@@ -406,16 +406,16 @@ fn save_file(path: &Path, file: &SecretFile, broken: bool) -> Result<(), String>
         let _ = std::fs::rename(path, &backup);
     }
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("비밀번호 폴더를 만들지 못했어요: {e}"))?;
+        std::fs::create_dir_all(parent).map_err(|e| t!("Couldn't create the password folder: {e}", e))?;
     }
-    let bytes = serde_json::to_vec_pretty(file).map_err(|e| format!("비밀번호를 정리하지 못했어요: {e}"))?;
+    let bytes = serde_json::to_vec_pretty(file).map_err(|e| t!("Couldn't clean up the passwords: {e}", e))?;
     baton_core::atomic::write_atomic_bytes(path, &bytes)
-        .map_err(|e| format!("비밀번호 파일을 저장하지 못했어요: {e}"))?;
+        .map_err(|e| t!("Couldn't save the password file: {e}", e))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("비밀번호 파일 권한을 설정하지 못했어요: {e}"))?;
+            .map_err(|e| t!("Couldn't set the permissions of the password file: {e}", e))?;
     }
     Ok(())
 }
@@ -537,14 +537,14 @@ mod tests {
             .unwrap();
 
         let err_missing = secrets.for_origin(&own, &asker, "absent", "https://api.example.com").await.unwrap_err();
-        assert_eq!(err_missing, "보관한 비밀번호가 없어요: absent");
+        assert_eq!(err_missing, "No saved password: absent");
 
         let err_wrong = secrets.for_origin(&own, &asker, "scoped", "https://evil.example.com").await.unwrap_err();
-        assert_eq!(err_wrong, "scoped 비밀번호는 이 주소로 보낼 수 없어요.");
+        assert_eq!(err_wrong, "The password “scoped” can't be sent to this address.");
         assert!(!err_wrong.contains("tok-1"));
 
         let err_none = secrets.for_origin(&own, &asker, "unscoped", "https://api.example.com").await.unwrap_err();
-        assert_eq!(err_none, "unscoped 비밀번호는 이 주소로 보낼 수 없어요.");
+        assert_eq!(err_none, "The password “unscoped” can't be sent to this address.");
         assert!(!err_none.contains("tok-2"));
     }
 

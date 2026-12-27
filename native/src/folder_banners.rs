@@ -16,7 +16,7 @@ use crate::{
     theme::{text, tokens},
 };
 
-/// How long the note stays after 만들기.
+/// How long the note stays after "Create".
 const NOTE: Duration = Duration::from_secs(4);
 
 /// A folder's project guide.
@@ -26,7 +26,7 @@ struct Guide {
     status: Option<GuideStatus>,
     closed: bool,
     saving: bool,
-    /// While the note after 만들기 is up: what takes it down.
+    /// While the note after "Create" is up: what takes it down.
     note: Option<Task<()>>,
 }
 
@@ -163,7 +163,7 @@ impl Folders {
                         moves.candidates.retain(|c| c.old_path != old_path);
                         moved_text(&summary)
                     }
-                    Err(error) => format!("옮기지 못했어요. {error}"),
+                    Err(error) => t!("Couldn't move the chats. {error}", error),
                 });
                 cx.notify();
             });
@@ -187,9 +187,11 @@ impl Folders {
 }
 
 fn moved_text(summary: &MigrateSummary) -> String {
-    let mut text = format!("대화 {}개와 Claude 기록 {}개를 옮겼어요", summary.baton_chats, summary.claude_sessions);
+    let chats = tn!(summary.baton_chats, "{n} chat", "{n} chats");
+    let records = tn!(summary.claude_sessions, "{n} Claude session", "{n} Claude sessions");
+    let mut text = t!("Moved {chats} and {records}", chats, records);
     if !summary.backup_dir.is_empty() {
-        text += &format!(" · 백업: {}", summary.backup_dir);
+        text += &t!(" · Backup: {path}", path = summary.backup_dir);
     }
     if !summary.notes.is_empty() {
         text += &format!(" · {}", summary.notes.join(" "));
@@ -269,14 +271,10 @@ impl FolderBanners {
         let (candidates, moving, result) = (moves.candidates.clone(), moves.moving, moves.result.clone());
         let mut banners = Vec::new();
         for (i, candidate) in candidates.into_iter().enumerate() {
-            let title = format!(
-                "이 폴더의 대화 {}개는 예전 위치({})에서 만들어졌어요. 새 위치로 옮기면 이어서 대화할 수 있어요.",
-                candidate.baton_chats, candidate.old_path
-            );
-            let found = format!(
-                "Claude 기록 {}개 · Codex 기록 {}개를 찾았어요",
-                candidate.claude_sessions, candidate.codex_sessions
-            );
+            let title = tn!(candidate.baton_chats, "{n} chat in this folder was made at its old location ({path}). Move it to the new location to continue it.", "{n} chats in this folder were made at its old location ({path}). Move them to the new location to continue them.", path = candidate.old_path);
+            let claude = tn!(candidate.claude_sessions, "{n} Claude session", "{n} Claude sessions");
+            let codex = tn!(candidate.codex_sessions, "{n} Codex session", "{n} Codex sessions");
+            let found = t!("Found {claude} · {codex}", claude, codex);
             let (apply, later) = ((folder.clone(), candidate.old_path.clone()), (folder.clone(), candidate.old_path));
             let actions = h_flex()
                 .flex_wrap()
@@ -286,7 +284,7 @@ impl FolderBanners {
                         .debug_selector(move || format!("folder-move-apply-{i}"))
                         .primary()
                         .disabled(moving)
-                        .label("옮기기")
+                        .label(t!("Move"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let (folder, old_path) = apply.clone();
                             this.folders.update(cx, |folders, cx| folders.apply_move(&this.store, folder, old_path, cx));
@@ -296,7 +294,7 @@ impl FolderBanners {
                     banner_button(("move-later", i))
                         .debug_selector(move || format!("folder-move-later-{i}"))
                         .disabled(moving)
-                        .label("나중에")
+                        .label(t!("Later"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let (folder, old_path) = &later;
                             this.folders.update(cx, |folders, cx| folders.dismiss_move(folder, old_path, cx));
@@ -309,7 +307,7 @@ impl FolderBanners {
             let text = v_flex().flex_1().min_w_0().text_size(text(12.)).text_color(tokens(cx).muted).child(result);
             let close = banner_button("move-result-close")
                 .debug_selector(|| "folder-move-result-close".into())
-                .label("닫기")
+                .label(t!("Close"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.folders.update(cx, |folders, cx| folders.close_result(&folder, cx));
                 }));
@@ -324,7 +322,7 @@ impl FolderBanners {
         let guide = self.folders.read(cx).guides.get(&folder)?;
         if guide.note.is_some() {
             let text = div().text_size(text(12.)).text_color(tokens(cx).muted);
-            let text = text.child("다음에 총괄에게 보내는 메시지와 함께 만들어요");
+            let text = text.child(t!("It will be created with your next message to the lead"));
             return Some(banner(cx).debug_selector(|| "guide-note".into()).child(text));
         }
         if !guide.offered(agent_mode) {
@@ -335,7 +333,7 @@ impl FolderBanners {
             .debug_selector(|| "guide-make".into())
             .primary()
             .disabled(saving)
-            .label("만들기")
+            .label(t!("Create"))
             .on_click(cx.listener({
                 let folder = folder.clone();
                 move |this, _, _, cx| this.choose(folder.clone(), "auto", cx)
@@ -343,20 +341,20 @@ impl FolderBanners {
         let off = banner_button("guide-off")
             .debug_selector(|| "guide-off".into())
             .disabled(saving)
-            .label("이 폴더는 안 함")
+            .label(t!("Not for this folder"))
             .on_click(cx.listener({
                 let folder = folder.clone();
                 move |this, _, _, cx| this.choose(folder.clone(), "off", cx)
             }));
         let t = tokens(cx);
-        let mut close = Trigger::new("guide-close").p(px(5.)).text_color(t.muted).named("닫기");
+        let mut close = Trigger::new("guide-close").p(px(5.)).text_color(t.muted).named(t!("Close"));
         close.hovered = Some((transparent_black(), t.text_2.into()));
         let close = close.child(Icon::new(IconName::Close).size(px(14.)));
         let close = close.on_click(cx.listener(move |this, _, _, cx| {
             this.folders.update(cx, |folders, cx| folders.close_guide(&folder, cx));
         }));
         let close = div().debug_selector(|| "guide-close".into()).child(close);
-        let title = "이 폴더에는 프로젝트 안내서(AGENTS.md)가 없어요. 만들어 두면 팀원이 매번 프로젝트를 다시 살펴보지 않아서 토큰이 줄어요.";
+        let title = t!("This folder has no project guide (AGENTS.md). With one, members don't explore the project again each time, which saves tokens.");
         let title = div().flex_1().min_w_0().font_weight(FontWeight::BOLD).child(title);
         let actions = h_flex().flex_wrap().items_center().gap(px(6.)).child(make).child(off).child(close);
         Some(banner(cx).debug_selector(|| "guide-offer".into()).child(title).child(actions))

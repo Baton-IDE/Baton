@@ -30,7 +30,7 @@ pub fn install_agent(core: &Core, agent_id: &str) -> Result<(), HubError> {
         .install
         .as_ref()
         .and_then(|i| i.command())
-        .ok_or_else(|| plain_error("이 에이전트는 자동 설치 명령이 없어요. 설치 안내 페이지를 참고해 주세요."))?;
+        .ok_or_else(|| plain_error(t!("This agent has no automatic install command. See its installation page.")))?;
     login::open_in_terminal(command).map_err(plain_error)
 }
 
@@ -348,7 +348,7 @@ pub async fn delete_agent_session(
     core.state::<Hub>().delete_agent_session(agent_id, session_id, cwd, &launch.unwrap_or_default()).await
 }
 
-/// An entry of "최근 폴더 열기", as the front end lists it.
+/// An entry of "Open recent", as the front end lists it.
 #[derive(serde::Deserialize)]
 pub struct RecentFolder {
     pub path: String,
@@ -389,12 +389,12 @@ pub fn delete_team(core: &Core, id: &str) -> Result<(), HubError> {
 pub async fn teams_export(core: &Core, team_ids: Vec<String>, path: String) -> Result<(), HubError> {
     let picked: Vec<Team> = core.state::<Teams>().all().into_iter().filter(|t| team_ids.contains(&t.id)).collect();
     if picked.is_empty() {
-        return Err(plain_error("내보낼 팀을 골라 주세요."));
+        return Err(plain_error(t!("Choose a team to export.")));
     }
     let bytes = teams::team_file_bytes(&picked, &teams::iso_now()).map_err(plain_error)?;
     tokio::task::spawn_blocking(move || teams::write_team_file(Path::new(&path), &bytes))
         .await
-        .map_err(|e| plain_error(format!("작업 실행에 실패했어요: {e}")))?
+        .map_err(|e| plain_error(t!("Couldn't run the operation: {e}", e)))?
         .map_err(plain_error)
 }
 
@@ -402,7 +402,7 @@ pub async fn teams_export(core: &Core, team_ids: Vec<String>, path: String) -> R
 pub async fn teams_import_read(path: String) -> Result<Vec<Team>, HubError> {
     tokio::task::spawn_blocking(move || teams::read_team_file(Path::new(&path)))
         .await
-        .map_err(|e| plain_error(format!("작업 실행에 실패했어요: {e}")))?
+        .map_err(|e| plain_error(t!("Couldn't run the operation: {e}", e)))?
         .map_err(plain_error)
 }
 
@@ -449,7 +449,7 @@ pub fn login_command(
     let args = match extra_args {
         Some(extra) => def.args.iter().chain(extra).cloned().collect(),
         None if def.login_args.is_empty() => {
-            return Err(plain_error("이 에이전트는 로그인 명령이 설정돼 있지 않아요"));
+            return Err(plain_error(t!("This agent has no sign-in command")));
         }
         None => def.login_args.clone(),
     };
@@ -477,17 +477,17 @@ pub fn login_profile(core: &Core, agent_id: &str, profile_id: &str) -> Result<()
 
 pub fn create_profile(core: &Core, agent_id: &str, name: &str) -> Result<Profile, HubError> {
     if core.state::<Hub>().def(agent_id)?.profile_env.is_none() {
-        return Err(plain_error("이 에이전트는 여러 계정을 지원하지 않아요"));
+        return Err(plain_error(t!("This agent doesn't support multiple accounts")));
     }
     if name.trim().is_empty() {
-        return Err(plain_error("계정 이름을 입력해 주세요"));
+        return Err(plain_error(t!("Enter an account name")));
     }
     core.state::<Arc<Profiles>>().create(agent_id, name).map_err(plain_error)
 }
 
 pub fn rename_profile(core: &Core, id: &str, name: &str) -> Result<(), HubError> {
     if name.trim().is_empty() {
-        return Err(plain_error("계정 이름을 입력해 주세요"));
+        return Err(plain_error(t!("Enter an account name")));
     }
     core.state::<Arc<Profiles>>().rename(id, name).map_err(plain_error)
 }

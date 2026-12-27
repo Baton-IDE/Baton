@@ -3,7 +3,7 @@
 //! Turns store indices rather than cloned items so streaming updates can regroup only the affected
 //! trailing turn cheaply.
 
-use crate::types::{ChatItem, DELIVERED_TAG};
+use crate::types::{ChatItem, is_delivered_tag};
 
 /// One grouped turn referencing indices into the session's `items` slice.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -231,7 +231,7 @@ fn finish_turn(turns: &mut Vec<Turn>, mut turn: Turn, items: &[ChatItem], first_
         turn.answer = Some(last_idx);
     }
     if let Some(ChatItem::User { tag: Some(tag), .. }) = turn.user_item(items)
-        && tag == DELIVERED_TAG
+        && is_delivered_tag(tag)
         && !turn.process.is_empty()
     {
         let is_reply = |&idx: &usize| {
@@ -260,6 +260,7 @@ fn finish_turn(turns: &mut Vec<Turn>, mut turn: Turn, items: &[ChatItem], first_
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::DELIVERED_TAG;
     use crate::types::{NoticeTone, PlanEntry, Session};
     use serde_json::{Map, json};
 
@@ -580,6 +581,8 @@ mod tests {
         assert!(turns[0].replies.is_empty());
         assert!(turns[0].process.is_empty());
         assert_eq!(turns[0].answer, Some(1));
+        // Chats saved by older versions have the Korean tag.
+        assert!(crate::types::is_delivered_tag(DELIVERED_TAG) && crate::types::is_delivered_tag("작업 중에 전달됨"));
     }
 
     #[test]
@@ -632,7 +635,7 @@ mod tests {
             assistant("a2", "ack"),
             tool("r1", "Read a.rs"),
             assistant("a3", "note"),
-            tool("w1", "도구 실행"),
+            tool("w1", "Tool call"),
             assistant("a4", "after wait"),
             assistant("a5", "final"),
         ];

@@ -22,9 +22,9 @@ impl GitGroupId {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Conflicts => "충돌",
-            Self::Staged => "스테이징됨",
-            Self::Changed => "변경됨",
+            Self::Conflicts => t!("Conflicts"),
+            Self::Staged => t!("Staged"),
+            Self::Changed => t!("Changed"),
         }
     }
 
@@ -64,13 +64,13 @@ impl GitLetter {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Modified => "수정됨",
-            Self::Added => "추가됨",
-            Self::Deleted => "삭제됨",
-            Self::Renamed => "이름 바뀜",
-            Self::Copied => "복사됨",
-            Self::Conflict => "충돌",
-            Self::Untracked => "추적하지 않음",
+            Self::Modified => t!("Modified"),
+            Self::Added => t!("Added"),
+            Self::Deleted => t!("Deleted"),
+            Self::Renamed => t!("Renamed"),
+            Self::Copied => t!("Copied"),
+            Self::Conflict => t!("Conflicts"),
+            Self::Untracked => t!("Untracked"),
         }
     }
 }
@@ -179,7 +179,7 @@ pub fn ahead_behind_label(ahead: u32, behind: u32) -> String {
 /// What the numbers of [`ahead_behind_label`] mean.
 pub fn ahead_behind_title(ahead: u32, behind: u32, upstream: Option<&str>) -> String {
     let upstream = upstream.map(|name| format!(" ({name})")).unwrap_or_default();
-    format!("올릴 커밋 {ahead}개, 받을 커밋 {behind}개{upstream}")
+    t!("Commits to push: {ahead}, to pull: {behind}{upstream}", ahead, behind, upstream)
 }
 
 /// File name and its folder (`""` at the top level) of a `/`-separated path.
@@ -233,18 +233,18 @@ pub fn discard_message(rows: &[GitRow]) -> String {
     if rows.len() == 1 {
         let (name, _) = split_path(&rows[0].file.path);
         return if untracked > 0 {
-            format!("'{name}'의 변경을 되돌릴까요? 파일은 휴지통으로 옮겨요.")
+            t!("Revert the changes to “{name}”? The file is moved to the trash.", name)
         } else {
-            format!("'{name}'의 변경을 되돌릴까요? 되돌린 내용은 복구할 수 없어요.")
+            t!("Revert the changes to “{name}”? This can't be undone.", name)
         };
     }
-    let head = format!("변경 {}개를 되돌릴까요?", rows.len());
+    let head = tn!(rows.len(), "Revert {n} change?", "Revert {n} changes?");
     if untracked == rows.len() {
-        format!("{head} 파일은 휴지통으로 옮겨요.")
+        t!("{head} The files are moved to the trash.", head)
     } else if untracked > 0 {
-        format!("{head} 되돌린 내용은 복구할 수 없어요. 추적하지 않는 파일 {untracked}개는 휴지통으로 옮겨요.")
+        tn!(untracked, "{head} This can't be undone. {n} untracked file is moved to the trash.", "{head} This can't be undone. {n} untracked files are moved to the trash.", head)
     } else {
-        format!("{head} 되돌린 내용은 복구할 수 없어요.")
+        t!("{head} This can't be undone.", head)
     }
 }
 
@@ -265,11 +265,11 @@ impl CommitMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Commit => "커밋",
-            Self::StageAll => "모두 스테이징하고 커밋",
-            Self::Push => "커밋하고 올리기",
-            Self::Sync => "커밋하고 동기화 (끌어오기 후 올리기)",
-            Self::Amend => "마지막 커밋 수정 (amend)",
+            Self::Commit => t!("Commit"),
+            Self::StageAll => t!("Stage all and commit"),
+            Self::Push => t!("Commit and push"),
+            Self::Sync => t!("Commit and sync (pull, then push)"),
+            Self::Amend => t!("Amend last commit"),
         }
     }
 
@@ -295,9 +295,9 @@ pub enum CommitPlan {
 /// the reason why it can't.
 pub fn commit_plan(groups: &GitGroups, message: &str, mode: CommitMode) -> Result<CommitPlan, &'static str> {
     if message.trim().is_empty() {
-        Err("커밋 메시지를 입력해 주세요.")
+        Err(t!("Enter a commit message."))
     } else if !groups.conflicts.is_empty() {
-        Err("충돌이 남아 있어요. 충돌을 해결하고 스테이징한 뒤 커밋해 주세요.")
+        Err(t!("There are still conflicts. Resolve them, stage the files, then commit."))
     } else if mode == CommitMode::StageAll && !groups.changed.is_empty() {
         Ok(CommitPlan::StageAll)
     } else if !groups.staged.is_empty() || mode == CommitMode::Amend {
@@ -305,7 +305,7 @@ pub fn commit_plan(groups: &GitGroups, message: &str, mode: CommitMode) -> Resul
     } else if !groups.changed.is_empty() {
         Ok(CommitPlan::AskStageAll)
     } else {
-        Err("커밋할 변경 사항이 없어요.")
+        Err(t!("There are no changes to commit."))
     }
 }
 
@@ -435,26 +435,26 @@ pub fn remote_prefixes_from_branches(branches: &[Branch]) -> Vec<String> {
 pub fn relative_time(unix_secs: i64, now_secs: i64) -> String {
     let diff = (now_secs - unix_secs).max(0);
     if diff < 60 {
-        return "방금 전".to_owned();
+        return t!("just now").to_owned();
     }
     let mins = diff / 60;
     if mins < 60 {
-        return format!("{mins}분 전");
+        return tn!(mins, "{n} minute ago", "{n} minutes ago");
     }
     let hours = mins / 60;
     if hours < 24 {
-        return format!("{hours}시간 전");
+        return tn!(hours, "{n} hour ago", "{n} hours ago");
     }
     let days = hours / 24;
     if days < 30 {
-        return format!("{days}일 전");
+        return tn!(days, "{n} day ago", "{n} days ago");
     }
     let months = days / 30;
     if months < 12 {
-        return format!("{months}개월 전");
+        return tn!(months, "{n} month ago", "{n} months ago");
     }
     let years = days / 365;
-    format!("{}년 전", years.max(1))
+    tn!(years.max(1), "{n} year ago", "{n} years ago")
 }
 
 pub fn join_native_path(base: &str, rel: &str) -> PathBuf {
@@ -567,7 +567,7 @@ pub fn flatten_commit_rows(
         match files.get(&commit.hash) {
             None | Some(CommitFilesState::Loading) => rows.push(CommitListRow::CommitStatus {
                 commit_index: index,
-                text: "불러오는 중...".to_owned(),
+                text: t!("Loading…").to_owned(),
                 is_error: false,
             }),
             Some(CommitFilesState::Error(err)) => rows.push(CommitListRow::CommitStatus {
@@ -577,7 +577,7 @@ pub fn flatten_commit_rows(
             }),
             Some(CommitFilesState::Loaded(list)) if list.is_empty() => rows.push(CommitListRow::CommitStatus {
                 commit_index: index,
-                text: "변경된 파일이 없어요".to_owned(),
+                text: t!("No changed files").to_owned(),
                 is_error: false,
             }),
             Some(CommitFilesState::Loaded(list)) => {
@@ -709,10 +709,10 @@ mod tests {
         assert_eq!(ahead_behind_label(3, 0), "↑3");
         assert_eq!(ahead_behind_label(0, 4), "↓4");
         assert_eq!(ahead_behind_label(0, 0), "");
-        assert_eq!(ahead_behind_title(2, 1, Some("origin/main")), "올릴 커밋 2개, 받을 커밋 1개 (origin/main)");
-        assert_eq!(ahead_behind_title(2, 0, None), "올릴 커밋 2개, 받을 커밋 0개");
-        assert_eq!(file_title("src/a.ts", None, GitLetter::Modified), "src/a.ts · 수정됨");
-        assert_eq!(file_title("b.ts", Some("a.ts"), GitLetter::Renamed), "a.ts → b.ts · 이름 바뀜");
+        assert_eq!(ahead_behind_title(2, 1, Some("origin/main")), "Commits to push: 2, to pull: 1 (origin/main)");
+        assert_eq!(ahead_behind_title(2, 0, None), "Commits to push: 2, to pull: 0");
+        assert_eq!(file_title("src/a.ts", None, GitLetter::Modified), "src/a.ts · Modified");
+        assert_eq!(file_title("b.ts", Some("a.ts"), GitLetter::Renamed), "a.ts → b.ts · Renamed");
 
         assert_eq!(split_path("src/components/App.tsx"), ("App.tsx", "src/components"));
         assert_eq!(split_path("README.md"), ("README.md", ""));
@@ -758,15 +758,15 @@ mod tests {
         let tracked = rows.iter().find(|r| !r.file.untracked).unwrap().clone();
         assert_eq!(
             discard_message(&[tracked]),
-            "'a.ts'의 변경을 되돌릴까요? 되돌린 내용은 복구할 수 없어요."
+            "Revert the changes to “a.ts”? This can't be undone."
         );
         assert_eq!(
             discard_message(&[untracked]),
-            "'b.txt'의 변경을 되돌릴까요? 파일은 휴지통으로 옮겨요."
+            "Revert the changes to “b.txt”? The file is moved to the trash."
         );
         assert_eq!(
             discard_message(&rows),
-            "변경 2개를 되돌릴까요? 되돌린 내용은 복구할 수 없어요. 추적하지 않는 파일 1개는 휴지통으로 옮겨요."
+            "Revert 2 changes? This can't be undone. 1 untracked file is moved to the trash."
         );
     }
 
@@ -786,9 +786,9 @@ mod tests {
         assert_eq!(plan(&changed, CommitMode::Sync), Ok(CommitPlan::AskStageAll));
         assert_eq!(plan(&changed, CommitMode::Amend), Ok(CommitPlan::Commit));
         assert_eq!(plan(&none, CommitMode::Amend), Ok(CommitPlan::Commit));
-        assert_eq!(plan(&none, CommitMode::Commit), Err("커밋할 변경 사항이 없어요."));
-        assert!(plan(&conflict, CommitMode::Commit).unwrap_err().starts_with("충돌이 남아 있어요."));
-        assert_eq!(commit_plan(&staged, " \n", CommitMode::Commit), Err("커밋 메시지를 입력해 주세요."));
+        assert_eq!(plan(&none, CommitMode::Commit), Err("There are no changes to commit."));
+        assert!(plan(&conflict, CommitMode::Commit).unwrap_err().starts_with("There are still conflicts."));
+        assert_eq!(commit_plan(&staged, " \n", CommitMode::Commit), Err("Enter a commit message."));
     }
 
     #[test]
@@ -862,13 +862,13 @@ mod tests {
         assert_eq!(remote_prefixes_from_branches(&[branch("main", false)]), ["origin"]);
 
         let now = 1_700_000_000;
-        assert_eq!(relative_time(now + 30, now), "방금 전");
-        assert_eq!(relative_time(now - 45, now), "방금 전");
-        assert_eq!(relative_time(now - 60 * 5, now), "5분 전");
-        assert_eq!(relative_time(now - 3600 * 3, now), "3시간 전");
-        assert_eq!(relative_time(now - 86_400 * 4, now), "4일 전");
-        assert_eq!(relative_time(now - 86_400 * 65, now), "2개월 전");
-        assert_eq!(relative_time(now - 86_400 * 400, now), "1년 전");
+        assert_eq!(relative_time(now + 30, now), "just now");
+        assert_eq!(relative_time(now - 45, now), "just now");
+        assert_eq!(relative_time(now - 60 * 5, now), "5 minutes ago");
+        assert_eq!(relative_time(now - 3600 * 3, now), "3 hours ago");
+        assert_eq!(relative_time(now - 86_400 * 4, now), "4 days ago");
+        assert_eq!(relative_time(now - 86_400 * 65, now), "2 months ago");
+        assert_eq!(relative_time(now - 86_400 * 400, now), "1 year ago");
     }
 
     #[test]

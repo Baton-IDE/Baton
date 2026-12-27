@@ -25,7 +25,7 @@ pub struct AgentCliInfo {
 }
 
 fn parse_cli_info(info: ops::AgentCliInfo) -> Result<AgentCliInfo, String> {
-    let value = serde_json::to_value(info).map_err(|e| format!("CLI 정보를 읽지 못했어요: {e}"))?;
+    let value = serde_json::to_value(info).map_err(|e| t!("Couldn't read the CLI info: {e}", e))?;
     let opt_str = |key: &str| value.get(key).and_then(|v| v.as_str()).map(str::to_owned);
     let bool_of = |key: &str| value.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
     Ok(AgentCliInfo {

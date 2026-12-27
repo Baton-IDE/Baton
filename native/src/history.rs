@@ -39,8 +39,14 @@ const SAVE_DELAY: Duration = Duration::from_secs(1);
 const INLINE_DIFF_LIMIT: usize = 256_000;
 /// Maximum number of changed files from git status to stat per turn end.
 const SHELL_STAT_LIMIT: usize = MAX_ENTRIES;
-/// Author label for the user's own editor saves.
+/// The author recorded for the user's own editor saves. It is saved in `edit-history.json`, also by older
+/// versions, so it stays as it is in every language; [`who_label`] is what's shown.
 pub const USER_WHO: &str = "나";
+
+/// The author of an entry as it is shown.
+pub fn who_label(who: &str) -> &str {
+    if who == USER_WHO { t!("You") } else { who }
+}
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
@@ -283,13 +289,31 @@ fn civil_from_days(z: i64) -> LocalDate {
     LocalDate { year: (y + i64::from(m <= 2)) as i32, month: m as u32, day: d as u32 }
 }
 
-/// Korean day heading: `"오늘"`, `"어제"`, `"12월 24일"` (or `"2025년 12월 24일"` for another year).
+/// The short name of a month, 1 to 12.
+fn month_name(month: u32) -> &'static str {
+    match month {
+        1 => tc!("month", "Jan"),
+        2 => tc!("month", "Feb"),
+        3 => tc!("month", "Mar"),
+        4 => tc!("month", "Apr"),
+        5 => tc!("month", "May"),
+        6 => tc!("month", "Jun"),
+        7 => tc!("month", "Jul"),
+        8 => tc!("month", "Aug"),
+        9 => tc!("month", "Sep"),
+        10 => tc!("month", "Oct"),
+        11 => tc!("month", "Nov"),
+        _ => tc!("month", "Dec"),
+    }
+}
+
+/// Day heading: `"Today"`, `"Yesterday"`, `"Dec 24"` (or `"Dec 24, 2025"` for another year).
 pub fn day_heading(date: LocalDate, today: LocalDate) -> String {
     match days_from_civil(today) - days_from_civil(date) {
-        0 => "오늘".to_owned(),
-        1 => "어제".to_owned(),
-        _ if date.year == today.year => format!("{}월 {}일", date.month, date.day),
-        _ => format!("{}년 {}월 {}일", date.year, date.month, date.day),
+        0 => t!("Today").to_owned(),
+        1 => t!("Yesterday").to_owned(),
+        _ if date.year == today.year => t!("{month} {day}", month = month_name(date.month), day = date.day),
+        _ => t!("{month} {day}, {year}", month = month_name(date.month), day = date.day, year = date.year),
     }
 }
 
@@ -511,7 +535,7 @@ impl History {
             cx.background_spawn(async move {
                 for (folder, entries) in pending {
                     if let Err(err) = baton_core::edit_history::save(&folder, &entries) {
-                        eprintln!("편집 히스토리를 저장하지 못했어요 ({folder}): {err}");
+                        eprintln!("Couldn't save the edit history ({folder}): {err}");
                     }
                 }
             })
@@ -610,7 +634,7 @@ impl History {
             let Some((work, entries)) = snapshot.ok().flatten() else { return };
             let result = work.save_edit_history(&folder_owned, entries).await;
             if let Err(err) = result {
-                eprintln!("편집 히스토리를 저장하지 못했어요 ({folder_owned}): {err}");
+                eprintln!("Couldn't save the edit history ({folder_owned}): {err}");
             }
             let _ = this.update(cx, |this, _| {
                 if let Some(data) = this.folders.get_mut(&folder_owned)
@@ -976,6 +1000,12 @@ mod tests {
     }
 
     #[test]
+    fn the_saved_user_marker_is_shown_translated() {
+        assert_eq!(who_label(USER_WHO), "You");
+        assert_eq!(who_label("Codex"), "Codex");
+    }
+
+    #[test]
     fn filters_outside_baton_and_windows_paths() {
         assert_eq!(normalize_path("/work/app", "src/main.rs"), Some("src/main.rs".into()));
         assert_eq!(normalize_path("/work/app", "/work/app/src/main.rs"), Some("src/main.rs".into()));
@@ -998,13 +1028,13 @@ mod tests {
     #[test]
     fn formats_day_headings_and_times() {
         let today = LocalDate { year: 2026, month: 12, day: 26 };
-        assert_eq!(day_heading(LocalDate { year: 2026, month: 12, day: 26 }, today), "오늘");
-        assert_eq!(day_heading(LocalDate { year: 2026, month: 12, day: 25 }, today), "어제");
-        assert_eq!(day_heading(LocalDate { year: 2026, month: 12, day: 24 }, today), "12월 24일");
-        assert_eq!(day_heading(LocalDate { year: 2025, month: 12, day: 24 }, today), "2025년 12월 24일");
-        // Year boundary: Jan 1 -> Dec 31 is still "어제".
+        assert_eq!(day_heading(LocalDate { year: 2026, month: 12, day: 26 }, today), "Today");
+        assert_eq!(day_heading(LocalDate { year: 2026, month: 12, day: 25 }, today), "Yesterday");
+        assert_eq!(day_heading(LocalDate { year: 2026, month: 12, day: 24 }, today), "Dec 24");
+        assert_eq!(day_heading(LocalDate { year: 2025, month: 12, day: 24 }, today), "Dec 24, 2025");
+        // Year boundary: Jan 1 -> Dec 31 is still "Yesterday".
         let jan1 = LocalDate { year: 2027, month: 1, day: 1 };
-        assert_eq!(day_heading(LocalDate { year: 2026, month: 12, day: 31 }, jan1), "어제");
+        assert_eq!(day_heading(LocalDate { year: 2026, month: 12, day: 31 }, jan1), "Yesterday");
         assert_eq!(format_time(9, 5), "09:05");
         assert_eq!(format_time(14, 5), "14:05");
     }

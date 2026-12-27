@@ -1,6 +1,6 @@
 //! Dialogs for adding, editing, and managing per-folder saved run commands (`Prefs` key `runCommands`).
 //!
-//! In manage mode, edits and deletions happen in a working copy until "저장" is pressed, so
+//! In manage mode, edits and deletions happen in a working copy until "Save" is pressed, so
 //! deleting asks nothing and is undone by canceling the dialog.
 
 use baton_bridge::Work;
@@ -22,7 +22,7 @@ use crate::{
 };
 
 const PLACEHOLDER_NOTE: &str =
-    "{file}(작업 디렉터리 기준 파일 경로)과 {name}(확장자 없는 파일 이름)을 쓸 수 있어요. 자동으로 따옴표가 붙어요.";
+    mark!("You can use {file} (file path from the working directory) and {name} (file name without extension). Quotes are added automatically.");
 
 /// Opens the dialog directly on the add form, prefilled with `prefill` if available.
 pub fn open_add(folder: String, work: Work, prefill: Option<RunCommand>, window: &mut Window, cx: &mut App) {
@@ -47,7 +47,7 @@ fn open(
     }
     let view = cx.new(|cx| RunDialog::new(folder, work, prefill, add_only, window, cx));
     let shown = view.clone();
-    let title = if add_only { "실행 명령 추가" } else { "실행 명령 관리" };
+    let title = if add_only { t!("Add run command") } else { t!("Manage run commands") };
     let dialog = window.open_dialog(cx, move |dialog, _, _| {
         let confirmed = shown.clone();
         dialog
@@ -94,9 +94,9 @@ impl Form {
             });
             (input, sub)
         };
-        let (name, sub_name) = field("예: 서버 실행", initial.0, |e| e.name = None);
-        let (command, sub_cmd) = field("예: cargo run", initial.1, |e| e.command = None);
-        let (cwd, sub_cwd) = field("비워 두면 폴더 루트", initial.2, |e| e.cwd = None);
+        let (name, sub_name) = field(t!("e.g. Start server"), initial.0, |e| e.name = None);
+        let (command, sub_cmd) = field(t!("e.g. cargo run"), initial.1, |e| e.command = None);
+        let (cwd, sub_cwd) = field(t!("Folder root if empty"), initial.2, |e| e.cwd = None);
         let focused = name.clone();
         window.defer(cx, move |window, cx| {
             focused.update(cx, |input, cx| {
@@ -261,7 +261,7 @@ impl RunDialog {
             let mut latest = run_commands::load_folder(&self.folder, cx);
             if latest.commands.len() >= MAX_COMMANDS_PER_FOLDER {
                 if let View::Form(form) = &mut self.view {
-                    form.errors.general = Some("폴더당 실행 명령은 최대 50개까지 저장할 수 있어요.");
+                    form.errors.general = Some(t!("A folder can have up to 50 run commands."));
                 }
                 cx.notify();
                 return;
@@ -282,7 +282,7 @@ impl RunDialog {
             None => {
                 if self.draft.commands.len() >= MAX_COMMANDS_PER_FOLDER {
                     if let View::Form(form) = &mut self.view {
-                        form.errors.general = Some("폴더당 실행 명령은 최대 50개까지 저장할 수 있어요.");
+                        form.errors.general = Some(t!("A folder can have up to 50 run commands."));
                     }
                     cx.notify();
                     return;
@@ -320,36 +320,36 @@ impl RunDialog {
                 }))
         };
 
-        let name_input = Input::new(&form.name).small().aria_label("이름").into_any_element();
+        let name_input = Input::new(&form.name).small().aria_label(t!("Name")).into_any_element();
         let cmd_body = div()
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(Input::new(&form.command).small().font_family(MONO_FONT).aria_label("명령"))
-            .child(div().text_size(text(11.5)).text_color(t.muted).child(PLACEHOLDER_NOTE))
+            .child(Input::new(&form.command).small().font_family(MONO_FONT).aria_label(t!("Command")))
+            .child(div().text_size(text(11.5)).text_color(t.muted).child(baton_i18n::text(PLACEHOLDER_NOTE)))
             .into_any_element();
         let cwd_input =
-            Input::new(&form.cwd).small().font_family(MONO_FONT).aria_label("작업 디렉터리").into_any_element();
+            Input::new(&form.cwd).small().font_family(MONO_FONT).aria_label(t!("Working directory")).into_any_element();
 
         let confirm_label = if form.validating {
-            "확인 중…"
+            t!("Checking…")
         } else if self.add_only {
-            "추가"
+            t!("Add")
         } else if form.editing.is_some() {
-            "적용"
+            t!("Apply")
         } else {
-            "목록에 추가"
+            t!("Add to list")
         };
-        let cancel_label = if self.add_only { "취소" } else { "목록으로" };
+        let cancel_label = if self.add_only { t!("Cancel") } else { t!("Back to list") };
 
         div()
             .debug_selector(|| "run-dialog-form".into())
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(field("이름", name_input, form.errors.name, "run-error-name"))
-            .child(field("명령", cmd_body, form.errors.command, "run-error-command"))
-            .child(field("작업 디렉터리", cwd_input, form.errors.cwd.as_deref(), "run-error-cwd"))
+            .child(field(t!("Name"), name_input, form.errors.name, "run-error-name"))
+            .child(field(t!("Command"), cmd_body, form.errors.command, "run-error-command"))
+            .child(field(t!("Working directory"), cwd_input, form.errors.cwd.as_deref(), "run-error-cwd"))
             .children(form.errors.general.map(|msg| {
                 div()
                     .debug_selector(|| "run-error-general".into())
@@ -393,7 +393,7 @@ impl RunDialog {
                 .text_center()
                 .text_size(text(12.5))
                 .text_color(t.muted)
-                .child("저장된 실행 명령이 없어요.")
+                .child(t!("No saved run commands."))
                 .into_any_element()
         } else {
             let items = self.draft.commands.iter().enumerate().map(|(at, cmd)| {
@@ -439,8 +439,8 @@ impl RunDialog {
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::Pencil))
-                            .tooltip("편집")
-                            .accessibility_label(format!("{name} 편집"))
+                            .tooltip(t!("Edit"))
+                            .accessibility_label(t!("Edit {name}", name))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_form(Some(&edit_cmd), window, cx);
                             })),
@@ -451,8 +451,8 @@ impl RunDialog {
                             .ghost()
                             .small()
                             .icon(Icon::new(IconName::Trash))
-                            .tooltip("삭제")
-                            .accessibility_label(format!("{name} 삭제"))
+                            .tooltip(t!("Delete"))
+                            .accessibility_label(t!("Delete {name}", name))
                             .on_click(cx.listener(move |this, _, window, cx| this.delete_at(at, window, cx))),
                     )
             });
@@ -483,14 +483,14 @@ impl RunDialog {
                         div()
                             .text_size(text(12.))
                             .text_color(t.muted)
-                            .child("이 기기에만 저장되며 프로젝트 폴더에는 기록되지 않아요."),
+                            .child(t!("Saved only on this device, not in the project folder.")),
                     )
                     .child(
                         Button::new("run-list-add")
                             .debug_selector(|| "run-list-add".into())
                             .small()
                             .icon(Icon::new(IconName::Plus))
-                            .label("명령 추가")
+                            .label(t!("Add command"))
                             .disabled(full)
                             .on_click(cx.listener(|this, _, window, cx| this.open_form(None, window, cx))),
                     ),
@@ -506,7 +506,7 @@ impl RunDialog {
                         Button::new("run-manage-cancel")
                             .debug_selector(|| "run-manage-cancel".into())
                             .small()
-                            .label("취소")
+                            .label(t!("Cancel"))
                             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                     )
                     .child(
@@ -514,7 +514,7 @@ impl RunDialog {
                             .debug_selector(|| "run-manage-save".into())
                             .primary()
                             .small()
-                            .label("저장")
+                            .label(t!("Save"))
                             .on_click(cx.listener(|this, _, window, cx| this.save_manage(window, cx))),
                     ),
             )

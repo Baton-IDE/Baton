@@ -93,7 +93,7 @@ fn a_popover_tells_the_problems_and_then_the_docs() {
     let found = problems(&text, &[problem((0, 0), (0, 1), DiagnosticSeverity::WARNING, "w"), error]);
     let hover = Hover { contents: markdown("docs".into()), range: None };
     let told = hover_text(&found, Some(&hover)).unwrap();
-    assert_eq!(told, "**오류** expected \\`u8\\`, found \\<T\\>  \nhere _rustc E0308_\n\n**경고** w\n\n---\n\ndocs");
+    assert_eq!(told, "**Error** expected \\`u8\\`, found \\<T\\>  \nhere _rustc E0308_\n\n**Warning** w\n\n---\n\ndocs");
     assert_eq!(hover_text(&[], None), None);
     let code = MarkedString::LanguageString(types::LanguageString { language: "rust".into(), value: "fn a()".into() });
     let hover = Hover { contents: HoverContents::Scalar(code), range: None };

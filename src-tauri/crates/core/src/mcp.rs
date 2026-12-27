@@ -125,12 +125,12 @@ impl McpStore {
     pub fn save(&self, servers: Vec<McpServerConfig>) -> Result<(), String> {
         validate(&servers)?;
         if let Some(dir) = self.file.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("설정 폴더를 만들지 못했어요: {e}"))?;
+            std::fs::create_dir_all(dir).map_err(|e| t!("Couldn't create the settings folder: {e}", e))?;
         }
         // Write then rename so a crash mid-write never leaves a truncated file.
         let bytes = serde_json::to_vec_pretty(&servers).map_err(|e| e.to_string())?;
         crate::atomic::write_atomic_bytes(&self.file, &bytes)
-            .map_err(|e| format!("MCP 설정을 저장하지 못했어요: {e}"))?;
+            .map_err(|e| t!("Couldn't save the MCP settings: {e}", e))?;
         *self.list.write().unwrap() = servers;
         Ok(())
     }
@@ -145,43 +145,43 @@ fn is_local_host(host: &str) -> bool {
 }
 
 fn validate_url(url: &str) -> Result<(), String> {
-    let parsed = reqwest::Url::parse(url.trim()).map_err(|_| "올바른 서버 주소(URL)가 아니에요.".to_string())?;
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|_| t!("The server address (URL) isn't valid.").to_string())?;
     let host = parsed.host_str().unwrap_or("");
     match parsed.scheme() {
         "https" if !host.is_empty() => Ok(()),
         "http" if is_local_host(host) => Ok(()),
-        _ => Err("서버 주소는 https:// 로 시작해야 해요. (http:// 는 localhost만 가능해요.)".into()),
+        _ => Err(t!("The server address must start with https:// (http:// works only for localhost).").into()),
     }
 }
 
 pub fn validate(servers: &[McpServerConfig]) -> Result<(), String> {
     if servers.len() > MAX_SERVERS {
-        return Err(format!("MCP 서버는 최대 {MAX_SERVERS}개까지 등록할 수 있어요."));
+        return Err(t!("You can add up to {max} MCP servers.", max = MAX_SERVERS));
     }
     let mut seen = HashSet::new();
     for s in servers {
         if !valid_name(&s.name) {
-            return Err(format!("서버 이름 \"{}\"은(는) 쓸 수 없어요. 영문, 숫자, _, - 만 1~64자로 입력해 주세요.", s.name));
+            return Err(t!("The server name “{name}” can't be used. Use 1–64 letters, digits, _ or -.", name = s.name));
         }
         if s.name.eq_ignore_ascii_case(RESERVED_NAME) {
-            return Err(format!("\"{RESERVED_NAME}\"은(는) Baton이 쓰는 이름이라 사용할 수 없어요."));
+            return Err(t!("“{name}” can't be used because Baton uses that name.", name = RESERVED_NAME));
         }
         if !seen.insert(s.name.to_ascii_lowercase()) {
-            return Err(format!("서버 이름 \"{}\"이(가) 중복돼요.", s.name));
+            return Err(t!("The server name “{name}” is used more than once.", name = s.name));
         }
         match &s.transport {
             McpTransport::Stdio { command, env, .. } => {
                 if command.trim().is_empty() {
-                    return Err(format!("\"{}\" 서버의 실행 명령을 입력해 주세요.", s.name));
+                    return Err(t!("Enter a command for the server “{name}”.", name = s.name));
                 }
                 if env.iter().any(|e| e.name.trim().is_empty()) {
-                    return Err(format!("\"{}\" 서버의 환경 변수 이름이 비어 있어요.", s.name));
+                    return Err(t!("An environment variable of the server “{name}” has no name.", name = s.name));
                 }
             }
             McpTransport::Http { url, headers } => {
-                validate_url(url).map_err(|e| format!("\"{}\" 서버: {e}", s.name))?;
+                validate_url(url).map_err(|e| t!("Server “{name}”: {e}", name = s.name, e))?;
                 if headers.iter().any(|h| h.name.trim().is_empty()) {
-                    return Err(format!("\"{}\" 서버의 헤더 이름이 비어 있어요.", s.name));
+                    return Err(t!("A header of the server “{name}” has no name.", name = s.name));
                 }
             }
         }
@@ -214,7 +214,7 @@ pub fn merge_shared(base: Value, shared: &[McpServerConfig], http_ok: bool) -> V
             }
             McpTransport::Http { url, headers } => {
                 if !http_ok {
-                    eprintln!("공유 MCP 서버 \"{}\" 건너뜀: 이 에이전트는 http 전송을 지원하지 않아요.", s.name);
+                    eprintln!("skipped shared MCP server \"{}\": this agent doesn't support the http transport", s.name);
                     continue;
                 }
                 json!({ "type": "http", "name": s.name, "url": url, "headers": env_list(headers) })
@@ -296,8 +296,8 @@ fn parse_json_response(body: &str, id: i64) -> Option<Value> {
 /// `result` of a response, or its error message.
 fn result_of(resp: Value) -> Result<Value, String> {
     if let Some(err) = resp.get("error") {
-        let msg = err.get("message").and_then(Value::as_str).unwrap_or("알 수 없는 오류");
-        return Err(format!("서버가 오류를 돌려줬어요: {msg}"));
+        let msg = err.get("message").and_then(Value::as_str).unwrap_or(t!("Unknown error"));
+        return Err(t!("The server returned an error: {msg}", msg));
     }
     Ok(resp.get("result").cloned().unwrap_or(Value::Null))
 }
@@ -373,8 +373,8 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> StdioRpc<R, W> {
     async fn send(&mut self, msg: &Value) -> Result<(), String> {
         let mut line = msg.to_string();
         line.push('\n');
-        self.writer.write_all(line.as_bytes()).await.map_err(|_| "서버가 입력을 받지 않고 종료됐어요.".to_string())?;
-        self.writer.flush().await.map_err(|_| "서버가 입력을 받지 않고 종료됐어요.".to_string())
+        self.writer.write_all(line.as_bytes()).await.map_err(|_| t!("The server quit without taking input.").to_string())?;
+        self.writer.flush().await.map_err(|_| t!("The server quit without taking input.").to_string())
     }
 }
 
@@ -386,9 +386,9 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> Rpc for StdioRpc<R, W> {
         let mut line = String::new();
         loop {
             line.clear();
-            let n = self.reader.read_line(&mut line).await.map_err(|e| format!("서버 출력을 읽지 못했어요: {e}"))?;
+            let n = self.reader.read_line(&mut line).await.map_err(|e| t!("Couldn't read the server's output: {e}", e))?;
             if n == 0 {
-                return Err("서버가 응답하기 전에 종료됐어요.".into());
+                return Err(t!("The server quit before responding.").into());
             }
             if let Some(resp) = parse_stdout_line(&line, id) {
                 return result_of(resp);
@@ -419,7 +419,7 @@ async fn check_stdio(command: &str, args: &[String], env: &[McpEnvVar], version:
         cmd.env(&v.name, &v.value);
     }
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|e| format!("서버를 시작하지 못했어요: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| t!("Couldn't start the server: {e}", e))?;
     let stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
@@ -447,7 +447,7 @@ async fn check_stdio(command: &str, args: &[String], env: &[McpEnvVar], version:
             tokio::time::sleep(Duration::from_millis(100)).await;
             Err(with_stderr(&e, &tail))
         }
-        Err(_) => Err(with_stderr("응답이 없어요 (20초)", &tail)),
+        Err(_) => Err(with_stderr(t!("No response (20 seconds)"), &tail)),
     }
 }
 
@@ -468,9 +468,9 @@ impl HttpRpc {
         let mut map = HeaderMap::new();
         for h in headers {
             let name = HeaderName::from_bytes(h.name.trim().as_bytes())
-                .map_err(|_| format!("헤더 이름 \"{}\"이(가) 올바르지 않아요.", h.name))?;
+                .map_err(|_| t!("The header name “{name}” isn't valid.", name = h.name))?;
             let mut value = HeaderValue::from_str(&h.value)
-                .map_err(|_| format!("헤더 \"{}\"의 값이 올바르지 않아요.", h.name))?;
+                .map_err(|_| t!("The value of the header “{name}” isn't valid.", name = h.name))?;
             value.set_sensitive(true);
             map.insert(name, value);
         }
@@ -484,13 +484,13 @@ impl HttpRpc {
         if let Some(s) = &self.session {
             req = req.header("Mcp-Session-Id", s.clone()).header("MCP-Protocol-Version", PROTOCOL_VERSION);
         }
-        let mut resp = req.send().await.map_err(|e| format!("서버에 연결하지 못했어요: {}", describe_http_error(e)))?;
+        let mut resp = req.send().await.map_err(|e| t!("Couldn't connect to the server: {error}", error = describe_http_error(e)))?;
         if let Some(s) = resp.headers().get("mcp-session-id") {
             self.session = Some(s.clone());
         }
         let status = resp.status();
         if !status.is_success() {
-            return Err(format!("서버가 HTTP {}을(를) 돌려줬어요.", status.as_u16()));
+            return Err(t!("The server returned HTTP {status}.", status = status.as_u16()));
         }
         let Some(id) = id else { return Ok(None) };
         let is_sse = resp
@@ -501,16 +501,16 @@ impl HttpRpc {
         if is_sse {
             // Stop as soon as our response arrived; the stream may stay open.
             let mut buf = Vec::new();
-            while let Some(chunk) = resp.chunk().await.map_err(|e| format!("응답을 읽지 못했어요: {}", describe_http_error(e)))? {
+            while let Some(chunk) = resp.chunk().await.map_err(|e| t!("Couldn't read the response: {error}", error = describe_http_error(e)))? {
                 buf.extend_from_slice(&chunk);
                 if let Some(r) = parse_sse_response(&String::from_utf8_lossy(&buf), id) {
                     return Ok(Some(r));
                 }
             }
-            Err("서버 응답에서 결과를 찾지 못했어요.".into())
+            Err(t!("Couldn't find a result in the server's response.").into())
         } else {
-            let text = resp.text().await.map_err(|e| format!("응답을 읽지 못했어요: {}", describe_http_error(e)))?;
-            parse_json_response(&text, id).map(Some).ok_or_else(|| "서버 응답을 해석하지 못했어요.".to_string())
+            let text = resp.text().await.map_err(|e| t!("Couldn't read the response: {error}", error = describe_http_error(e)))?;
+            parse_json_response(&text, id).map(Some).ok_or_else(|| t!("Couldn't parse the server's response.").to_string())
         }
     }
 }
@@ -525,7 +525,7 @@ impl Rpc for HttpRpc {
         let id = self.next_id;
         self.next_id += 1;
         let resp = self.post(&rpc_request(id, method, params), Some(id)).await?;
-        result_of(resp.ok_or_else(|| "서버 응답이 비어 있어요.".to_string())?)
+        result_of(resp.ok_or_else(|| t!("The server's response is empty.").to_string())?)
     }
 
     async fn notify(&mut self, method: &str) -> Result<(), String> {
@@ -537,7 +537,7 @@ async fn check_http(url: &str, headers: &[McpEnvVar], version: &str) -> Result<H
     let mut rpc = HttpRpc::new(url, headers)?;
     match tokio::time::timeout(CHECK_TIMEOUT, handshake(&mut rpc, version)).await {
         Ok(r) => r,
-        Err(_) => Err("응답이 없어요 (20초)".into()),
+        Err(_) => Err(t!("No response (20 seconds)").into()),
     }
 }
 
@@ -547,7 +547,7 @@ pub async fn check(server: &McpServerConfig, version: &str) -> McpCheckResult {
     let outcome = match &server.transport {
         McpTransport::Stdio { command, args, env } => {
             if command.trim().is_empty() {
-                Err("실행 명령을 입력해 주세요.".to_string())
+                Err(t!("Enter a command.").to_string())
             } else {
                 check_stdio(command.trim(), args, env, version).await
             }
@@ -680,12 +680,12 @@ const MAX_TOML_BYTES: usize = 256 * 1024;
 /// frontend importer can treat it like JSON.
 pub fn parse_toml(text: &str) -> Result<Value, String> {
     if text.len() > MAX_TOML_BYTES {
-        return Err("TOML은 256KB까지만 가져올 수 있어요.".into());
+        return Err(t!("TOML up to 256 KB can be imported.").into());
     }
     let table: toml::Table = text.parse().map_err(|e: toml::de::Error| {
         let message = e.to_string();
         let first = message.lines().next().unwrap_or("").trim();
-        format!("올바른 TOML 형식이 아니에요: {first}")
+        t!("The TOML isn't valid: {first}", first)
     })?;
     serde_json::to_value(table).map_err(|e| e.to_string())
 }
@@ -717,7 +717,7 @@ mod tests {
     #[test]
     fn parse_toml_reports_first_line_of_error_in_korean() {
         let err = parse_toml("= broken").unwrap_err();
-        assert!(err.starts_with("올바른 TOML 형식이 아니에요: "), "{err}");
+        assert!(err.starts_with("The TOML isn't valid: "), "{err}");
         assert!(!err.contains('\n'), "{err}");
         assert!(mcp_parse_toml("[unclosed".into()).is_err());
     }
@@ -725,7 +725,7 @@ mod tests {
     #[test]
     fn parse_toml_rejects_oversized_input() {
         let big = format!("a = \"{}\"", "x".repeat(MAX_TOML_BYTES));
-        assert_eq!(parse_toml(&big).unwrap_err(), "TOML은 256KB까지만 가져올 수 있어요.");
+        assert_eq!(parse_toml(&big).unwrap_err(), "TOML up to 256 KB can be imported.");
     }
 
     fn stdio(name: &str) -> McpServerConfig {

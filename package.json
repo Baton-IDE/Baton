@@ -9,6 +9,7 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri",
+    "texts": "node scripts/native-texts.mjs",
     "licenses": "node scripts/gen-licenses.mjs",
     "extensions:index": "node scripts/build-extension-index.mjs",
     "test": "vitest run"

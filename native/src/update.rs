@@ -165,7 +165,7 @@ impl Updates {
             }
             Err(error) if by_user => cx.emit(UpdateEvent::CheckFailed(error)),
             // Offline, most likely: it is tried again.
-            Err(error) => eprintln!("업데이트 확인 건너뜀: {error}"),
+            Err(error) => eprintln!("Skipped the update check: {error}"),
         }
     }
 
@@ -233,12 +233,7 @@ impl Updates {
             let result = api.install().await;
             let _ = this.update(cx, |this, cx| match result {
                 // Quitting for a restart saves and stops everything, as any other time.
-                Ok(()) => {
-                    if let Some(path) = api.restart_path() {
-                        cx.set_restart_path(path);
-                    }
-                    cx.restart();
-                }
+                Ok(()) => this.relaunch(cx),
                 // Nothing works any more after the shutdown, so the old version starts again.
                 Err(error) if exits => {
                     eprintln!("{error}");
@@ -251,14 +246,25 @@ impl Updates {
     }
 }
 
+impl Updates {
+    /// Quits and opens the app again, without a question: see [`at_stake`].
+    pub fn relaunch(&self, cx: &mut App) {
+        // An AppImage runs from a folder that is gone by then.
+        if let Some(path) = self.api.as_ref().and_then(|api| api.restart_path()) {
+            cx.set_restart_path(path);
+        }
+        cx.restart();
+    }
+}
+
 /// What a restart would end or lose, if anything.
-fn at_stake(frame: &Entity<Frame>, cx: &App) -> Option<String> {
+pub fn at_stake(frame: &Entity<Frame>, cx: &App) -> Option<String> {
     let sessions = &frame.read(cx).store.read(cx).state.sessions;
     let works = |s: &&Session| s.busy || s.tasks.iter().any(|task| task.status.is_active());
     let working = sessions.iter().filter(works);
     let chats: HashSet<_> = working.map(|session| parent_key(session).unwrap_or(&session.key)).collect();
     let working = (!chats.is_empty())
-        .then(|| format!("대화 {}개에서 에이전트가 일하고 있어요. 다시 시작하면 하던 일이 중단돼요.", chats.len()));
+        .then(|| tn!(chats.len(), "Agents are working in {n} chat. Restarting stops their work.", "Agents are working in {n} chats. Restarting stops their work."));
     let notes: Vec<_> = working.into_iter().chain(unsaved_note(frame, None, cx)).collect();
     (!notes.is_empty()).then(|| notes.join(" "))
 }
@@ -279,11 +285,11 @@ pub fn restart(frame: &Entity<Frame>, window: &mut Window, cx: &mut App) {
         let (agreed, closed) = (frame.clone(), frame.clone());
         dialog
             .centered()
-            .title("지금 업데이트하고 다시 시작할까요?")
+            .title(t!("Update and restart now?"))
             .description(message.clone())
             .confirm()
-            .ok_text("다시 시작")
-            .cancel_text("취소")
+            .ok_text(t!("Restart"))
+            .cancel_text(t!("Cancel"))
             .on_ok(move |_, _, cx| {
                 install(&agreed, cx);
                 true
@@ -295,7 +301,7 @@ pub fn restart(frame: &Entity<Frame>, window: &mut Window, cx: &mut App) {
 /// Follows [`Updates`] for the window.
 pub fn on_event(frame: &Entity<Frame>, event: &UpdateEvent, window: &mut Window, cx: &mut App) {
     match event {
-        UpdateEvent::Latest => toast::push(window, Notification::success("최신 버전이에요"), cx),
+        UpdateEvent::Latest => toast::push(window, Notification::success(t!("Up to date")), cx),
         UpdateEvent::CheckFailed(error) => toast::push(window, Notification::error(error.clone()), cx),
         UpdateEvent::Downloaded => restart(frame, window, cx),
     }
@@ -335,15 +341,15 @@ pub fn card(frame: &Entity<Frame>, cx: &App) -> Option<impl IntoElement + use<>>
         .text_size(text(13.));
     let Some((release, step)) = found else {
         let asked = updates.checking == Some(true);
-        return asked.then(|| shell.child(Spinner::new().small()).child("업데이트를 확인하고 있어요…"));
+        return asked.then(|| shell.child(Spinner::new().small()).child(t!("Checking for updates…")));
     };
 
     let version = format_version(&release.version);
     let title = match step {
-        Step::Available | Step::Failed(_) => format!("새 버전 {version}이 있어요"),
-        Step::Downloading(_) => format!("새 버전 {version}"),
-        Step::Ready => format!("새 버전 {version} 설치 준비가 끝났어요"),
-        Step::Installing => format!("새 버전 {version} 설치 중…"),
+        Step::Available | Step::Failed(_) => t!("Version {version} is available", version),
+        Step::Downloading(_) => t!("New version {version}", version),
+        Step::Ready => t!("Version {version} is ready to install", version),
+        Step::Installing => t!("Installing version {version}…", version),
     };
     let note = |text: String| div().text_size(crate::theme::text(12.)).text_color(t.muted).line_clamp(2).child(text);
     let texts = div()
@@ -354,10 +360,10 @@ pub fn card(frame: &Entity<Frame>, cx: &App) -> Option<impl IntoElement + use<>>
         .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
         .map(|texts| match step {
             Step::Available if updates.api.as_ref().is_some_and(|api| api.kind() == InstallKind::Package) => {
-                texts.child(note("설치한 패키지로 업데이트해 주세요.".into()))
+                texts.child(note(t!("Update with the package you installed.").into()))
             }
             Step::Available => texts.children(release.notes.clone().map(note)),
-            Step::Ready => texts.child(note("설치하면 앱이 다시 시작돼요.".into())),
+            Step::Ready => texts.child(note(t!("Installing restarts the app.").into())),
             Step::Failed(error) => texts.child(div().text_size(text(12.)).text_color(t.danger).child(error.clone())),
             Step::Downloading(_) | Step::Installing => texts,
         });
@@ -367,7 +373,7 @@ pub fn card(frame: &Entity<Frame>, cx: &App) -> Option<impl IntoElement + use<>>
         Button::new("update-later")
             .debug_selector(|| "update-later".into())
             .small()
-            .label("나중에")
+            .label(t!("Later"))
             .on_click(move |_, _, cx| entity.update(cx, Updates::put_off))
     };
     let go = |label: &'static str| Button::new("update-go").debug_selector(|| "update-go".into()).small().primary().label(label);
@@ -378,16 +384,16 @@ pub fn card(frame: &Entity<Frame>, cx: &App) -> Option<impl IntoElement + use<>>
     let actions = div().flex().flex_none().items_center().gap(px(6.));
     let actions = match step {
         Step::Available if !updates.can_install() => {
-            actions.child(later()).child(go("받으러 가기").on_click(|_, _, cx| cx.open_url(RELEASES_URL)))
+            actions.child(later()).child(go(t!("Download")).on_click(|_, _, cx| cx.open_url(RELEASES_URL)))
         }
-        Step::Available => actions.child(later()).child(download("업데이트")),
-        Step::Failed(_) => actions.child(later()).child(download("다시 시도")),
+        Step::Available => actions.child(later()).child(download(t!("Update"))),
+        Step::Failed(_) => actions.child(later()).child(download(t!("Try again"))),
         Step::Ready => {
             let frame = frame.clone();
-            actions.child(later()).child(go("다시 시작").on_click(move |_, window, cx| restart(&frame, window, cx)))
+            actions.child(later()).child(go(t!("Restart")).on_click(move |_, window, cx| restart(&frame, window, cx)))
         }
         Step::Downloading(percent) => {
-            let label = percent.map_or("내려받는 중…".to_owned(), |percent| format!("내려받는 중 {percent}%"));
+            let label = percent.map_or(t!("Downloading…").to_owned(), |percent| t!("Downloading {percent}%", percent));
             let done = percent.map(|percent| {
                 let bar = div().w(px(120.)).h(px(4.)).rounded_full().overflow_hidden().bg(t.surface_3);
                 bar.child(div().h_full().rounded_full().bg(t.accent).w(relative(f32::from(percent) / 100.)))

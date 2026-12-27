@@ -23,7 +23,7 @@ use crate::{
 };
 
 pub const WIDTH: Pixels = px(48.);
-/// How many finished tasks a lead lists before "이전 작업 N개 더 보기".
+/// How many finished tasks a lead lists before "Show N earlier tasks".
 const RECENT_DONE: usize = 10;
 
 #[derive(Clone)]
@@ -133,7 +133,7 @@ fn rows(state: &AppState, shown: Option<&str>, unfolded: &Unfolded) -> Vec<Row> 
         let lead = chat.lead.is_some();
         rows.push(Row::Chat {
             key: chat.key.clone(),
-            tip: if lead { format!("{} · 총괄", chat.title) } else { chat.title.clone() },
+            tip: if lead { t!("{title} · lead", title = chat.title) } else { chat.title.clone() },
             lead,
             active: shown == Some(&chat.key),
             badge: if waiting.contains(&chat.key) { Some(TaskTone::Wait) } else { chat.busy.then_some(TaskTone::Run) },
@@ -159,8 +159,11 @@ fn rows(state: &AppState, shown: Option<&str>, unfolded: &Unfolded) -> Vec<Row> 
         let is_unfolded = |fold| unfolded.contains(&(chat.key.clone(), fold));
         let back_to_lead = holds_shown(&finished);
         let open = is_unfolded(Fold::Done) || back_to_lead;
-        let verb = if open { "접기" } else { "펼치기" };
-        let tip = format!("완료된 작업 {}개 {verb}", finished.len());
+        let tip = if open {
+            tn!(finished.len(), "Hide {n} finished task", "Hide {n} finished tasks")
+        } else {
+            tn!(finished.len(), "Show {n} finished task", "Show {n} finished tasks")
+        };
         rows.push(Row::Toggle { lead: chat.key.clone(), fold: Fold::Done, tip, open, back_to_lead });
         if !open {
             continue;
@@ -170,7 +173,7 @@ fn rows(state: &AppState, shown: Option<&str>, unfolded: &Unfolded) -> Vec<Row> 
         let open = is_unfolded(Fold::Older) || back_to_lead;
         rows.extend(finished[if open { 0 } else { older }..].iter().map(|task| row(task, true)));
         if older > 0 {
-            let tip = if open { "이전 작업 접기".to_owned() } else { format!("이전 작업 {older}개 더 보기") };
+            let tip = if open { t!("Hide earlier tasks").to_owned() } else { tn!(older, "Show {n} earlier task", "Show {n} earlier tasks") };
             rows.push(Row::Toggle { lead: chat.key.clone(), fold: Fold::Older, tip, open, back_to_lead });
         }
     }
@@ -378,7 +381,7 @@ impl Rail {
                     .children(badge.map(|tone| mark(tone, t).top(px(1.)).right(px(1.))))
                     .context_menu(move |menu, _, _| {
                         let (frame, key) = (frame.clone(), delete_key.clone());
-                        menu.item(PopupMenuItem::new("대화 삭제…").danger().on_click(move |_, window, cx| {
+                        menu.item(PopupMenuItem::new(t!("Delete chat…")).danger().on_click(move |_, window, cx| {
                             confirm_delete(&frame, key.clone(), window, cx);
                         }))
                     })
@@ -475,7 +478,7 @@ impl Render for Rail {
                 .relative()
                 .rounded(px(9.))
                 .cursor_pointer()
-                .named("폴더")
+                .named(t!("Folder"))
                 .when(self.others_wait, |d| d.child(others_wait_mark(t)))
                 .dropdown_menu(move |menu, window, cx| folder_menu(&folders, menu.min_w(px(220.)), window, cx))
         });
@@ -492,7 +495,7 @@ impl Render for Rail {
                 icon_button("new-chat", IconName::Plus, 15., 28., cx)
                     .w(px(30.))
                     .cursor_pointer()
-                    .named("새 대화 (오른쪽 클릭: 에이전트 고르기)")
+                    .named(t!("New chat (right-click to choose an agent)"))
                     .on_click(move |_, _, cx| new_chat.update(cx, |frame, cx| frame.new_chat(None, cx)))
                     .context_menu(move |menu, _, cx| agent_menu(&agents, menu, cx))
                     .occlude(true),
@@ -501,7 +504,7 @@ impl Render for Rail {
         let app_button = icon_button("app-menu", IconName::Settings, 18., 34., cx)
             .rounded(px(9.))
             .cursor_pointer()
-            .named("설정")
+            .named(t!("Settings"))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
         let column = || div().flex().flex_col().items_center();
         column()
@@ -579,13 +582,13 @@ mod tests {
         assert_eq!(
             chats,
             [
-                ("claude:1", "GPUI 화면으로 옮기기 · 총괄", true),
-                ("codex:2", "검색이 느린 이유 찾기", false),
-                ("antigravity:3", "릴리스 노트 초안을 짧고 읽기 쉽게 다듬기", false),
+                ("claude:1", "Move to the GPUI UI · lead", true),
+                ("codex:2", "Find why search is slow", false),
+                ("antigravity:3", "Tighten the release notes draft so it's short and easy to read", false),
             ]
         );
-        assert!(matches!(&shown[1], Row::Task { tip, tone: TaskTone::Done, .. } if tip == "색 토큰 옮기기 · 병합 대기"));
-        assert!(matches!(&shown[2], Row::Task { tip, tone: TaskTone::Run, .. } if tip == "제목 표시줄 만들기 · 실행 중"));
+        assert!(matches!(&shown[1], Row::Task { tip, tone: TaskTone::Done, .. } if tip == "Port the color tokens · Waiting to merge"));
+        assert!(matches!(&shown[2], Row::Task { tip, tone: TaskTone::Run, .. } if tip == "Build the title bar · Running"));
     }
 
     #[test]

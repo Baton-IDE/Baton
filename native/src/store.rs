@@ -113,11 +113,14 @@ fn home_of(state: &AppState, session: &Session) -> Option<String> {
     }
 }
 
+/// What an [`AuthPrompt`] says when a sign-in is needed; its other messages are failures.
+pub const SIGN_IN: &str = mark!("Sign in to continue.");
+
 fn prompt_for(agent_id: String, launch: &Launch, error: HubError) -> AuthPrompt {
     AuthPrompt {
         agent_id,
         profile_id: profile_of(launch).to_owned(),
-        message: if error.auth_required { "로그인이 필요해요.".into() } else { error.message },
+        message: if error.auth_required { baton_i18n::text(SIGN_IN).into() } else { error.message },
         methods: error.auth_methods.filter(|_| error.auth_required).unwrap_or_default(),
     }
 }
@@ -230,7 +233,7 @@ impl Store {
         cx: &mut AsyncApp,
     ) -> Option<(Vec<Session>, Vec<String>)> {
         let raw = raw.await.unwrap_or_else(|error| {
-            eprintln!("대화 기록을 불러오지 못했어요: {error}");
+            eprintln!("Couldn't load the chat history: {error}");
             Vec::new()
         });
         let parse = async move {
@@ -380,7 +383,7 @@ impl Store {
             Ok(agents) if agents != self.state.agents => self.state.apply(Action::Agents { agents }),
             Ok(_) => Changes::default(),
             Err(error) => {
-                eprintln!("에이전트 목록을 불러오지 못했어요: {}", error.message);
+                eprintln!("Couldn't load the agent list: {}", error.message);
                 Changes::default()
             }
         }
@@ -475,8 +478,8 @@ impl Store {
         let missing = self.state.missing.contains(&folder);
         if missing || agent.is_empty() {
             let message = match missing {
-                true => format!("작업 폴더를 찾을 수 없어요: {folder}"),
-                false => "설치된 에이전트가 없어요. 먼저 에이전트를 설치해 주세요.".into(),
+                true => t!("Couldn't find the folder: {folder}", folder),
+                false => t!("No agents are installed. Install an agent first.").into(),
             };
             let prompt = AuthPrompt { agent_id: agent, profile_id: DEFAULT_PROFILE.into(), message, methods: vec![] };
             return self.apply(Action::AuthPrompt { prompt: Some(prompt) }, cx);
@@ -513,7 +516,7 @@ impl Store {
                             agent_id: agent,
                             session_id: opened.session_id,
                             cwd: folder,
-                            title: "새 대화".into(),
+                            title: t!("New chat").into(),
                             launch,
                             config_options: opened.config_options,
                             modes: opened.modes,
@@ -608,7 +611,7 @@ impl Store {
             return self.archive(key, None, cx);
         }
         if self.state.missing.contains(&s.cwd) {
-            let error = format!("작업 폴더를 찾을 수 없어요: {}", s.cwd);
+            let error = t!("Couldn't find the folder: {folder}", folder = s.cwd);
             let changes = self.state.apply(Action::AttachFailed { key: key.into(), error });
             return self.emit(changes, cx);
         }
@@ -704,10 +707,7 @@ impl Store {
                 let new_key = session_key(&agent, &opened.session_id);
                 let Opened { session_id, config_options, modes } = opened;
                 changes.merge(self.state.apply(Action::Rekey { key: key.clone(), session_id, config_options, modes }));
-                let text = format!(
-                    "이전 세션을 이어 붙이지 못해 새 세션으로 이어가요. 에이전트는 위 대화를 기억하지 못해요. ({})",
-                    error.message
-                );
+                let text = t!("Couldn't resume the previous session, so this continues in a new one. The agent doesn't remember the messages above. ({error})", error = error.message);
                 changes.merge(self.state.apply(Action::Notice { key: new_key.clone(), text, tone: NoticeTone::Info }));
                 if new_key != key {
                     changes.merge(self.adopt_tasks(&key, &new_key));
@@ -866,9 +866,9 @@ impl Store {
                 let stop_reason = reply["stopReason"].as_str().unwrap_or("end_turn");
                 let notice = match stop_reason {
                     "end_turn" => None,
-                    "cancelled" => Some(("중단됨".to_owned(), NoticeTone::Info)),
-                    "refusal" => Some(("에이전트가 요청을 거절했어요".into(), NoticeTone::Error)),
-                    other => Some((format!("종료: {other}"), NoticeTone::Info)),
+                    "cancelled" => Some((t!("Stopped").to_owned(), NoticeTone::Info)),
+                    "refusal" => Some((t!("The agent refused the request").into(), NoticeTone::Error)),
+                    other => Some((t!("Ended: {other}", other), NoticeTone::Info)),
                 };
                 (TurnOutcome::StopReason(stop_reason.to_owned()), notice)
             }
@@ -893,7 +893,7 @@ impl Store {
         changes.merge(self.send_queued(key, cx));
         self.commit(changes, cx);
         let notice = if limited {
-            Some((NoticeKind::Limit, notify::LEAD_LIMIT_NOTICE.to_owned()))
+            Some((NoticeKind::Limit, baton_i18n::text(notify::LEAD_LIMIT_NOTICE).to_owned()))
         } else {
             notify::turn_notice(&outcome, user_cancelled).map(|body| (NoticeKind::Turn, body))
         };
@@ -981,7 +981,7 @@ impl Store {
     fn answer_late(&mut self, request: &ElicitationRequest, answer: &Value, cx: &mut Context<Self>) {
         let key = session_key(&request.agent_id, &request.session_id);
         if store_answer::has_secret(request, answer) {
-            let text = "비밀 값은 메시지로 보낼 수 없어서 전달하지 않았어요.".into();
+            let text = t!("Secret values can't be sent in a message, so they weren't passed on.").into();
             self.apply(Action::Notice { key: key.clone(), text, tone: NoticeTone::Info }, cx);
         }
         if let Some(text) = store_answer::as_message(request, answer) {
@@ -1112,7 +1112,7 @@ impl Store {
                 }
             }
             if let Err(error) = &result {
-                eprintln!("대화를 저장하지 못했어요: {error}");
+                eprintln!("Couldn't save the chat: {error}");
             }
             this.update(cx, |this, cx| {
                 if let Some(file) = this.saver.finished(&key, result.is_ok()) {
@@ -1131,7 +1131,7 @@ impl Store {
         let reply = api.delete_session(&folder, &key);
         cx.spawn(async move |this, cx| {
             if let Err(error) = reply.await {
-                eprintln!("대화 파일을 지우지 못했어요: {error}");
+                eprintln!("Couldn't delete the chat file: {error}");
             }
             this.update(cx, |this, _| this.saver.file_deleted(&key)).ok();
         })
@@ -1153,7 +1153,7 @@ impl Store {
         let saves: Vec<_> = self.state.sessions.iter().filter(unsaved).filter_map(file).collect();
         let deletes = self.saver.waiting_deletions();
         if !api.flush_sessions(saves, deletes, deadline.saturating_duration_since(Instant::now())) {
-            eprintln!("종료하면서 저장하지 못한 대화가 있어요");
+            eprintln!("Some chats couldn't be saved while quitting");
         }
         if let Some(file) = self.ui_file.take().filter(|_| self.loaded) {
             file.write(self.ui_version + 1, &self.current_ui());

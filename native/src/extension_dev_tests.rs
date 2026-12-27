@@ -114,7 +114,7 @@ fn ids_are_checked() {
         assert!(id_problem(id, false).is_some(), "{id}");
     }
     assert!(id_problem(&"a".repeat(64), false).is_none() && id_problem(&"a".repeat(65), false).is_some());
-    assert!(id_problem("my-ext", true).unwrap().contains("이미 설치된"));
+    assert!(id_problem("my-ext", true).unwrap().contains("installed extension already"));
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn a_new_extension_that_cannot_be_loaded_is_opened_anyway(cx: &mut TestAppContex
     // Also from the palette and without a folder.
     let mut app = open("dev-create-broken", false, Vec::new(), cx);
     let frame = app.frame.clone();
-    let ids: Vec<_> = app.cx.update(|_, cx| commands::find(&frame, "확장", cx).into_iter().map(|(one, _)| one.id).collect());
+    let ids: Vec<_> = app.cx.update(|_, cx| commands::find(&frame, "extension", cx).into_iter().map(|(one, _)| one.id).collect());
     assert!(["extensions.create", "extensions.loadFolder"].iter().all(|id| ids.iter().any(|one| one == id)), "{ids:?}");
     app.cx.update(|window, cx| open_create(&frame, window, cx));
     app.cx.run_until_parked();

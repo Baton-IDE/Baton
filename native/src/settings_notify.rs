@@ -48,10 +48,10 @@ impl Field {
 }
 
 const KINDS: [(Field, &str, &str); 4] = [
-    (Field::Turn, "응답 완료", "대화의 응답이 끝나거나 오류로 멈추면 알려 드려요"),
-    (Field::Permission, "권한 요청", "에이전트가 도구 실행 허락을 기다릴 때 알려 드려요"),
-    (Field::Task, "하위 작업 완료·실패", "팀원에게 맡긴 작업이 끝나거나 실패하면 알려 드려요"),
-    (Field::Limit, "한도 관련", "사용 한도로 작업이 다른 팀원에게 넘어가거나 총괄이 한도에 걸리면 알려 드려요"),
+    (Field::Turn, mark!("Response finished"), mark!("When a chat finishes responding or stops on an error")),
+    (Field::Permission, mark!("Permission requests"), mark!("When an agent is waiting for permission to use a tool")),
+    (Field::Task, mark!("Task finished or failed"), mark!("When a task given to a member finishes or fails")),
+    (Field::Limit, mark!("Usage limits"), mark!("When a usage limit moves a task to another member or stops the lead")),
 ];
 
 fn set_field(field: Field, value: bool, cx: &mut App) {
@@ -120,23 +120,23 @@ impl NotifyPanel {
 impl Render for NotifyPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = NotifySettings::load(cx);
-        let heading = settings::heading("데스크톱 알림", cx).mt_0();
+        let heading = settings::heading(t!("Desktop notifications"), cx).mt_0();
         let note = settings::note(
-            "Baton 창을 보고 있지 않을 때만 알려 드려요. 짧은 시간에 여러 건이 생기면 하나로 묶어서 보내요.",
+            t!("Sent only while you aren't looking at the Baton window. Several in a short time are combined into one."),
             cx,
         )
         .mb(px(8.));
         let master = self.row(
             Field::Enabled,
-            "알림 받기",
-            "끄면 아래 항목과 관계없이 알림을 보내지 않아요",
+            t!("Allow notifications"),
+            t!("When off, nothing below sends a notification"),
             s.enabled,
             false,
             cx,
         );
         let kinds: Vec<_> = KINDS
             .into_iter()
-            .map(|(field, label, hint)| self.row(field, label, hint, field.get(s), !s.enabled, cx))
+            .map(|(field, label, hint)| self.row(field, baton_i18n::text(label), baton_i18n::text(hint), field.get(s), !s.enabled, cx))
             .collect();
         div().flex().flex_col().child(heading).child(note).child(master).children(kinds)
     }

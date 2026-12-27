@@ -89,7 +89,7 @@ pub const MAX_LOGS: usize = 200;
 /// Maximum characters kept per log entry (preserving line breaks for stack traces).
 pub const MAX_LOG_CHARS: usize = 4_000;
 /// Marker text inserted into a dev extension's logs on each live reload.
-pub const RELOAD_LOG_MARKER: &str = "— 다시 불러왔어요 —";
+pub const RELOAD_LOG_MARKER: &str = mark!("— Reloaded —");
 /// Maximum serialized byte size of tab params persisted in `shell.json`.
 pub const MAX_SAVED_PARAMS_BYTES: usize = 64 * 1024;
 const MAX_KEY_LEN: usize = 256;
@@ -616,7 +616,7 @@ impl ExtHost {
         self.manifest_errors = next_errors;
 
         for id in &removed {
-            self.stop_and_drop(id, "확장이 비활성화되거나 삭제됐어요.", cx);
+            self.stop_and_drop(id, t!("The extension was disabled or removed."), cx);
             self.exts.remove(id);
             changed = true;
             cx.emit(ExtHostEvent::Removed { ext: id.clone() });
@@ -653,7 +653,7 @@ impl ExtHost {
                     )
                 })
                 .collect();
-            let reason = if regranted { "확장의 권한이 바뀌어 중지됐어요." } else { "확장이 업데이트되어 중지됐어요." };
+            let reason = if regranted { t!("The extension stopped because its permissions changed.") } else { t!("The extension stopped because it was updated.") };
             self.stop_and_drop(id, reason, cx);
             self.pages.extend(kept);
             // Goes on counting, so that late answers to the old run aren't taken for the new one's.
@@ -661,7 +661,7 @@ impl ExtHost {
                 run_gens.insert(id.clone(), old.run_gen);
             }
             if reloaded {
-                self.push_entry(id, Level::Info, RELOAD_LOG_MARKER.into(), true);
+                self.push_entry(id, Level::Info, baton_i18n::text(RELOAD_LOG_MARKER).into(), true);
             }
             if restart {
                 restarts.push(id.clone());
@@ -914,7 +914,7 @@ impl ExtHost {
             api.set_folder(folder.clone());
         }
         if folder.is_none() {
-            self.cancel_dialogs_for(None, "열린 폴더가 닫혔어요.", cx);
+            self.cancel_dialogs_for(None, t!("The open folder was closed."), cx);
         }
         // Drop pages of side views; bump generation so any in-flight responses from the old folder are dropped.
         let side_keys: Vec<PageKey> = self
@@ -979,7 +979,7 @@ impl ExtHost {
         }
     }
 
-    /// Explicitly restarts an extension (user pressed "다시 시작"); clears the auto-start block.
+    /// Explicitly restarts an extension (user pressed "Restart"); clears the auto-start block.
     pub fn restart(&mut self, ext: &str, cx: &mut Context<Self>) {
         let Some(entry) = self.exts.get_mut(ext) else { return };
         if matches!(entry.state, ExtState::Starting | ExtState::Running)
@@ -992,7 +992,7 @@ impl ExtHost {
         entry.state = ExtState::Idle;
         entry.servers.clear();
         // What the run before asked is of no use to the next one.
-        self.cancel_dialogs_for(Some(ext), "확장을 다시 시작했어요.", cx);
+        self.cancel_dialogs_for(Some(ext), t!("The extension was restarted."), cx);
         for (k, page) in &mut self.pages {
             if k.ext == ext {
                 page.generation += 1;
@@ -1007,7 +1007,7 @@ impl ExtHost {
         self.start_ext(ext, cx);
     }
 
-    /// Manually retries loading one page (e.g. "다시 시도" button after a page error).
+    /// Manually retries loading one page (e.g. "Try again" button after a page error).
     pub fn retry_page(&mut self, ext: &str, view: &str, key: &str, cx: &mut Context<Self>) {
         let page_key = PageKey::tab(ext, view, key);
         if let Some(entry) = self.pages.get_mut(&page_key) {
@@ -1020,9 +1020,9 @@ impl ExtHost {
     fn start_ext(&mut self, ext: &str, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else {
             if let Some(entry) = self.exts.get_mut(ext) {
-                entry.state = ExtState::Failed("확장 실행기가 연결되지 않았어요.".into());
+                entry.state = ExtState::Failed(t!("The extension host isn't connected.").into());
                 for pending in entry.pending_commands.drain(..) {
-                    pending.done.send(Err("확장 실행기가 연결되지 않았어요.".into()));
+                    pending.done.send(Err(t!("The extension host isn't connected.").into()));
                 }
                 cx.notify();
             }
@@ -1148,7 +1148,7 @@ impl ExtHost {
             let parsed = match raw {
                 Ok(value) => {
                     let read = cx.background_spawn(async move { Page::read(value) }).await;
-                    read.map_err(|error| (format!("화면의 형식이 맞지 않아요: {error}"), true))
+                    read.map_err(|error| (t!("The page isn't in the right format: {error}", error), true))
                 }
                 // What the function threw was logged by the helper.
                 Err(error) => Err((error, false)),
@@ -1256,11 +1256,11 @@ impl ExtHost {
         cx: &mut Context<Self>,
     ) -> Task<Result<Value, String>> {
         let Some(entry) = self.exts.get_mut(ext) else {
-            return Task::ready(Err("확장을 찾을 수 없어요.".into()));
+            return Task::ready(Err(t!("Couldn't find the extension.").into()));
         };
         let ext_name = entry.name.clone();
         if entry.auto_start_blocked && matches!(entry.state, ExtState::Failed(_)) {
-            let err = "확장이 반복해서 중지되어 자동 시작을 멈췄어요. 확장 화면에서 다시 시작해 주세요.".to_owned();
+            let err = t!("Automatic start is off because the extension kept stopping. Restart it from its view.").to_owned();
             if toast_on_error {
                 cx.emit(ExtHostEvent::Toast { text: format!("{ext_name}: {err}"), tone: Tone::Danger });
             }
@@ -1305,7 +1305,7 @@ impl ExtHost {
         cx: &mut Context<Self>,
     ) {
         let Some(api) = self.api.clone() else {
-            done.send(Err("확장 실행기가 연결되지 않았어요.".into()));
+            done.send(Err(t!("The extension host isn't connected.").into()));
             return;
         };
         let fut = api.call(ext, Call::Command { command, args, values });
@@ -1318,16 +1318,16 @@ impl ExtHost {
     /// Opens an extension's own tab view (used by `Row.open` and `views.open`).
     pub fn open_own_view(&mut self, ext: &str, open: OpenView, cx: &mut Context<Self>) -> Result<(), String> {
         if self.folder.is_none() {
-            return Err("열린 폴더가 없어요.".into());
+            return Err(t!("No folder is open.").into());
         }
         let Some(spec) = self.view_spec(ext, &open.view) else {
-            return Err("이 확장의 화면이 아니에요.".into());
+            return Err(t!("This view doesn't belong to this extension.").into());
         };
         if spec.place != Place::Tab {
-            return Err("탭으로 열 수 있는 화면이 아니에요.".into());
+            return Err(t!("This view can't be opened in a tab.").into());
         }
         if open.key.len() > MAX_KEY_LEN || open.key.contains('\0') {
-            return Err("올바르지 않은 탭 키예요.".into());
+            return Err(t!("The tab key isn't valid.").into());
         }
         let page_key = PageKey::tab(ext, &open.view, &open.key);
         let entry = self.pages.entry(page_key.clone()).or_default();
@@ -1356,7 +1356,7 @@ impl ExtHost {
     pub fn open_workspace_file(&mut self, ext: &str, path: String, line: Option<u32>, cx: &mut Context<Self>) {
         let ext_name = self.ext_name(ext).unwrap_or(ext).to_owned();
         let Some(folder) = self.folder.clone() else {
-            cx.emit(ExtHostEvent::Toast { text: format!("{ext_name}: 열린 폴더가 없어요."), tone: Tone::Danger });
+            cx.emit(ExtHostEvent::Toast { text: t!("{ext_name}: No folder is open.", ext_name), tone: Tone::Danger });
             return;
         };
         let check = self.work.stat_files(&folder, std::slice::from_ref(&path));
@@ -1372,7 +1372,7 @@ impl ExtHost {
                     }
                     Ok(_) => {
                         cx.emit(ExtHostEvent::Toast {
-                            text: format!("{ext_name}: 파일을 찾을 수 없어요: {path}"),
+                            text: t!("{ext_name}: Couldn't find the file: {path}", ext_name, path),
                             tone: Tone::Danger,
                         });
                     }
@@ -1429,7 +1429,7 @@ impl ExtHost {
                         });
                     })
                 });
-                let msg = if error.trim().is_empty() { "확장이 예기치 않게 중지됐어요.".to_owned() } else { error };
+                let msg = if error.trim().is_empty() { t!("The extension stopped unexpectedly.").to_owned() } else { error };
                 entry.state = ExtState::Failed(msg.clone());
                 entry.servers.clear();
                 for pending in entry.pending_commands.drain(..) {
@@ -1447,7 +1447,7 @@ impl ExtHost {
                     }
                 }
                 self.log_failure(&ext, msg);
-                self.cancel_dialogs_for(Some(&ext), "확장이 중지됐어요.", cx);
+                self.cancel_dialogs_for(Some(&ext), t!("The extension stopped."), cx);
                 cx.notify();
             }
             ExtEvent::Request { id, ext, method, params } => {
@@ -1530,7 +1530,7 @@ impl ExtHost {
         };
         // They have their own count, so that the extension's dialogs can't use it up.
         if !take_slot(&mut entry.question_times, now, OPEN_WINDOW, MAX_OPENS) {
-            self.push_log(&ext, Level::Warn, "허락이나 비밀번호를 너무 자주 물어봐서 거절했어요.".into());
+            self.push_log(&ext, Level::Warn, t!("Denied: it asked for permission or a password too often.").into());
             cx.notify();
             return self.answer_once(id, Answer::Deny);
         }
@@ -1547,7 +1547,7 @@ impl ExtHost {
         cx.spawn(async move |this, cx| {
             let found = ext_keys::read_or_save(&*keys, new, cx).await;
             if let Err(error) = &found {
-                eprintln!("확장의 비밀번호를 잠글 열쇠를 쓸 수 없어요: {error}");
+                eprintln!("Couldn't use the key that locks extension passwords: {error}");
             }
             let _ = this.update(cx, |this, _| {
                 this.key_lookup = false;
@@ -1562,7 +1562,7 @@ impl ExtHost {
     fn on_request(&mut self, id: u64, ext: String, method: String, params: Value, cx: &mut Context<Self>) {
         self.pending_requests.insert(id);
         let Some(ext_name) = self.exts.get(&ext).map(|entry| entry.name.clone()) else {
-            self.reply_once(id, Err("알 수 없는 확장이에요.".into()));
+            self.reply_once(id, Err(t!("Unknown extension.").into()));
             return;
         };
 
@@ -1570,7 +1570,7 @@ impl ExtHost {
             let now = self.now();
             let entry = self.exts.get_mut(&ext);
             if !entry.is_some_and(|entry| take_slot(&mut entry.open_times, now, OPEN_WINDOW, MAX_OPENS)) {
-                self.reply_once(id, Err("탭이나 창을 너무 자주 열었어요.".into()));
+                self.reply_once(id, Err(t!("It opened tabs or windows too often.").into()));
                 return;
             }
         }
@@ -1584,11 +1584,11 @@ impl ExtHost {
                     key: Option<String>,
                 }
                 let Ok(p) = serde_json::from_value::<Params>(params) else {
-                    self.reply_once(id, Err("views.refresh 인자가 올바르지 않아요.".into()));
+                    self.reply_once(id, Err(t!("The arguments of views.refresh aren't valid.").into()));
                     return;
                 };
                 if self.view_spec(&ext, &p.view).is_none() {
-                    self.reply_once(id, Err("이 확장의 화면이 아니에요.".into()));
+                    self.reply_once(id, Err(t!("This view doesn't belong to this extension.").into()));
                     return;
                 }
                 self.refresh_view(&ext, &p.view, p.key.as_deref(), cx);
@@ -1596,7 +1596,7 @@ impl ExtHost {
             }
             "views.open" => {
                 let Ok(open) = serde_json::from_value::<OpenView>(params) else {
-                    self.reply_once(id, Err("views.open 인자가 올바르지 않아요.".into()));
+                    self.reply_once(id, Err(t!("The arguments of views.open aren't valid.").into()));
                     return;
                 };
                 let res = self.open_own_view(&ext, open, cx).map(|()| Value::Null);
@@ -1610,14 +1610,14 @@ impl ExtHost {
                     tone: Option<String>,
                 }
                 let Ok(p) = serde_json::from_value::<Params>(params) else {
-                    self.reply_once(id, Err("ui.toast 인자가 올바르지 않아요.".into()));
+                    self.reply_once(id, Err(t!("The arguments of ui.toast aren't valid.").into()));
                     return;
                 };
                 let now = self.now();
                 let entry = self.exts.get_mut(&ext);
                 if !entry.is_some_and(|entry| take_slot(&mut entry.toast_times, now, TOAST_WINDOW, MAX_TOASTS)) {
                     // Left out quietly: the command that ends with it has done its work.
-                    let text = format!("알림을 너무 자주 보내서 띄우지 않았어요: {}", cut_line(&p.text));
+                    let text = t!("Didn't show a notification because they were sent too often: {text}", text = cut_line(&p.text));
                     self.push_log(&ext, Level::Warn, text);
                     self.reply_once(id, Ok(Value::Null));
                     return;
@@ -1629,7 +1629,7 @@ impl ExtHost {
             }
             "ui.confirm" => {
                 if self.folder.is_none() {
-                    self.reply_once(id, Err("열린 폴더가 없어요.".into()));
+                    self.reply_once(id, Err(t!("No folder is open.").into()));
                     return;
                 }
                 #[derive(Deserialize)]
@@ -1643,7 +1643,7 @@ impl ExtHost {
                     danger: bool,
                 }
                 let Ok(p) = serde_json::from_value::<Params>(params) else {
-                    self.reply_once(id, Err("ui.confirm 인자가 올바르지 않아요.".into()));
+                    self.reply_once(id, Err(t!("The arguments of ui.confirm aren't valid.").into()));
                     return;
                 };
                 self.enqueue_dialog(
@@ -1663,7 +1663,7 @@ impl ExtHost {
             }
             "ui.input" => {
                 if self.folder.is_none() {
-                    self.reply_once(id, Err("열린 폴더가 없어요.".into()));
+                    self.reply_once(id, Err(t!("No folder is open.").into()));
                     return;
                 }
                 #[derive(Deserialize)]
@@ -1675,7 +1675,7 @@ impl ExtHost {
                     placeholder: Option<String>,
                 }
                 let Ok(p) = serde_json::from_value::<Params>(params) else {
-                    self.reply_once(id, Err("ui.input 인자가 올바르지 않아요.".into()));
+                    self.reply_once(id, Err(t!("The arguments of ui.input aren't valid.").into()));
                     return;
                 };
                 self.enqueue_dialog(
@@ -1698,7 +1698,7 @@ impl ExtHost {
                     url: String,
                 }
                 let Ok(p) = serde_json::from_value::<Params>(params) else {
-                    self.reply_once(id, Err("ui.openUrl 인자가 올바르지 않아요.".into()));
+                    self.reply_once(id, Err(t!("The arguments of ui.openUrl aren't valid.").into()));
                     return;
                 };
                 let url = match web_url(&p.url) {
@@ -1718,7 +1718,7 @@ impl ExtHost {
             "editor.active" => self.reply_once(id, Ok(self.active_editor())),
             "editor.open" => {
                 let Some(folder) = self.folder.clone() else {
-                    self.reply_once(id, Err("열린 폴더가 없어요.".into()));
+                    self.reply_once(id, Err(t!("No folder is open.").into()));
                     return;
                 };
                 #[derive(Deserialize)]
@@ -1728,7 +1728,7 @@ impl ExtHost {
                     line: Option<u32>,
                 }
                 let Ok(p) = serde_json::from_value::<Params>(params) else {
-                    self.reply_once(id, Err("editor.open 인자가 올바르지 않아요.".into()));
+                    self.reply_once(id, Err(t!("The arguments of editor.open aren't valid.").into()));
                     return;
                 };
                 let run_gen = self.exts.get(&ext).map_or(0, |e| e.run_gen);
@@ -1741,7 +1741,7 @@ impl ExtHost {
                         let valid_context = this.folder.as_deref() == Some(folder.as_str())
                             && this.exts.get(&ext).is_some_and(|e| e.run_gen == run_gen);
                         if !valid_context {
-                            this.reply_once(id, Err("열린 폴더가 바뀌었거나 확장이 중지됐어요.".into()));
+                            this.reply_once(id, Err(t!("The open folder changed or the extension stopped.").into()));
                             return;
                         }
                         match res {
@@ -1749,7 +1749,7 @@ impl ExtHost {
                                 cx.emit(ExtHostEvent::OpenFile { folder, path, line });
                                 this.reply_once(id, Ok(Value::Null));
                             }
-                            Ok(_) => this.reply_once(id, Err("파일을 찾을 수 없어요.".into())),
+                            Ok(_) => this.reply_once(id, Err(t!("Couldn't find the file.").into())),
                             Err(err) => this.reply_once(id, Err(err.message)),
                         }
                     });
@@ -1757,7 +1757,7 @@ impl ExtHost {
                 .detach();
             }
             _ => {
-                self.reply_once(id, Err(format!("지원하지 않는 요청이에요: {method}")));
+                self.reply_once(id, Err(t!("Unsupported request: {method}", method)));
             }
         }
     }
@@ -1798,7 +1798,7 @@ impl ExtHost {
         // Baton's own questions always get their turn, and don't take that of a dialog.
         let dialogs = self.dialog_queue.iter().filter(|waiting| !waiting.kind.is_question()).count();
         if !req.kind.is_question() && dialogs >= MAX_WAITING_DIALOGS {
-            self.reply_once(req.request_id, Err("대기 중인 대화 상자가 너무 많아요.".into()));
+            self.reply_once(req.request_id, Err(t!("Too many dialogs are waiting.").into()));
             return;
         }
         self.dialog_queue.push_back(req);
@@ -1886,7 +1886,7 @@ impl ExtHost {
         self.background_timer = None;
         let ids: Vec<String> = self.exts.keys().cloned().collect();
         for id in ids {
-            self.stop_and_drop(&id, "앱이 종료됐어요.", cx);
+            self.stop_and_drop(&id, t!("The app has quit."), cx);
         }
     }
 }
@@ -1906,14 +1906,14 @@ fn take_slot(times: &mut VecDeque<Instant>, now: Instant, window: Duration, max:
 /// An address that an extension wants opened in the browser: a web address without a user name or password.
 fn web_url(text: &str) -> Result<Url, &'static str> {
     if text.chars().nth(MAX_URL).is_some() {
-        return Err("주소가 너무 길어요. 2,000자까지 열 수 있어요.");
+        return Err(t!("The address is too long. Up to 2,000 characters can be opened."));
     }
-    let url = Url::parse(text).map_err(|_| "올바른 주소가 아니에요.")?;
+    let url = Url::parse(text).map_err(|_| t!("That isn't a valid address."))?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err("http나 https 주소만 열 수 있어요.");
+        return Err(t!("Only http and https addresses can be opened."));
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err("사용자 이름이나 비밀번호가 들어 있는 주소는 열 수 없어요.");
+        return Err(t!("Addresses with a username or password in them can't be opened."));
     }
     Ok(url)
 }

@@ -56,7 +56,7 @@ impl QuickOpen {
             Target::File(path) | Target::Line(path) => {
                 let (name, in_name, dir, in_dir) = fuzzy::split_path(&hit.label, &hit.matched);
                 let name = match (&hit.target, self.line) {
-                    (Target::Line(_), Some(line)) => div().flex_none().child(format!("{line}번째 줄로 이동 · {name}")),
+                    (Target::Line(_), Some(line)) => div().flex_none().child(t!("Go to line {line} · {name}", line, name)),
                     _ => div().flex_none().child(highlighted(name, &in_name, &t)),
                 };
                 let folder = div().flex_1().min_w_0().truncate().text_size(text(11.)).text_color(t.muted);
@@ -86,7 +86,7 @@ impl QuickOpen {
                 let age = relative_time((chat.updated_at / 1000) as i64, now as i64);
                 row.child(icon(IconName::MessageSquare))
                     .child(label().font_weight(FontWeight::SEMIBOLD))
-                    .when(chat.is_task, |d| d.child(pill("하위 작업")))
+                    .when(chat.is_task, |d| d.child(pill(t!("Task"))))
                     .child(div().flex_1())
                     .child(small().child(format!("{} · {age}", chat.workspace)))
             }
@@ -96,7 +96,7 @@ impl QuickOpen {
                 let text = StyledText::new(snippet.text).with_highlights(marks(snippet.matched, &t));
                 row.pl(px(31.))
                     .child(div().flex_1().min_w_0().truncate().text_size(crate::theme::text(12.5)).text_color(t.text_2).child(text))
-                    .when(message.is_none(), |d| d.child(pill("제목")))
+                    .when(message.is_none(), |d| d.child(pill(t!("Title"))))
             }
             Target::More(_) => row.pl(px(31.)).child(small().child(hit.label.clone())),
             &Target::Symbol(at) => {
@@ -143,26 +143,26 @@ impl QuickOpen {
         let (mode, query) = mode_of(&typed);
         let nothing = self.hits.is_empty();
         if self.symbols.places.is_some() {
-            return nothing.then(|| "일치하는 곳이 없어요.".to_owned());
+            return nothing.then(|| t!("No matches.").to_owned());
         }
         let note = match mode {
-            Mode::Commands => nothing.then_some("일치하는 명령이 없어요."),
-            Mode::Chats if query.is_empty() => Some("찾을 단어를 입력해 주세요"),
-            Mode::Chats => (nothing && !self.is_searching()).then_some("일치하는 대화 내용이 없어요."),
+            Mode::Commands => nothing.then_some(t!("No matching commands.")),
+            Mode::Chats if query.is_empty() => Some(t!("Type something to search for")),
+            Mode::Chats => (nothing && !self.is_searching()).then_some(t!("No matching messages.")),
             Mode::Symbols | Mode::FolderSymbols if nothing && self.symbols.message.is_some() => {
                 return self.symbols.message.clone();
             }
-            Mode::Symbols if self.is_asking() => Some("심볼을 불러오는 중…"),
-            Mode::Symbols => nothing.then_some("일치하는 심볼이 없어요."),
-            Mode::FolderSymbols if self.is_searching() => nothing.then_some("찾는 중…"),
-            Mode::FolderSymbols => nothing.then_some("일치하는 심볼이 없어요."),
+            Mode::Symbols if self.is_asking() => Some(t!("Loading symbols…")),
+            Mode::Symbols => nothing.then_some(t!("No matching symbols.")),
+            Mode::FolderSymbols if self.is_searching() => nothing.then_some(t!("Searching…")),
+            Mode::FolderSymbols => nothing.then_some(t!("No matching symbols.")),
             Mode::Names if self.error.is_some() => return self.error.clone(),
-            Mode::Names if typed.trim() == ":" => Some("이동할 줄 번호를 입력해 주세요"),
+            Mode::Names if typed.trim() == ":" => Some(t!("Type a line number to go to")),
             Mode::Names if parse(query).0.is_empty() && self.line.is_some() => {
-                nothing.then_some("앞에 열어 둔 파일이 없어요.")
+                nothing.then_some(t!("No file is open in front."))
             }
-            Mode::Names if self.loading => Some("파일을 불러오는 중…"),
-            Mode::Names => (nothing && !self.is_searching()).then_some("찾는 항목이 없어요."),
+            Mode::Names if self.loading => Some(t!("Loading files…")),
+            Mode::Names => (nothing && !self.is_searching()).then_some(t!("No results.")),
         };
         note.map(str::to_owned)
     }

@@ -118,11 +118,11 @@ fn doc_tab(
     let (id, tip) = match &doc.kind {
         DocKind::File => (format!("doc-{path}"), path.clone()),
         DocKind::Diff { staged: false } => (format!("diff-{path}"), path.clone()),
-        DocKind::Diff { staged: true } => (format!("staged-{path}"), format!("{path} · 스테이지됨")),
+        DocKind::Diff { staged: true } => (format!("staged-{path}"), t!("{path} · staged", path)),
         DocKind::Commit { hash, .. } => {
             (format!("commit-{hash}-{path}"), format!("{path} · {}", hash.chars().take(7).collect::<String>()))
         }
-        DocKind::Extension => (format!("extension-{path}"), format!("확장: {name}")),
+        DocKind::Extension => (format!("extension-{path}"), t!("Extension: {name}", name)),
         DocKind::ExtView { ext, view, key } => {
             let id = if key.is_empty() {
                 format!("ext-view-{ext}-{view}")
@@ -268,7 +268,7 @@ impl TabStrip {
                         id: format!("tab-{}", session.key).into(),
                         title: session.title.clone().into(),
                         note: None,
-                        tip: if lead { format!("{} · 총괄", session.title).into() } else { session.title.clone().into() },
+                        tip: if lead { t!("{title} · lead", title = session.title).into() } else { session.title.clone().into() },
                         icon: None,
                         lead,
                         mark: match (waiting.contains(&session.key), session.busy) {
@@ -474,7 +474,7 @@ impl TabStrip {
                         div()
                             .id("close")
                             .debug_selector(|| format!("close-{group_name}"))
-                            .aria_label(format!("{} 탭 닫기", tab.title))
+                            .aria_label(t!("Close {title}", title = tab.title))
                             .flex()
                             .flex_none()
                             .items_center()
@@ -514,11 +514,11 @@ impl TabStrip {
 
 fn menu_entries(len: usize, at: Option<usize>) -> [(&'static str, Close, bool); 5] {
     [
-        ("닫기", Close::One),
-        ("다른 탭 모두 닫기", Close::Others),
-        ("왼쪽 닫기", Close::Left),
-        ("오른쪽 닫기", Close::Right),
-        ("모두 닫기", Close::All),
+        (t!("Close"), Close::One),
+        (t!("Close other tabs"), Close::Others),
+        (t!("Close to the left"), Close::Left),
+        (t!("Close to the right"), Close::Right),
+        (t!("Close all"), Close::All),
     ]
     .map(|(label, what)| (label, what, at.is_none_or(|at| closing(len, at, what).is_empty())))
 }
@@ -565,7 +565,7 @@ fn tab_menu(menu: PopupMenu, frame: &Entity<Frame>, group: Option<GroupId>, item
     });
     let menu = if matches!(item, Item::Chat(_)) {
         let frame = frame.clone();
-        let entry = PopupMenuItem::new(FINISHED_TASKS).disabled(!finished);
+        let entry = PopupMenuItem::new(baton_i18n::text(FINISHED_TASKS)).disabled(!finished);
         menu.separator().item(entry.on_click(move |_, _, cx| frame.update(cx, Frame::close_finished_tasks)))
     } else {
         menu
@@ -581,8 +581,8 @@ fn tab_menu(menu: PopupMenu, frame: &Entity<Frame>, group: Option<GroupId>, item
         })
     };
     menu.separator()
-        .item(split_item("오른쪽으로 나누기", Zone::Right, can_right))
-        .item(split_item("아래로 나누기", Zone::Bottom, can_down))
+        .item(split_item(t!("Split right"), Zone::Right, can_right))
+        .item(split_item(t!("Split down"), Zone::Bottom, can_down))
 }
 
 impl Render for TabStrip {
@@ -679,7 +679,7 @@ impl Render for TabStrip {
             div().flex().flex_none().items_center().px(px(4.)).child(
                 icon_button("close-chat-beside", IconName::Close, 14., 26., cx)
                     .cursor_pointer()
-                    .named("대화 옆에 보기 닫기")
+                    .named(t!("Close chat beside"))
                     .on_click(move |_, _, cx| frame.update(cx, Frame::toggle_chat_beside)),
             )
         });
@@ -730,7 +730,7 @@ mod tests {
         let shown = |at: usize| (tabs[at].title.as_ref(), tabs[at].note.as_deref(), tabs[at].tip.as_ref());
         assert_eq!(shown(0), ("mod.rs", Some("a"), "src/a/mod.rs"));
         assert_eq!(shown(1), ("mod.rs", None, "mod.rs"));
-        assert_eq!(shown(2), ("lib.rs", None, "src/lib.rs · 스테이지됨"));
+        assert_eq!(shown(2), ("lib.rs", None, "src/lib.rs · staged"));
         assert_eq!(shown(4), ("lib.rs", None, "src/lib.rs · 0123456"));
         assert!(tabs[3].mark == Mark::Dirty && tabs[2].mark == Mark::None);
         assert_eq!(tabs.iter().map(|tab| tab.active).collect::<Vec<_>>(), [false, true, false, false, false]);

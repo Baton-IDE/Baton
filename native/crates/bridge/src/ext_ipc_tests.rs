@@ -14,7 +14,7 @@ use crate::ext_net::tests::test_core;
 use crate::ext_net::{Net, Origins};
 use crate::ext_socket::Sockets;
 
-const OFF: &str = "Discord가 켜져 있지 않아요.";
+const OFF: &str = "Discord isn't running.";
 
 /// The connections of an extension that may connect to Discord, looked for in `places`, never at the real ones.
 struct Demo(Sockets);
@@ -61,9 +61,9 @@ fn every_app_of_the_permission_is_known() {
     assert!(KNOWN.iter().map(|known| known.name).eq(IPC_APPS.iter().copied()));
     let apps = |allowed: &[&str]| Apps::new(allowed.iter().map(|&name| name.to_owned()).collect());
     assert!(apps(&["discord"]).find("discord").is_ok());
-    assert!(apps(&[]).find("discord").unwrap_err().contains("ipc 권한"));
+    assert!(apps(&[]).find("discord").unwrap_err().contains("ipc permission"));
     for name in ["", "docker", "Discord", "../discord", "/var/run/docker.sock"] {
-        assert_eq!(apps(&["discord", name]).find(name).unwrap_err(), "이 버전의 Baton이 연결할 수 없는 앱이에요.");
+        assert_eq!(apps(&["discord", name]).find(name).unwrap_err(), "This version of Baton can't connect to that app.");
     }
 }
 
@@ -139,7 +139,7 @@ mod unix {
         let tmp = TempDir::new();
         let mut demo = Demo::new(tmp.places());
         assert_eq!(demo.connect(1).await, Err(OFF.into()));
-        assert!(demo.call("socket.read", json!({ "id": 1 })).await.unwrap_err().contains("열려 있지 않은"));
+        assert!(demo.call("socket.read", json!({ "id": 1 })).await.unwrap_err().contains("isn't open"));
 
         // The later ones are taken only without the earlier ones.
         let mut listeners = Vec::new();
@@ -158,9 +158,9 @@ mod unix {
             drop(peer);
             assert_eq!(demo.call("socket.read", json!({ "id": id })).await, Ok(Value::Null));
         }
-        assert!(demo.connect(2).await.unwrap_err().contains("번호"));
+        assert!(demo.connect(2).await.unwrap_err().contains("number"));
 
-        for (wrong, expected) in [(json!({ "id": 9 }), "형식"), (json!({ "id": 9, "app": "docker" }), "없는 앱"), (json!({ "id": 9, "app": "discord", "timeout": "1" }), "timeout")] {
+        for (wrong, expected) in [(json!({ "id": 9 }), "isn't valid"), (json!({ "id": 9, "app": "docker" }), "can't connect to that app"), (json!({ "id": 9, "app": "discord", "timeout": "1" }), "timeout")] {
             assert!(demo.call("ipc.connect", wrong).await.unwrap_err().contains(expected), "{expected}");
         }
     }
@@ -214,14 +214,14 @@ mod unix {
             assert_eq!(demo.connect(2 * id + 1).await, Ok(Value::Null));
             peers.push(accept(&app).await);
         }
-        assert!(demo.connect(16).await.unwrap_err().contains("16개"));
+        assert!(demo.connect(16).await.unwrap_err().contains("16 sockets"));
         demo.0.close(Some(0));
         assert_eq!(demo.connect(16).await, Ok(Value::Null));
         peers.push(accept(&app).await);
 
         let reading = demo.ask("socket.read", json!({ "id": 1 }));
         drop(demo);
-        assert!(done(reading).await.unwrap_err().contains("닫혔어요"));
+        assert!(done(reading).await.unwrap_err().contains("closed"));
         for mut peer in peers {
             let read = tokio::time::timeout(Duration::from_secs(5), peer.read(&mut [0; 8])).await;
             assert_eq!(read.expect("still open").unwrap(), 0);

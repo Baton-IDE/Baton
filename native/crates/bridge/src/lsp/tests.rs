@@ -412,7 +412,7 @@ async fn ordering_didchange_before_completion_and_incremental_diff() {
                         order.lock().unwrap().push("completion".into());
                         peer.reply(
                             msg["id"].clone(),
-                            json!([{ "label": "완료" }]),
+                            json!([{ "label": "Done" }]),
                         )
                         .await;
                     }
@@ -439,7 +439,7 @@ async fn ordering_didchange_before_completion_and_incremental_diff() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(list.items[0].label, "완료");
+    assert_eq!(list.items[0].label, "Done");
 
     assert_eq!(*order.lock().unwrap(), vec!["didOpen", "didChange:v2", "completion"]);
     let changes = seen_changes.lock().unwrap().clone();
@@ -618,7 +618,7 @@ async fn utf16_conversion_both_ways_for_korean_emoji_and_unopened_crlf_file() {
                             msg["id"].clone(),
                             json!([{
                                 "range": { "start": { "line": 0, "character": 4 }, "end": { "line": 0, "character": 5 } },
-                                "newText": "완료"
+                                "newText": "Done"
                             }]),
                         )
                         .await;
@@ -1162,7 +1162,7 @@ async fn rename_normalisation_changes_document_changes_and_refuses_resource_ops(
         .rename(dir.str(), "main.rs", Position::new(0, 3), "with_resource_op")
         .await
         .unwrap_err();
-    assert!(err.contains("지원하지 않아요"), "unexpected error: {err}");
+    assert!(err.contains("aren't supported"), "unexpected error: {err}");
 
     lsp.shutdown().await;
 }
@@ -1433,7 +1433,7 @@ async fn workspace_symbols_references_and_rpc_error_reporting() {
     assert_eq!(ws_syms[0].range, Some(Range::new(Position::new(0, 3), Position::new(0, 4))));
 
     let err = lsp.hover(dir.str(), "main.rs", Position::new(0, 3)).await.unwrap_err();
-    assert!(err.contains("internal boom") && err.contains("오류가 발생했어요"), "unexpected err: {err}");
+    assert!(err.contains("internal boom") && err.contains("reported an error"), "unexpected err: {err}");
 
     lsp.shutdown().await;
 }

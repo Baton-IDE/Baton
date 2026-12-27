@@ -30,7 +30,7 @@ use gpui_component::{
 use super::*;
 use crate::{
     code_lsp::{self, Choice, Edits, FoundPlace, LanguageCommand, PlaceList, Problem},
-    lsp::{Answer, DocState, Lsp, LspUpdate, NO_SERVER, Sent, severity},
+    lsp::{Answer, DocState, Lsp, LspUpdate, no_server, Sent, severity},
     shell_menu::tip,
 };
 
@@ -419,7 +419,7 @@ impl CodeView {
             options.show_document = Some(Rc::new(move |_, window, cx| {
                 let (view, id, targets) = (following.view.clone(), following.id, following.targets.borrow().clone());
                 window.defer(cx, move |window, cx| {
-                    let _ = view.update(cx, |view, cx| view.go_to(id, "정의", targets, window, cx));
+                    let _ = view.update(cx, |view, cx| view.go_to(id, t!("Definitions"), targets, window, cx));
                 });
                 true
             }));
@@ -671,7 +671,7 @@ impl CodeView {
         let (Some(shared), Some(editor)) = (self.shared(id), self.editor_of(id)) else { return };
         let cursor = editor.read(cx).cursor();
         let problem = code_lsp::next_problem(&shared.problems.borrow(), cursor, next).cloned();
-        let Some(problem) = problem else { return self.note("이 파일에는 문제가 없어요", cx) };
+        let Some(problem) = problem else { return self.note(t!("No problems in this file"), cx) };
         let row = editor.read(cx).text().offset_to_point(problem.range.start.min(editor.read(cx).text().len())).row;
         let Some(buffer) = self.buffer(id) else { return };
         let soft_wrap = buffer.soft_wrap;
@@ -963,7 +963,7 @@ impl CodeView {
             return None;
         }
         let Some((shared, lsp)) = self.shared(id).zip(Lsp::global(cx)) else {
-            self.note(NO_SERVER, cx);
+            self.note(no_server(), cx);
             return None;
         };
         if !can(&shared.capabilities(cx)) {
@@ -977,14 +977,14 @@ impl CodeView {
     fn go_to_definition(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let ask = |api: &dyn crate::lsp::LspApi, folder: &str, path: &str, at| api.definition(folder, path, at);
         self.ask_at_cursor(id, |can| can.definition, window, cx, ask, move |this, found, window, cx| {
-            this.go_to(id, "정의", found.unwrap_or_default(), window, cx);
+            this.go_to(id, t!("Definitions"), found.unwrap_or_default(), window, cx);
         });
     }
 
     fn find_references(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let ask = |api: &dyn crate::lsp::LspApi, folder: &str, path: &str, at| api.references(folder, path, at);
         self.ask_at_cursor(id, |can| can.references, window, cx, ask, move |this, found, window, cx| {
-            this.list(id, "참조", found.unwrap_or_default(), window, cx);
+            this.list(id, t!("References"), found.unwrap_or_default(), window, cx);
         });
     }
 
@@ -1000,9 +1000,9 @@ impl CodeView {
         });
         let inside = found.iter().filter(|found| found.relative_path.is_some()).count();
         match (&found[..], inside) {
-            ([], _) => self.note("정의를 찾지 못했어요", cx),
+            ([], _) => self.note(t!("No definition found"), cx),
             // Files elsewhere can't be read: the folder is all the editor may see.
-            ([first, ..], 0) => self.note(format!("프로젝트 밖의 파일이에요: {}", first.path.display()), cx),
+            ([first, ..], 0) => self.note(t!("That file is outside the project: {path}", path = first.path.display()), cx),
             (_, 1) => {
                 let found = found.into_iter().find_map(|found| Some((found.relative_path?, found.range)));
                 let Some((path, range)) = found else { return };
@@ -1023,7 +1023,7 @@ impl CodeView {
             }
         }
         if files.is_empty() {
-            let message = if outside > 0 { "프로젝트 밖에만 있어요" } else { "찾은 곳이 없어요" };
+            let message = if outside > 0 { t!("Only found outside the project") } else { t!("Nothing found") };
             return self.note(message, cx);
         }
         let folder = shared.folder.clone();
@@ -1053,7 +1053,7 @@ impl CodeView {
                     FoundPlace { path: path.clone(), place, text: line.unwrap_or_default().trim().to_owned() }
                 }));
             }
-            let title = format!("{what} {}곳", places.len());
+            let title = t!("{what}: {count}", what, count = places.len());
             let _ = this.update(cx, |this, cx| {
                 // The user may be somewhere else by now.
                 if this.code.read(cx).folder() == Some(&folder) {
@@ -1077,7 +1077,7 @@ impl CodeView {
         let at = text.offset_to_position(cursor);
         if !shared.capabilities(cx).prepare_rename {
             if word.is_empty() {
-                return self.note("여기에는 이름을 바꿀 것이 없어요", cx);
+                return self.note(t!("Nothing to rename here"), cx);
             }
             return self.ask_name(id, at, word, window, cx);
         }
@@ -1090,7 +1090,7 @@ impl CodeView {
                 None => String::new(),
             };
             if name.is_empty() {
-                return this.note("여기에는 이름을 바꿀 것이 없어요", cx);
+                return this.note(t!("Nothing to rename here"), cx);
             }
             this.ask_name(id, at, name, window, cx);
         });
@@ -1109,10 +1109,10 @@ impl CodeView {
                 let (renaming, closed) = (view.clone(), view.clone());
                 dialog
                     .centered()
-                    .title("이름 바꾸기")
+                    .title(t!("Rename"))
                     .confirm()
-                    .ok_text("바꾸기")
-                    .cancel_text("취소")
+                    .ok_text(tc!("rename button", "Rename"))
+                    .cancel_text(t!("Cancel"))
                     .child(div().debug_selector(|| "rename-name".into()).w_full().child(Input::new(&shown)))
                     .on_ok(move |_, window, cx| {
                         // Enter that only finishes a syllable isn't meant for the dialog.
@@ -1180,33 +1180,33 @@ impl CodeView {
     /// Asks before other files are changed; the shown one can simply be undone.
     fn confirm_rename(&mut self, id: u64, plan: Renaming, window: &mut Window, cx: &mut Context<Self>) {
         if !plan.outside.is_empty() {
-            let message = format!("프로젝트 밖의 파일도 고쳐야 해서 이름을 바꾸지 않았어요: {}", plan.outside[0]);
+            let message = t!("Not renamed, because a file outside the project would change too: {path}", path = plan.outside[0]);
             return self.code.update(cx, |code, cx| code.problem(message, cx));
         }
         let files = plan.open.len() + plan.closed.len();
         if files == 0 {
-            return self.note("바꿀 곳이 없어요", cx);
+            return self.note(t!("Nothing to change"), cx);
         }
         if plan.closed.is_empty() && plan.open.iter().all(|(open, ..)| *open == id) {
             return self.carry_out(plan, window, cx);
         }
         let saved = match plan.closed.len() {
-            0 => "모두 열려 있어서 저장하기 전에는 디스크에 쓰지 않아요.".to_owned(),
-            closed => format!("열려 있지 않은 {closed}개는 바로 저장해요."),
+            0 => t!("They're all open, so nothing is written to disk until you save.").to_owned(),
+            closed => tn!(closed, "The {n} file that isn't open is saved right away.", "The {n} files that aren't open are saved right away."),
         };
-        let message = format!("파일 {files}개에서 {}곳을 ‘{}’(으)로 바꿔요. {saved}", plan.count, plan.name);
+        let message = t!("Places to rename to “{name}”: {count}. Files: {files}. {saved}", name = plan.name, count = plan.count, files, saved);
         let (view, plan) = (cx.weak_entity(), Rc::new(plan));
         window.defer(cx, move |window, cx| {
             window.open_alert_dialog(cx, move |dialog, _, _| {
                 let (view, plan) = (view.clone(), plan.clone());
                 dialog
                     .centered()
-                    .title("여러 파일의 이름을 바꿀까요?")
+                    .title(t!("Rename in several files?"))
                     .description(message.clone())
                     .confirm()
-                    .ok_text("바꾸기")
+                    .ok_text(t!("Replace"))
                     .ok_variant(ButtonVariant::Primary)
-                    .cancel_text("취소")
+                    .cancel_text(t!("Cancel"))
                     .on_ok(move |_, window, cx| {
                         let _ = view.update(cx, |this, cx| this.carry_out((*plan).clone(), window, cx));
                         true
@@ -1220,7 +1220,7 @@ impl CodeView {
             self.buffers.iter().any(|b| b.id == *id && b.edits == *version && b.editor.as_ref().is_some_and(|e| !e.read(cx).is_composing()))
         };
         if !plan.open.iter().all(current) {
-            let message = "그사이에 파일이 바뀌어서 이름을 바꾸지 않았어요. 다시 해 주세요.";
+            let message = t!("Not renamed, because a file changed in the meantime. Try again.");
             return self.code.update(cx, |code, cx| code.problem(message, cx));
         }
         let (mut files, mut places, mut failed) = (0, 0, Vec::new());
@@ -1274,11 +1274,17 @@ impl CodeView {
                     code.disk_changed(&folder, cx);
                 }
                 if files > 0 {
-                    code.note(format!("파일 {files}개에서 {places}곳을 ‘{}’(으)로 바꿨어요", plan.name), cx);
+                    let renamed = t!(
+                    "Renamed {places} to “{name}” in {files}",
+                    places = tn!(places, "{n} place", "{n} places"),
+                    name = plan.name,
+                    files = tn!(files, "{n} file", "{n} files")
+                );
+                code.note(renamed, cx);
                 }
                 if let Some(first) = failed.first() {
-                    let more = if failed.len() > 1 { format!(" 외 {}개", failed.len() - 1) } else { String::new() };
-                    code.problem(format!("이름을 바꾸지 못한 파일이 있어요: {first}{more}"), cx);
+                    let more = if failed.len() > 1 { t!(" and {count} more", count = failed.len() - 1) } else { String::new() };
+                    code.problem(t!("Couldn't rename in some files: {first}{more}", first, more), cx);
                 }
             });
         })
@@ -1312,14 +1318,14 @@ impl CodeView {
             let _ = this.update_in(cx, |this, window, cx| {
                 let shared = this.shared(id);
                 let Some(buffer) = this.buffer(id).filter(|buffer| buffer.edits == edits) else {
-                    return this.note("그사이에 고친 내용이 있어서 서식을 맞추지 않았어요", cx);
+                    return this.note(t!("Not formatted, because you edited the file in the meantime"), cx);
                 };
                 let Some(new) = new else {
-                    return this.note("언어 서버의 답을 쓸 수 없어서 서식을 맞추지 않았어요", cx);
+                    return this.note(t!("Not formatted, because the language server's answer couldn't be used"), cx);
                 };
                 let Some(editor) = buffer.editor.clone().filter(|editor| !editor.read(cx).is_composing()) else { return };
                 if same(editor.read(cx).text(), &new) {
-                    return this.note("이미 서식이 맞아요", cx);
+                    return this.note(t!("Already formatted"), cx);
                 }
                 let scroll = buffer.scroll;
                 // Only the lines that differ are replaced, and the cursor and the first line stay on their text.
@@ -1374,10 +1380,10 @@ impl CodeView {
 
     fn restart_servers(&mut self, folder: &str, cx: &mut Context<Self>) {
         let Some(lsp) = Lsp::global(cx).filter(|lsp| lsp.read(cx).has_servers()) else {
-            return self.note("다시 시작할 언어 서버가 없어요", cx);
+            return self.note(t!("No language server to restart"), cx);
         };
         lsp.update(cx, |lsp, _| lsp.restart(folder));
-        self.note("언어 서버를 다시 시작했어요", cx);
+        self.note(t!("Restarted the language server"), cx);
     }
 
     // ---- drawing ----
@@ -1397,7 +1403,7 @@ impl CodeView {
                     let state = Lsp::global(cx).and_then(|lsp| lsp.read(cx).doc_state(&folder, &path));
                     let text = match state {
                         Some(DocState::Working(text)) => text,
-                        _ => "준비됐어요".to_owned(),
+                        _ => t!("Ready").to_owned(),
                     };
                     tip(text)(window, cx)
                 };
@@ -1423,7 +1429,7 @@ impl CodeView {
                         .dropdown_menu(move |menu, _, _| {
                             let (view, folder) = (view.clone(), folder.clone());
                             menu.max_w(px(360.)).label(name.clone()).label(message.clone()).separator().item(
-                                PopupMenuItem::new("언어 서버 다시 시작").on_click(move |_, _, cx| {
+                                PopupMenuItem::new(t!("Restart language server")).on_click(move |_, _, cx| {
                                     let _ = view.update(cx, |this, cx| this.restart_servers(&folder, cx));
                                 }),
                             )
@@ -1445,7 +1451,7 @@ impl CodeView {
                         .child(count.to_string())
                 })
             };
-            let next = if cfg!(target_os = "macos") { "다음 문제 (F8), 이전 문제 (⇧F8)" } else { "다음 문제 (F8), 이전 문제 (Shift+F8)" };
+            let next = if cfg!(target_os = "macos") { t!("Next problem (F8), previous problem (⇧F8)") } else { t!("Next problem (F8), previous problem (Shift+F8)") };
             parts.push(
                 div()
                     .id("code-problems")
@@ -1579,13 +1585,13 @@ pub(super) fn context_menu(menu: NativeMenu, shared: Option<&Rc<EditorLsp>>, cx:
     let Some(can) = shared.map(|shared| shared.capabilities(cx)) else { return menu };
     let mut menu = menu;
     if can.references {
-        menu = menu.menu("참조 찾기", Box::new(FindReferences));
+        menu = menu.menu(t!("Find references"), Box::new(FindReferences));
     }
     if can.rename {
-        menu = menu.menu("이름 바꾸기…", Box::new(RenameSymbol));
+        menu = menu.menu(t!("Rename…"), Box::new(RenameSymbol));
     }
     if can.formatting {
-        menu = menu.menu("문서 서식 맞추기", Box::new(FormatDocument));
+        menu = menu.menu(t!("Format document"), Box::new(FormatDocument));
     }
     if can.references || can.rename || can.formatting { menu.separator() } else { menu }
 }

@@ -54,17 +54,17 @@ impl ExtensionsPanel {
         let store = self.store.read(cx);
         let named = |name: &'static str, words: Div| words.debug_selector(move || name.into());
         if !store.connected() {
-            return settings::note("데모에서는 확장을 설치할 수 없어요.", cx);
+            return settings::note(t!("Extensions can't be installed in the demo."), cx);
         }
         if store.loading() {
-            return named("list-loading", settings::note("확장 목록을 불러오는 중이에요…", cx));
+            return named("list-loading", settings::note(t!("Loading extensions…"), cx));
         }
         if let Some(error) = store.load_error() {
             let words = div().text_size(text(12.5)).text_color(tokens(cx).danger).child(error.to_owned());
             return named("load-error", words);
         }
         match store.entries(cx) {
-            Some(entries) => named("list-loaded", settings::note(format!("확장 {}개를 불러왔어요.", entries.len()), cx)),
+            Some(entries) => named("list-loaded", settings::note(tn!(entries.len(), "Loaded {n} extension.", "Loaded {n} extensions."), cx)),
             None => div(),
         }
     }
@@ -77,19 +77,19 @@ impl Render for ExtensionsPanel {
         let button = |id: &'static str, label: &'static str| {
             Button::new(id).debug_selector(move || id.into()).small().label(label)
         };
-        let default = button("extensions-default", "기본값으로").disabled(off).on_click(cx.listener(|this, _, window, cx| {
+        let default = button("extensions-default", t!("Reset to default")).disabled(off).on_click(cx.listener(|this, _, window, cx| {
             this.address.update(cx, |address, cx| address.set_value("", window, cx));
             this.apply(window, cx);
         }));
-        let apply = button("extensions-apply", "적용")
+        let apply = button("extensions-apply", t!("Apply"))
             .primary()
             .disabled(off)
             .on_click(cx.listener(|this, _, window, cx| this.apply(window, cx)));
-        let open = button("extensions-open", "확장 탭 열기")
+        let open = button("extensions-open", t!("Open Extensions"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenExtensionsView)));
         div()
-            .child(settings::heading("확장", cx).mt_0())
-            .child(settings::note("레지스트리 URL", cx).mb(px(4.)).text_size(text(12.)))
+            .child(settings::heading(t!("Extensions"), cx).mt_0())
+            .child(settings::note(t!("Registry URL"), cx).mb(px(4.)).text_size(text(12.)))
             .child(Input::new(&self.address).small())
             // Room for the buttons' focus rings.
             .child(div().mt(px(8.)).px(px(3.)).flex().justify_end().gap(px(8.)).child(default).child(apply))
@@ -103,7 +103,7 @@ impl Render for ExtensionsPanel {
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
-                    .child(settings::note("확장은 왼쪽 확장 탭에서 설치하고 관리해요.", cx))
+                    .child(settings::note(t!("Install and manage extensions in the Extensions view on the left."), cx))
                     .child(open),
             )
     }

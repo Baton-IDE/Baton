@@ -24,7 +24,7 @@ pub fn session(key: &str, cwd: &str, updated_at: u64) -> Session {
         agent_id: "claude".into(),
         session_id: key.split_once(':').map_or(key, |(_, id)| id).into(),
         cwd: cwd.into(),
-        title: format!("대화 {key}"),
+        title: format!("Chat {key}"),
         created_at: updated_at,
         updated_at,
         attached: true,
@@ -48,7 +48,7 @@ pub fn permission(session: &Session) -> PermissionRequest {
         agent_id: session.agent_id.clone(),
         session_id: session.session_id.clone(),
         tool_call: serde_json::from_value(json!({ "title": "cargo test", "kind": "execute" })).ok(),
-        options: vec![PermissionOption { option_id: "ok".into(), name: "허용".into(), kind: "allow_once".into() }],
+        options: vec![PermissionOption { option_id: "ok".into(), name: "Allow".into(), kind: "allow_once".into() }],
     }
 }
 
@@ -63,7 +63,7 @@ pub fn sample() -> AppState {
             agent("dsh", "DeepSeek", false),
         ],
     });
-    for path in ["/예시/website", "/예시/baton"] {
+    for path in ["/example/website", "/example/baton"] {
         state.apply(Action::WorkspaceAdd { path: path.into() });
     }
     let make = |agent: &str, id: &str, cwd: &str, title: &str, at: u64| Session {
@@ -76,7 +76,7 @@ pub fn sample() -> AppState {
         lead_agent_id: "claude".into(),
         lead_session_id: "1".into(),
         title: title.into(),
-        member_name: "Codex 구현".into(),
+        member_name: "Codex build".into(),
         agent_id: "codex".into(),
         session_id: Some(id.into()),
         status,
@@ -98,29 +98,29 @@ pub fn sample() -> AppState {
     let items = vec![
         ChatItem::User {
             id: "lead-1".into(),
-            text: "화면을 GPUI로 옮겨 주세요".into(),
+            text: "Move the UI to GPUI".into(),
             started_at: Some(now - 200_000),
             duration_ms: None,
             attachments: vec![],
             tag: None,
             extra: Map::new(),
         },
-        ChatItem::Assistant { id: "lead-2".into(), text: "일을 나눠서 맡겼어요.".into(), extra: Map::new() },
+        ChatItem::Assistant { id: "lead-2".into(), text: "I split up the work and handed it out.".into(), extra: Map::new() },
     ];
-    let baton = "/예시/baton";
+    let baton = "/example/baton";
     let lead = Session {
         lead: Some(Lead { team_id: AUTO_TEAM.into() }),
         items,
         tasks: vec![
-            timed(task("t1", "제목 표시줄 만들기", TaskStatus::Running, MergeState::None), 95, None),
+            timed(task("t1", "Build the title bar", TaskStatus::Running, MergeState::None), 95, None),
             TaskInfo {
                 changes: vec!["M src/theme.rs".into(), "A src/tokens.rs".into()],
                 usage: Some(usage),
-                ..timed(task("t2", "색 토큰 옮기기", TaskStatus::Done, MergeState::Pending), 180, Some(74))
+                ..timed(task("t2", "Port the color tokens", TaskStatus::Done, MergeState::Pending), 180, Some(74))
             },
-            timed(task("t3", "글꼴 확인", TaskStatus::Done, MergeState::Merged), 180, Some(31)),
+            timed(task("t3", "Check the fonts", TaskStatus::Done, MergeState::Merged), 180, Some(31)),
         ],
-        ..make("claude", "1", baton, "GPUI 화면으로 옮기기", 90)
+        ..make("claude", "1", baton, "Move to the GPUI UI", 90)
     };
     let child = |agent: &str, id: &str, cwd: &str, title: &str, at: u64| Session {
         parent: Some(TaskParent { key: "claude:1".into(), task_id: id.into() }),
@@ -128,15 +128,15 @@ pub fn sample() -> AppState {
     };
     state.sessions = vec![
         lead,
-        child("codex", "t1", "/tmp/w1", "제목 표시줄 만들기", 80),
-        child("antigravity", "t2", "/tmp/w2", "색 토큰 옮기기", 70),
-        child("claude", "t3", "/tmp/w3", "글꼴 확인", 60),
-        make("codex", "2", baton, "검색이 느린 이유 찾기", 85),
-        make("antigravity", "3", baton, "릴리스 노트 초안을 짧고 읽기 쉽게 다듬기", 75),
-        make("claude", "4", baton, "의존성 정리", 65),
-        make("claude", "5", "/예시/website", "첫 화면 문구", 50),
+        child("codex", "t1", "/tmp/w1", "Build the title bar", 80),
+        child("antigravity", "t2", "/tmp/w2", "Port the color tokens", 70),
+        child("claude", "t3", "/tmp/w3", "Check the fonts", 60),
+        make("codex", "2", baton, "Find why search is slow", 85),
+        make("antigravity", "3", baton, "Tighten the release notes draft so it's short and easy to read", 75),
+        make("claude", "4", baton, "Clean up dependencies", 65),
+        make("claude", "5", "/example/website", "Landing page copy", 50),
     ];
-    let long: Vec<_> = (0..14).map(|i| make("codex", &format!("old{i}"), baton, &format!("지난 대화 {i}"), 40 - i)).collect();
+    let long: Vec<_> = (0..14).map(|i| make("codex", &format!("old{i}"), baton, &format!("Past chat {i}"), 40 - i)).collect();
     state.sessions.extend(long);
     for key in ["claude:1", "codex:t1", "codex:2"] {
         state.apply(Action::Busy { key: key.into(), busy: true });
@@ -198,7 +198,7 @@ pub fn store(variant: Option<&str>) -> Store {
             let prompt = AuthPrompt {
                 agent_id: "codex".into(),
                 profile_id: "default".into(),
-                message: "로그인이 필요합니다.".into(),
+                message: baton_i18n::text(crate::store::SIGN_IN).into(),
                 methods: vec![],
             };
             state.apply(Action::AuthPrompt { prompt: Some(prompt) });
@@ -227,15 +227,15 @@ fn more_tasks(state: &mut AppState) {
         merge_state: None,
         ..first.clone()
     };
-    let asking = TaskInfo { session_id: Some("t4".into()), ..task("t4", "접근성 점검", TaskStatus::Running) };
-    let waiting = TaskInfo { started_at: None, ..task("t5", "문서 갱신", TaskStatus::WaitingLock) };
+    let asking = TaskInfo { session_id: Some("t4".into()), ..task("t4", "Accessibility check", TaskStatus::Running) };
+    let waiting = TaskInfo { started_at: None, ..task("t5", "Update the docs", TaskStatus::WaitingLock) };
     let conflict = TaskInfo {
         ended_at: first.started_at,
         changes: vec!["M src/b.rs".into()],
         merged: vec!["src/c.rs".into()],
         conflicts: vec!["src/b.rs".into()],
         merge_state: Some(MergeState::Conflict),
-        ..task("t6", "설정 화면 정리", TaskStatus::Done)
+        ..task("t6", "Tidy up settings", TaskStatus::Done)
     };
     let chat = Session {
         parent: Some(TaskParent { key: lead.key.clone(), task_id: asking.id.clone() }),
@@ -244,6 +244,6 @@ fn more_tasks(state: &mut AppState) {
     lead.tasks.extend([asking, waiting, conflict]);
     let request = permission(&chat);
     let request = PermissionRequest { agent_id: "codex".into(), ..request };
-    state.sessions.push(Session { agent_id: "codex".into(), title: "접근성 점검".into(), ..chat });
+    state.sessions.push(Session { agent_id: "codex".into(), title: "Accessibility check".into(), ..chat });
     state.apply(Action::PermissionAdd { request });
 }

@@ -1,4 +1,4 @@
-//! Interactive terminals for the 터미널 tab: the user's shell in a PTY, one per
+//! Interactive terminals for the Terminal tab: the user's shell in a PTY, one per
 //! id (the webview uses `<folder>#<n>`, several per folder).
 //!
 //! Output reaches the webview as `terminal-output { id, data }`, where `data`
@@ -77,7 +77,7 @@ impl Terminals {
         rows: u16,
     ) -> Result<bool, String> {
         if !Path::new(cwd).is_dir() {
-            return Err(format!("폴더를 찾을 수 없어요: {cwd}"));
+            return Err(t!("Folder not found: {cwd}", cwd));
         }
         // Held while spawning, so two opens of one id can't both start a
         // shell, and a shell that exits at once is forgotten only after it's added.
@@ -102,8 +102,8 @@ impl Terminals {
         let builder = command.map_or_else(|| shell_command(cwd), |(c, _)| c.builder(cwd));
         let term = start(builder, cols, rows, gen, emit, on_exit).map_err(|e| match command {
             // The PTY library's message can list the whole `PATH`.
-            Some((_, true)) => "명령을 실행할 수 없어요.".into(),
-            Some((_, false)) => "명령을 실행할 수 없어요. 에이전트가 설치돼 있는지 확인해 주세요.".into(),
+            Some((_, true)) => t!("Couldn't run the command.").into(),
+            Some((_, false)) => t!("Couldn't run the command. Check that the agent is installed.").into(),
             None => e,
         })?;
         map.insert(id, Term { cwd: PathBuf::from(cwd), gone, ..term });
@@ -131,8 +131,8 @@ impl Terminals {
 
     fn write(&self, id: &str, data: String) -> Result<(), String> {
         let map = self.map.lock().unwrap();
-        let term = map.get(id).ok_or("터미널이 실행 중이 아니에요")?;
-        term.input.send(data.into_bytes()).map_err(|_| "터미널이 닫혔어요".to_string())
+        let term = map.get(id).ok_or(t!("The terminal isn't running"))?;
+        term.input.send(data.into_bytes()).map_err(|_| t!("The terminal is closed").to_string())
     }
 
     fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {

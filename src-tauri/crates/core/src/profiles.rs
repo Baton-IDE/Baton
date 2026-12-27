@@ -103,7 +103,7 @@ impl Profiles {
 
     pub fn rename(&self, id: &str, name: &str) -> Result<(), String> {
         let mut list = self.list.lock().unwrap();
-        let p = list.iter_mut().find(|p| p.id == id).ok_or("없는 계정이에요")?;
+        let p = list.iter_mut().find(|p| p.id == id).ok_or(t!("Account not found"))?;
         p.name = name.trim().into();
         self.save(&list)
     }
@@ -113,7 +113,7 @@ impl Profiles {
     pub fn delete(&self, id: &str) -> Result<Profile, String> {
         let removed = {
             let mut list = self.list.lock().unwrap();
-            let idx = list.iter().position(|p| p.id == id).ok_or("없는 계정이에요")?;
+            let idx = list.iter().position(|p| p.id == id).ok_or(t!("Account not found"))?;
             let removed = list.remove(idx);
             if let Err(e) = self.save(&list) {
                 list.insert(idx, removed);

@@ -971,6 +971,8 @@ interface BatonServer {
 interface BatonApi {
   /** extension.json의 `contributes.code.api`와 같은 숫자예요. */
   readonly api: 1;
+  /** Baton이 보여주는 언어예요(BCP 47, 예: `"ko"`). 언어 팩을 쓰지 않으면 `"en"`이고, 실행하는 동안 바뀌지 않아요. */
+  readonly language: string;
   readonly workspace: BatonWorkspace;
   readonly views: BatonViews;
   readonly commands: BatonCommands;

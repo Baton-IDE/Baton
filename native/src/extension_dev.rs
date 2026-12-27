@@ -26,11 +26,11 @@ use crate::{
     themes, toast,
 };
 
-pub const CREATE: &str = "새 확장 만들기…";
-pub const LOAD: &str = "폴더에서 불러오기…";
+pub const CREATE: &str = mark!("New extension…");
+pub const LOAD: &str = mark!("Load from folder…");
 /// The key in [`Prefs`] that says the user was told what loading a folder means.
 pub const TOLD: &str = "devExtensionNotice";
-const RUNS_CODE: &str = "확장 코드가 실행돼요. 직접 만들었거나 믿을 수 있는 폴더만 불러와 주세요.";
+const RUNS_CODE: &str = mark!("The extension's code will run. Load only folders you made or trust.");
 const DEFAULT_ID: &str = "my-extension";
 const MAX_ID: usize = 64;
 /// The script of the example, which is opened to go on with.
@@ -50,20 +50,20 @@ fn id_from_name(name: &str) -> String {
     }
     id.truncate(MAX_ID);
     let id = id.trim_end_matches('-');
-    // "내 확장 2" should not become "2".
+    // A Korean name followed by "2" should not become "2".
     if id.contains(|letter: char| letter.is_ascii_lowercase()) { id.to_owned() } else { DEFAULT_ID.to_owned() }
 }
 
 /// What is wrong with an id; `taken` tells whether an installed extension has it.
 fn id_problem(id: &str, taken: bool) -> Option<&'static str> {
     if id.is_empty() {
-        Some("아이디를 입력해 주세요.")
+        Some(t!("Enter an ID."))
     } else if id.len() > MAX_ID {
-        Some("아이디는 64자까지 쓸 수 있어요.")
+        Some(t!("An ID can be up to 64 characters."))
     } else if !valid_ext_id(id) {
-        Some("영어 소문자와 숫자, -만 쓸 수 있어요.")
+        Some(t!("Use only lowercase letters, numbers, and -."))
     } else if taken {
-        Some("이미 설치된 확장의 아이디예요. 다른 아이디를 써 주세요.")
+        Some(t!("An installed extension already has this ID. Use another one."))
     } else {
         None
     }
@@ -105,7 +105,7 @@ pub fn open_create(frame: &Entity<Frame>, window: &mut Window, cx: &mut App) {
         let shown = view.clone();
         let dialog = window.open_dialog(cx, move |dialog, _, _| {
             let confirmed = shown.clone();
-            dialog.w(px(460.)).title("새 확장 만들기").child(shown.clone()).on_ok(move |_, window, cx| {
+            dialog.w(px(460.)).title(t!("New extension")).child(shown.clone()).on_ok(move |_, window, cx| {
                 confirmed.update(cx, |view, cx| view.on_enter(window, cx));
                 false
             })
@@ -121,7 +121,7 @@ struct CreateDialog {
     /// The id made from the name. As long as the field has it, it follows the name.
     made_id: String,
     parent: String,
-    /// Whether a name is missed, once "만들기" was pressed without one.
+    /// Whether a name is missed, once "Create" was pressed without one.
     tried: bool,
     error: Option<String>,
     working: bool,
@@ -132,7 +132,7 @@ struct CreateDialog {
 impl CreateDialog {
     fn new(frame: Entity<Frame>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let made_id = id_from_name("");
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("내 확장"));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder(t!("My extension")));
         let id = cx.new(|cx| InputState::new(window, cx).placeholder(DEFAULT_ID).default_value(made_id.clone()));
         let changes = [
             cx.subscribe_in(&name, window, |this, name, event: &InputEvent, window, cx| {
@@ -171,11 +171,11 @@ impl CreateDialog {
     }
 
     fn name_problem(&self, cx: &App) -> Option<&'static str> {
-        (self.tried && self.name.read(cx).value().trim().is_empty()).then_some("이름을 입력해 주세요.")
+        (self.tried && self.name.read(cx).value().trim().is_empty()).then_some(t!("Enter a name."))
     }
 
     fn choose_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = pick("이 폴더에 만들기", cx);
+        let picked = pick(t!("Create in this folder"), cx);
         cx.spawn_in(window, async move |this, cx| {
             let picked = picked.await;
             let _ = this.update(cx, |this, cx| {
@@ -228,8 +228,8 @@ impl CreateDialog {
                 let page = loaded.as_ref().ok().cloned();
                 frame.update(cx, |frame, cx| frame.open_new_extension(folder, page.as_deref(), cx));
                 let note = match loaded {
-                    Ok(_) => Notification::success("확장을 만들었어요. 저장하면 바로 반영돼요."),
-                    Err(error) => Notification::error(format!("확장을 만들었지만 불러오지 못했어요: {error}")),
+                    Ok(_) => Notification::success(t!("Extension created. Changes apply when you save.")),
+                    Err(error) => Notification::error(t!("Created the extension but couldn't load it: {error}", error)),
                 };
                 toast::push(window, note, cx);
             });
@@ -275,12 +275,12 @@ impl Render for CreateDialog {
                 Button::new("create-parent")
                     .debug_selector(|| "create-parent".into())
                     .small()
-                    .label("폴더 고르기")
+                    .label(t!("Choose folder"))
                     .disabled(self.working)
                     .on_click(cx.listener(|this, _, window, cx| this.choose_parent(window, cx))),
             );
-        let id = Input::new(&self.id).small().font_family(MONO_FONT).aria_label("아이디").disabled(self.working);
-        let name = Input::new(&self.name).small().aria_label("이름").disabled(self.working);
+        let id = Input::new(&self.id).small().font_family(MONO_FONT).aria_label(t!("ID")).disabled(self.working);
+        let name = Input::new(&self.name).small().aria_label(t!("Name")).disabled(self.working);
         div()
             .debug_selector(|| "create-extension".into())
             .flex()
@@ -288,16 +288,16 @@ impl Render for CreateDialog {
             .gap(px(12.))
             .text_color(t.text)
             .child(
-                field("이름", name.into_any_element())
+                field(t!("Name"), name.into_any_element())
                     .children(self.name_problem(cx).map(|words| error("create-error-name", words.into()))),
             )
             .child(
-                field("아이디", id.into_any_element()).child(match self.id_problem(cx) {
+                field(t!("ID"), id.into_any_element()).child(match self.id_problem(cx) {
                     Some(words) => error("create-error-id", words.into()),
-                    None => div().text_size(text(11.5)).text_color(t.muted).child("이 이름으로 새 폴더를 만들어요."),
+                    None => div().text_size(text(11.5)).text_color(t.muted).child(t!("A new folder with this name will be created.")),
                 }),
             )
-            .child(field("만들 위치", parent.into_any_element()))
+            .child(field(t!("Location"), parent.into_any_element()))
             .children(self.error.clone().map(|words| error("create-error", words.into())))
             .child(
                 div()
@@ -309,7 +309,7 @@ impl Render for CreateDialog {
                         Button::new("create-cancel")
                             .debug_selector(|| "create-cancel".into())
                             .small()
-                            .label("취소")
+                            .label(t!("Cancel"))
                             .disabled(self.working)
                             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                     )
@@ -318,7 +318,7 @@ impl Render for CreateDialog {
                             .debug_selector(|| "create-submit".into())
                             .primary()
                             .small()
-                            .label(if self.working { "만드는 중…" } else { "만들기" })
+                            .label(if self.working { t!("Creating…") } else { t!("Create") })
                             .loading(self.working)
                             .disabled(self.working)
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
@@ -338,10 +338,10 @@ fn pick(prompt: &'static str, cx: &App) -> impl Future<Output = Result<Option<St
     async move {
         let path = match picked.await {
             Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
-            Ok(Err(error)) => return Err(format!("폴더 선택 창을 열 수 없어요: {error}")),
+            Ok(Err(error)) => return Err(t!("Couldn't open the folder picker: {error}", error)),
             Err(_) => None,
         };
-        let unreadable = |_| "폴더 이름에 읽을 수 없는 글자가 있어서 쓸 수 없어요.".to_owned();
+        let unreadable = |_| t!("Couldn't use the folder: its name has unreadable characters.").to_owned();
         path.map(|path| path.into_os_string().into_string().map_err(unreadable)).transpose()
     }
 }
@@ -369,7 +369,7 @@ fn read_manifest(folder: &str) -> Option<Found> {
 /// Asks for the folder of an extension and loads it.
 pub fn pick_and_load(frame: &Entity<Frame>, window: &mut Window, cx: &mut App) {
     let frame = frame.clone();
-    let picked = pick("확장 불러오기", cx);
+    let picked = pick(t!("Load extension"), cx);
     window
         .spawn(cx, async move |cx| {
             let folder = match picked.await {
@@ -394,16 +394,16 @@ fn ask_and_load(frame: &Entity<Frame>, folder: String, found: Option<Found>, win
     let same = |one: &&InstalledExtension| one.dev_folder().is_some_and(|from| same_folder(from, &folder));
     let replaced = installed
         .filter(|one| !same(one))
-        .map(|one| format!("이미 설치된 ‘{}’ 확장을 이 폴더의 확장으로 바꿔요.", one.manifest.name));
+        .map(|one| t!("The installed “{name}” extension will be replaced with the one in this folder.", name = one.manifest.name));
     let granted = installed.filter(same).map(|one| Permissions::read_granted(&one.granted)).unwrap_or_default();
     let wanted = found.as_ref().map(|found| found.permissions.missing_from(&granted)).unwrap_or_default();
     let grant = found.map(|found| (found.id, granted.with(&wanted)));
     let first = Prefs::get(TOLD, cx) != Value::Bool(true);
-    let lines: Vec<String> = first.then(|| RUNS_CODE.to_owned()).into_iter().chain(replaced).collect();
+    let lines: Vec<String> = first.then(|| baton_i18n::text(RUNS_CODE).to_owned()).into_iter().chain(replaced).collect();
     if lines.is_empty() && wanted.is_empty() {
         return load(frame, folder, grant, window, cx);
     }
-    let question = Question { title: "이 폴더의 확장을 불러올까요?".to_owned(), lines, wanted, has: granted, ok: "불러오기" };
+    let question = Question { title: t!("Load the extension in this folder?").to_owned(), lines, wanted, has: granted, ok: t!("Load") };
     let frame = frame.clone();
     question.ask(
         move |window, cx| {
@@ -424,10 +424,10 @@ fn load(frame: &Entity<Frame>, folder: String, grant: Option<(String, Permission
             let _ = cx.update(|window, cx| match loaded {
                 Ok(id) => {
                     if !frame.update(cx, |frame, cx| frame.open_extension_page(&id, cx)) {
-                        toast::push(window, Notification::success("확장을 불러왔어요. 저장하면 바로 반영돼요."), cx);
+                        toast::push(window, Notification::success(t!("Extension loaded. Changes apply when you save.")), cx);
                     }
                 }
-                Err(error) => toast::push(window, Notification::error(format!("확장을 불러오지 못했어요: {error}")), cx),
+                Err(error) => toast::push(window, Notification::error(t!("Couldn't load the extension: {error}", error)), cx),
             });
         })
         .detach();

@@ -377,12 +377,12 @@ impl IconPack {
     /// Parses `icons.json`. Unknown fields and broken/unsafe individual icons are skipped rather
     /// than failing the whole pack; non-JSON or missing `icons` object returns `Err`.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let value: Value = serde_json::from_str(text).map_err(|e| format!("JSON 형식이 올바르지 않아요: {e}"))?;
-        let obj = value.as_object().ok_or_else(|| "아이콘 정의가 JSON 객체가 아니에요.".to_owned())?;
+        let value: Value = serde_json::from_str(text).map_err(|e| t!("The JSON isn't valid: {e}", e))?;
+        let obj = value.as_object().ok_or_else(|| t!("The icon definitions aren't a JSON object.").to_owned())?;
         let raw_icons = obj
             .get("icons")
             .and_then(Value::as_object)
-            .ok_or_else(|| "icons 항목이 없어요.".to_owned())?;
+            .ok_or_else(|| t!("The icons field is missing.").to_owned())?;
 
         let mut images = HashMap::with_capacity(raw_icons.len());
         let mut skipped_icons = 0;
@@ -667,9 +667,9 @@ fn refresh(cx: &mut App) {
                     icons.previews.insert(key, (stamp.1, PreviewState::Ready(pack)));
                 }
                 Err(error) => {
-                    eprintln!("파일 아이콘 테마 {key}을(를) 불러오지 못했어요: {error}");
+                    eprintln!("Couldn't load file icon theme {key}: {error}");
                     icons.active = None;
-                    icons.error = Some(format!("파일 아이콘을 불러오지 못했어요: {error}"));
+                    icons.error = Some(t!("Couldn't load the file icons: {error}", error));
                 }
             }
         });
@@ -710,8 +710,8 @@ pub fn ensure_preview(entry: &FileIconEntry, cx: &mut App) {
             let next = match result {
                 Ok(pack) => PreviewState::Ready(pack),
                 Err(error) => {
-                    eprintln!("파일 아이콘 미리보기 {key}을(를) 불러오지 못했어요: {error}");
-                    PreviewState::Failed(format!("파일 아이콘을 불러오지 못했어요: {error}"))
+                    eprintln!("Couldn't load the file icon preview {key}: {error}");
+                    PreviewState::Failed(t!("Couldn't load the file icons: {error}", error))
                 }
             };
             icons.previews.insert(key, (stamp, next));

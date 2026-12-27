@@ -125,7 +125,7 @@ fn visible_session_modes(session: &Session) -> Option<&SessionModes> {
     session.modes.as_ref().filter(|m| m.available_modes.len() > 1)
 }
 
-/// "Claude Code" or, for another account, "Claude Code · 회사".
+/// "Claude Code" or, for another account, "Claude Code · Work".
 pub(crate) fn account_label(state: &AppState, session: &Session) -> String {
     let agent = state.agents.iter().find(|a| a.id == session.agent_id).map_or(&session.agent_id, |a| &a.name);
     let profile = profile_of(&session.launch);
@@ -169,7 +169,7 @@ fn agent_menu(state: &AppState, session: &Session) -> Vec<(String, Vec<Account>)
             return (String::new(), vec![only]);
         }
         let named = own.iter().map(|p| (p.id.as_str(), p.name.as_str()));
-        let rows = std::iter::once((DEFAULT_PROFILE, "기본")).chain(named).map(|(id, name)| {
+        let rows = std::iter::once((DEFAULT_PROFILE, t!("Default"))).chain(named).map(|(id, name)| {
             let status = state.identities.get(&baton_model::account_key(&agent.id, id));
             account(id, name, status.and_then(|s| s.account.as_ref()?.email.clone()))
         });
@@ -269,8 +269,8 @@ impl ComposerPickers {
     fn agent_chip(&self, session: &Session, cx: &App) -> AnyElement {
         let state = &self.store.read(cx).state;
         let name = account_label(state, session);
-        let name = if session.lead.is_some() && session.parent.is_none() { format!("총괄 · {name}") } else { name };
-        let tip = if session.draft { "에이전트 선택" } else { "대화 중에는 에이전트를 바꿀 수 없어요" };
+        let name = if session.lead.is_some() && session.parent.is_none() { t!("Lead · {name}", name) } else { name };
+        let tip = if session.draft { t!("Choose agent") } else { t!("The agent can't be changed once a chat has started") };
         let trigger = chip("composer-agent", session.draft, cx).named(tip).child(icon(IconName::Bot, 15.)).child(name);
         if !session.draft {
             return trigger.into_any_element();
@@ -310,7 +310,7 @@ impl ComposerPickers {
         let tip = if session.draft {
             opt.name.clone()
         } else {
-            format!("{}는 대화를 시작한 뒤에는 {}을 바꿀 수 없어요. 새 대화에서 골라 주세요.", agent.name, opt.name)
+            t!("{agent} can't change {option} after a chat has started. Choose it in a new chat.", agent = agent.name, option = opt.name)
         };
         let image = if opt.category.as_deref() == Some("mode") { IconName::ShieldCheck } else { IconName::SlidersHorizontal };
         let trigger_id = SharedString::from(format!("composer-launch-{}", opt.id));
@@ -362,7 +362,7 @@ impl ComposerPickers {
     fn session_modes(&self, modes: SessionModes, enabled: bool, cx: &App) -> AnyElement {
         let current = modes.available_modes.iter().find(|m| m.id == modes.current_mode_id);
         let name = current.map_or(&modes.current_mode_id, |m| &m.name).clone();
-        let trigger = self.mode_chip(name, "모드".into(), enabled, cx);
+        let trigger = self.mode_chip(name, t!("Mode").into(), enabled, cx);
         if !enabled {
             return trigger.into_any_element();
         }
@@ -375,14 +375,14 @@ impl ComposerPickers {
                 item.build(cx, move |_, cx| store.update(cx, |store, cx| store.set_mode(&key, id.clone(), cx)))
             });
             let modes: Vec<_> = modes.collect();
-            vec![section(true, "모드", cx).children(modes).into_any_element()]
+            vec![section(true, t!("Mode"), cx).children(modes).into_any_element()]
         })
         .into_any_element()
     }
 
     /// The options without a place of their own.
     fn rest_chip(&self, options: Vec<ConfigOption>, enabled: bool, cx: &App) -> AnyElement {
-        let trigger = chip("composer-options", enabled, cx).w(px(28.)).px(px(0.)).justify_center().named("세부 설정");
+        let trigger = chip("composer-options", enabled, cx).w(px(28.)).px(px(0.)).justify_center().named(t!("Options"));
         let trigger = trigger.child(icon(IconName::SlidersHorizontal, 15.));
         if !enabled {
             return trigger.into_any_element();
@@ -547,7 +547,7 @@ mod tests {
         session.launch.insert("profile".into(), "work".into());
         let (title, rows) = &agent_menu(&state, &session)[0];
         let rows: Vec<_> = rows.iter().map(|row| (row.label.as_str(), row.selected)).collect();
-        assert_eq!((title.as_str(), rows), ("Claude Code", vec![("기본", false), ("회사", true)]));
+        assert_eq!((title.as_str(), rows), ("Claude Code", vec![("Default", false), ("회사", true)]));
         assert_eq!(account_label(&state, &session), "Claude Code · 회사");
     }
 

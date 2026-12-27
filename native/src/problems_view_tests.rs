@@ -30,7 +30,7 @@ fn files_with_errors_come_first() {
         ("c.rs".to_owned(), vec![hint]),
     ];
     let rows = rows(files.iter().map(|(path, found)| (path, found.as_slice())));
-    let expected = ["b.rs 2/1", "  오류 4:1 e more", "  오류 8:1 e more", "  경고 1:3 w", "a.rs 0/1", "  경고 5:3 w"];
+    let expected = ["b.rs 2/1", "  Error 4:1 e more", "  Error 8:1 e more", "  Warning 1:3 w", "a.rs 0/1", "  Warning 5:3 w"];
     assert_eq!(rows.iter().map(label).collect::<Vec<_>>(), expected);
 }
 
@@ -47,7 +47,7 @@ fn the_tab_lists_the_problems_of_the_folder_and_opens_them(cx: &mut TestAppConte
     let error = problem((1, 1), (1, 2), DiagnosticSeverity::ERROR, "bad");
     tell(&lsp, folder.path(), "src/a.rs", vec![error.clone()], cx);
     tell(&lsp, "/elsewhere", "b.rs", vec![error], cx);
-    assert_eq!(view.read_with(cx, |view, _| view.rows.iter().map(label).collect::<Vec<_>>()), ["src/a.rs 1/0", "  오류 2:2 bad"]);
+    assert_eq!(view.read_with(cx, |view, _| view.rows.iter().map(label).collect::<Vec<_>>()), ["src/a.rs 1/0", "  Error 2:2 bad"]);
     assert_eq!(cx.update(|_, cx| count(Some(folder.path()), cx)), 1);
 
     let row = cx.debug_bounds("problem-1").unwrap();

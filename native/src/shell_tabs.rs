@@ -12,7 +12,7 @@ use crate::terminal_panel::{Close, closing};
 const MAX_HISTORY: usize = 50;
 
 /// Tab menu entry and palette command that close the tabs of task conversations that are over.
-pub const FINISHED_TASKS: &str = "지난 하위 채팅 닫기";
+pub const FINISHED_TASKS: &str = mark!("Close finished task chats");
 
 /// The lead conversation a task conversation belongs to.
 pub fn parent_key(session: &Session) -> Option<&str> {
@@ -580,7 +580,7 @@ mod tests {
                 agent_id: "claude".into(),
                 session_id: id.into(),
                 cwd: "/a".into(),
-                title: "새 대화".into(),
+                title: "New chat".into(),
                 launch: Default::default(),
                 config_options: vec![],
                 modes: None,

@@ -53,8 +53,8 @@ const PROBE_TIME: Duration = Duration::from_millis(200);
 const DISCARD_TIME: Duration = Duration::from_millis(500);
 const INDEX: &str = "index.html";
 
-const FORMAT_ERROR: &str = "요청의 형식이 올바르지 않아요.";
-const CLOSED_ERROR: &str = "서버를 닫았어요.";
+const FORMAT_ERROR: &str = mark!("The request isn't valid.");
+const CLOSED_ERROR: &str = mark!("The server was closed.");
 
 /// For all servers of one run together.
 #[derive(Clone, Copy)]
@@ -137,7 +137,7 @@ impl Reply {
 impl Drop for Reply {
     fn drop(&mut self) {
         if let Some(answer) = self.1.take() {
-            answer(self.0, Err(CLOSED_ERROR.into()));
+            answer(self.0, Err(baton_i18n::text(CLOSED_ERROR).into()));
         }
     }
 }
@@ -168,25 +168,25 @@ impl Servers {
         folder: Option<String>,
         answer: impl FnOnce(u64, Result<u16, String>) + Send + 'static,
     ) -> Result<(), String> {
-        let id = params["id"].as_u64().ok_or(FORMAT_ERROR)?;
+        let id = params["id"].as_u64().ok_or(baton_i18n::text(FORMAT_ERROR))?;
         let port = match &params["port"] {
             Value::Null => None,
             port => {
                 let port = port.as_u64().and_then(|port| u16::try_from(port).ok()).filter(|port| *port >= 1024);
-                Some(port.ok_or("서버의 포트는 1024부터 65535까지예요.")?)
+                Some(port.ok_or(t!("The server port must be between 1024 and 65535."))?)
             }
         };
-        let fetch = params["fetch"].as_bool().ok_or(FORMAT_ERROR)?;
+        let fetch = params["fetch"].as_bool().ok_or(baton_i18n::text(FORMAT_ERROR))?;
         let files = Some(&params["files"]).filter(|files| !files.is_null());
         let files = files.map(|files| self.read_files(files, folder)).transpose()?;
         if files.is_none() && !fetch {
-            return Err("files와 fetch 중 하나는 있어야 해요.".into());
+            return Err(t!("Either files or fetch is required.").into());
         }
         if self.servers.len() >= MAX_SERVERS {
-            return Err("서버는 4개까지 열 수 있어요. 쓰지 않는 서버를 닫아 주세요.".into());
+            return Err(t!("Up to 4 servers can be open. Close one you don't use.").into());
         }
         if !self.used.take(id) {
-            return Err("이미 쓴 서버 번호예요.".into());
+            return Err(t!("This server number is already used.").into());
         }
 
         let (run, reply) = (self.run.clone(), Reply(id, Some(Box::new(answer))));
@@ -196,12 +196,12 @@ impl Servers {
                 let files = match files {
                     Some(files) => {
                         let files = tokio::task::spawn_blocking(|| files.locate()).await;
-                        Some(Arc::new(files.map_err(|_| "서버를 열지 못했어요.")??))
+                        Some(Arc::new(files.map_err(|_| t!("Couldn't open the server."))??))
                     },
                     None => None,
                 };
                 let listener = listen(port, run.limits.bind_time).await?;
-                let port = listener.local_addr().map_err(|_| "서버를 열지 못했어요.")?.port();
+                let port = listener.local_addr().map_err(|_| t!("Couldn't open the server."))?.port();
                 Ok::<_, String>((listener, Site { run, id, port, files, fetch }))
             };
             match opened.await {
@@ -218,11 +218,11 @@ impl Servers {
 
     fn read_files(&self, files: &Value, folder: Option<String>) -> Result<Files, String> {
         self.run.access.require("files.read")?;
-        let root = folder.filter(|folder| !folder.is_empty()).ok_or(ext_access::NO_FOLDER)?.into();
-        let dir = files["dir"].as_str().ok_or(FORMAT_ERROR)?.to_owned();
+        let root = folder.filter(|folder| !folder.is_empty()).ok_or(baton_i18n::text(ext_access::NO_FOLDER))?.into();
+        let dir = files["dir"].as_str().ok_or(baton_i18n::text(FORMAT_ERROR))?.to_owned();
         let fallback = match &files["fallback"] {
             Value::Null => None,
-            fallback => Some(join(&dir, fallback.as_str().ok_or(FORMAT_ERROR)?)),
+            fallback => Some(join(&dir, fallback.as_str().ok_or(baton_i18n::text(FORMAT_ERROR))?)),
         };
         Ok(Files { root, dir, fallback })
     }
@@ -230,7 +230,7 @@ impl Servers {
     /// Takes in what became of a start; the answer for the script.
     pub fn started(&mut self, id: u64, result: Result<u16, String>) -> Result<u16, String> {
         // It may have been closed meanwhile.
-        let at = self.servers.iter().position(|server| server.id == id).ok_or(CLOSED_ERROR)?;
+        let at = self.servers.iter().position(|server| server.id == id).ok_or(baton_i18n::text(CLOSED_ERROR))?;
         let mut server = self.servers.remove(at);
         let port = result?;
         server.port = Some(port);
@@ -255,13 +255,13 @@ impl Servers {
 
     /// The script's answer to a request, which may be over already. After an invalid one the client gets an error.
     pub fn respond(&self, params: &Value) -> Result<(), String> {
-        let id = params["request"].as_u64().ok_or(FORMAT_ERROR)?;
+        let id = params["request"].as_u64().ok_or(baton_i18n::text(FORMAT_ERROR))?;
         let Some(client) = self.run.asked().waiting.remove(&id) else { return Ok(()) };
         let answer = match params.get("response") {
             _ if params["error"] == true => Ok(Answer::Failed),
             Some(Value::Null) => Ok(Answer::NotMine),
             Some(response) => read_response(response).map(|response| Answer::Response(Box::new(response))),
-            None => Err(FORMAT_ERROR.into()),
+            None => Err(baton_i18n::text(FORMAT_ERROR).into()),
         };
         let (answer, result) = match answer {
             Ok(answer) => (answer, Ok(())),
@@ -290,11 +290,11 @@ async fn listen(port: Option<u16>, patience: Duration) -> Result<TcpListener, St
             match TcpListener::bind(address).await {
                 Ok(listener) => return Ok(listener),
                 Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
-                Err(_) => return Err("서버를 열지 못했어요. 다른 포트로 해 보세요.".into()),
+                Err(_) => return Err(t!("Couldn't open the server. Try another port.").into()),
             }
         }
         if Instant::now() >= end {
-            return Err(format!("{} 포트는 이미 다른 프로그램이 쓰고 있어요.", address.port()));
+            return Err(t!("Port {port} is already used by another program.", port = address.port()));
         }
         sleep(BIND_AGAIN).await;
     }
@@ -353,7 +353,7 @@ impl Site {
                 Found::Nothing => {}
             }
         } else if !self.fetch {
-            let mut response = plain(StatusCode::METHOD_NOT_ALLOWED, "이 서버는 파일만 보여줘요.");
+            let mut response = plain(StatusCode::METHOD_NOT_ALLOWED, t!("This server only serves files."));
             response.headers_mut().insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
             return response;
         }
@@ -369,7 +369,7 @@ impl Site {
         {
             return file.answer(&head);
         }
-        plain(StatusCode::NOT_FOUND, "찾을 수 없어요.")
+        plain(StatusCode::NOT_FOUND, t!("Not found."))
     }
 
     async fn look_up(&self, find: impl FnOnce(&Files, &Access) -> Found + Send + 'static) -> Found {
@@ -391,9 +391,9 @@ impl Site {
             Ok(Ok(body)) => body,
             Ok(Err(status)) => {
                 discard(body).await;
-                return Some(close(plain(status, "본문을 받지 못했어요. 5 MB까지 보낼 수 있어요.")));
+                return Some(close(plain(status, t!("Couldn't receive the body. Up to 5 MB can be sent."))));
             }
-            Err(_) => return Some(close(plain(StatusCode::REQUEST_TIMEOUT, "본문이 제때 오지 않았어요."))),
+            Err(_) => return Some(close(plain(StatusCode::REQUEST_TIMEOUT, t!("The body didn't arrive in time.")))),
         };
         let answered = async {
             let _place = self.run.places.acquire().await.ok()?;
@@ -405,8 +405,8 @@ impl Site {
         match timeout_at(end, answered).await {
             Ok(Some(Answer::Response(response))) => Some(*response),
             Ok(Some(Answer::NotMine)) => None,
-            Ok(Some(Answer::Failed) | None) => Some(plain(StatusCode::INTERNAL_SERVER_ERROR, "서버에서 문제가 생겼어요.")),
-            Err(_) => Some(plain(StatusCode::GATEWAY_TIMEOUT, "서버가 제때 답하지 않았어요.")),
+            Ok(Some(Answer::Failed) | None) => Some(plain(StatusCode::INTERNAL_SERVER_ERROR, t!("Something went wrong on the server."))),
+            Err(_) => Some(plain(StatusCode::GATEWAY_TIMEOUT, t!("The server didn't answer in time."))),
         }
     }
 
@@ -451,21 +451,21 @@ fn check_sender(head: &Parts, port: u16) -> Result<String, Response<Content>> {
     // A name of another site can be made to lead to this computer, but the browser still sends that name.
     let host = only(&head.headers, &header::HOST).map(str::to_ascii_lowercase);
     let Some(host) = host.filter(|host| *host == format!("127.0.0.1:{port}") || *host == format!("localhost:{port}")) else {
-        return refuse("이 주소로는 열 수 없어요.");
+        return refuse(t!("It can't be opened at this address."));
     };
     // For proxies (`GET http://…`, `CONNECT`), or no path at all (`*`).
     if head.method == Method::CONNECT || head.uri.scheme().is_some() || head.uri.authority().is_some() || !head.uri.path().starts_with('/') {
-        return Err(close(plain(StatusCode::BAD_REQUEST, "올바르지 않은 요청이에요.")));
+        return Err(close(plain(StatusCode::BAD_REQUEST, t!("Bad request."))));
     }
     if head.headers.contains_key(header::ORIGIN) {
         if !only(&head.headers, &header::ORIGIN).is_some_and(is_local_origin) {
-            return refuse("다른 사이트에서는 열 수 없어요.");
+            return refuse(t!("It can't be opened from another site."));
         }
     } else {
         let has = |name: &str, value: &str| head.headers.get_all(name).iter().any(|one| one.as_bytes().eq_ignore_ascii_case(value.as_bytes()));
         let opens_page = head.method == Method::GET && has("sec-fetch-mode", "navigate") && has("sec-fetch-dest", "document");
         if has("sec-fetch-site", "cross-site") && !opens_page {
-            return refuse("다른 사이트에서는 열 수 없어요.");
+            return refuse(t!("It can't be opened from another site."));
         }
     }
     Ok(host)
@@ -514,38 +514,38 @@ async fn read_body(body: &mut Incoming) -> Result<Vec<u8>, StatusCode> {
 fn read_response(response: &Value) -> Result<Response<Content>, String> {
     let status = response["status"].as_u64().and_then(|status| u16::try_from(status).ok());
     let status = status.filter(|status| (200..=599).contains(status)).and_then(|status| StatusCode::from_u16(status).ok());
-    let status = status.ok_or("응답의 status는 200부터 599까지예요.")?;
+    let status = status.ok_or(t!("The response status must be between 200 and 599."))?;
     let mut answer = Response::new(Content::empty());
     *answer.status_mut() = status;
     match &response["statusText"] {
         Value::Null => {}
         text => {
-            let text = text.as_str().ok_or(FORMAT_ERROR)?;
+            let text = text.as_str().ok_or(baton_i18n::text(FORMAT_ERROR))?;
             if text.len() > MAX_HEADERS_BYTES {
-                return Err("응답의 statusText가 너무 길어요.".into());
+                return Err(t!("The response statusText is too long.").into());
             }
             if !text.is_empty() {
-                let reason = ReasonPhrase::try_from(text.to_owned()).map_err(|_| "응답의 statusText에 쓸 수 없는 글자가 있어요.")?;
+                let reason = ReasonPhrase::try_from(text.to_owned()).map_err(|_| t!("The response statusText has characters that aren't allowed."))?;
                 answer.extensions_mut().insert(reason);
             }
         }
     }
     let given = match &response["headers"] {
         Value::Null => &[][..],
-        headers => headers.as_array().ok_or(FORMAT_ERROR)?,
+        headers => headers.as_array().ok_or(baton_i18n::text(FORMAT_ERROR))?,
     };
     if given.len() > MAX_HEADERS {
-        return Err("응답 헤더는 200개까지 보낼 수 있어요.".into());
+        return Err(t!("A response can have up to 200 headers.").into());
     }
     let mut size = 0;
     for pair in given {
-        let (Some(name), Some(value), None) = (pair[0].as_str(), pair[1].as_str(), pair.get(2)) else { return Err(FORMAT_ERROR.into()) };
+        let (Some(name), Some(value), None) = (pair[0].as_str(), pair[1].as_str(), pair.get(2)) else { return Err(baton_i18n::text(FORMAT_ERROR).into()) };
         size += name.len() + value.len();
         if size > MAX_HEADERS_BYTES {
-            return Err("응답 헤더가 64 KB를 넘어요.".into());
+            return Err(t!("The response headers are larger than 64 KB.").into());
         }
-        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| "응답 헤더의 이름이 올바르지 않아요.")?;
-        let value = HeaderValue::from_bytes(value.as_bytes()).map_err(|_| format!("응답 헤더의 값이 올바르지 않아요: {name}"))?;
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| t!("A response header name isn't valid."))?;
+        let value = HeaderValue::from_bytes(value.as_bytes()).map_err(|_| t!("A response header value isn't valid: {name}", name))?;
         // Those of the connection and the length are up to us; two lengths could make one answer look like two.
         if !is_forbidden_header(name.as_str()) {
             answer.headers_mut().append(name, value);
@@ -559,18 +559,18 @@ fn read_response(response: &Value) -> Result<Response<Content>, String> {
 }
 
 fn read_response_body(body: &Value) -> Result<Vec<u8>, String> {
-    let too_large = || Err("응답 본문은 5 MB까지예요.".into());
+    let too_large = || Err(t!("The response body can be up to 5 MB.").into());
     if body.is_null() {
         return Ok(Vec::new());
     }
     if let Some(text) = body["text"].as_str() {
         return if text.len() > MAX_BODY_BYTES { too_large() } else { Ok(text.into()) };
     }
-    let text = body["base64"].as_str().ok_or(FORMAT_ERROR)?;
+    let text = body["base64"].as_str().ok_or(baton_i18n::text(FORMAT_ERROR))?;
     if text.len() > MAX_BODY_BYTES.div_ceil(3) * 4 {
         return too_large();
     }
-    let bytes = STANDARD.decode(text).map_err(|_| FORMAT_ERROR)?;
+    let bytes = STANDARD.decode(text).map_err(|_| baton_i18n::text(FORMAT_ERROR))?;
     if bytes.len() > MAX_BODY_BYTES { too_large() } else { Ok(bytes) }
 }
 
@@ -600,7 +600,7 @@ fn to_folder(head: &Parts) -> Response<Content> {
     // The path has been found, so it has no empty part: it can't start with `//`, which would be another host.
     let query = head.uri.query().map(|query| format!("?{query}")).unwrap_or_default();
     let Ok(target) = HeaderValue::from_str(&format!("{}/{query}", head.uri.path())) else {
-        return plain(StatusCode::NOT_FOUND, "찾을 수 없어요.");
+        return plain(StatusCode::NOT_FOUND, t!("Not found."));
     };
     let mut response = plain(StatusCode::PERMANENT_REDIRECT, "");
     response.headers_mut().insert(header::LOCATION, target);
@@ -631,7 +631,7 @@ fn join(dir: &str, path: &str) -> String {
 impl Files {
     /// Fixes where the folder really is, and checks the paths. What doesn't exist yet may still be made. Blocks.
     fn locate(mut self) -> Result<Self, String> {
-        self.root = fs::canonicalize(&self.root).map_err(|_| "작업 폴더를 찾을 수 없어요.")?;
+        self.root = fs::canonicalize(&self.root).map_err(|_| t!("Couldn't find the workspace folder."))?;
         if !self.dir.is_empty() {
             ext_access::check_place(&self.root, &self.dir)?;
         }
@@ -724,7 +724,7 @@ impl Opened {
                 *response.status_mut() = StatusCode::PARTIAL_CONTENT;
             }
             Range::Outside => {
-                let mut response = plain(StatusCode::RANGE_NOT_SATISFIABLE, "파일에 없는 범위예요.");
+                let mut response = plain(StatusCode::RANGE_NOT_SATISFIABLE, t!("The range isn't in the file."));
                 response.headers_mut().insert(header::CONTENT_RANGE, content_range(&format!("*/{}", self.len)));
                 return response;
             }

@@ -351,7 +351,7 @@ impl ExtForm {
     fn select_field(&self, field: &SelectField, cx: &mut Context<Self>) -> AnyElement {
         let value = self.part.value(&field.id, cx);
         let value = value.as_ref().and_then(|value| value.as_str()).unwrap_or_default().to_owned();
-        let shown = field.options.iter().find(|choice| choice.value == value).map_or("항목이 없어요", label_of).to_owned();
+        let shown = field.options.iter().find(|choice| choice.value == value).map_or(t!("No options"), label_of).to_owned();
         let name = name_of(field.label.as_ref(), &field.id);
         let (this, id, options, change) = (cx.entity().downgrade(), field.id.clone(), field.options.clone(), field.change.clone());
         let select = Button::new(SharedString::from(format!("ext-select-{id}")))
@@ -514,8 +514,8 @@ mod tests {
             { "type": "note", "text": "한 줄\n두 줄", "tone": "warn" },
             { "type": "slider", "id": "later" },
         ], "buttons": [
-            { "label": "저장", "command": "save", "primary": true },
-            { "label": "지우기", "command": "remove", "danger": true, "disabled": true },
+            { "label": "Save", "command": "save", "primary": true },
+            { "label": "Clear", "command": "remove", "danger": true, "disabled": true },
         ] })
     }
 
@@ -652,7 +652,7 @@ mod tests {
     #[gpui::test]
     fn a_password_and_doubled_ids(cx: &mut TestAppContext) {
         let fields = json!([
-            { "type": "text", "id": "key", "label": "비밀번호", "password": true, "multiline": true, "value": "a\tb" },
+            { "type": "text", "id": "key", "label": "Password", "password": true, "multiline": true, "value": "a\tb" },
             { "type": "text", "id": "key", "value": "second" },
             { "type": "text", "value": "no id" },
         ]);

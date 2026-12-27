@@ -321,9 +321,9 @@ impl Mode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Light => "라이트",
-            Self::Dark => "다크",
-            Self::System => "자동(시스템)",
+            Self::Light => t!("Light"),
+            Self::Dark => t!("Dark"),
+            Self::System => t!("System"),
         }
     }
 }

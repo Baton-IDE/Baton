@@ -148,24 +148,24 @@ fn import(frame: &Entity<Frame>, folder: String, window: &mut Window, cx: &mut A
 pub fn card(frame: &Entity<Frame>, cx: &App) -> Option<impl IntoElement + use<>> {
     let offer = frame.read(cx).import_offer.clone();
     let (folder, count, running) = offer.read(cx).offered(cx)?;
-    let title = format!("기존 Baton에서 쓰던 대화 {count}개가 이 폴더에 있어요.");
+    let title = tn!(count, "This folder has {n} chat from the previous Baton.", "This folder has {n} chats from the previous Baton.");
     let (frame, closed) = (frame.clone(), folder.clone());
     let go = banner_button("import-offer-go")
         .debug_selector(|| "import-offer-go".into())
         .primary()
         .disabled(running)
-        .label(if running { "가져오는 중…" } else { "가져오기" })
+        .label(if running { t!("Importing…") } else { t!("Import") })
         .on_click(move |_, window, cx| import(&frame, folder.clone(), window, cx));
     let close = banner_button("import-offer-close")
         .debug_selector(|| "import-offer-close".into())
         .disabled(running)
-        .label("닫기")
+        .label(t!("Close"))
         .on_click(move |_, _, cx| {
             mark_handled(std::slice::from_ref(&closed), cx);
             offer.update(cx, |_, cx| cx.notify());
         });
     let actions = h_flex().flex_wrap().gap(px(6.)).child(go).child(close);
-    let text = banner_text(title, "원본은 그대로 두고 복사해요.", cx).min_w(px(180.));
+    let text = banner_text(title, t!("This makes copies; the originals stay as they are."), cx).min_w(px(180.));
     Some(banner(cx).debug_selector(|| "import-offer".into()).flex_none().child(text).child(actions))
 }
 

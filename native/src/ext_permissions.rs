@@ -27,28 +27,28 @@ struct Kind {
 
 /// Every permission, in the order they are shown.
 const KINDS: &[Kind] = &[
-    Kind { id: "files.read", icon: IconName::FileText, words: "이 폴더의 파일을 읽어요", risky: false },
-    Kind { id: "files.write", icon: IconName::FilePen, words: "이 폴더의 파일을 만들고 바꾸고 휴지통으로 보내요", risky: true },
-    Kind { id: "git.read", icon: IconName::GitBranch, words: "Git 상태와 기록, 변경 내용을 읽어요", risky: false },
-    Kind { id: "history.read", icon: IconName::Clock, words: "파일 수정 기록을 읽어요", risky: false },
-    Kind { id: "editor.active", icon: IconName::Eye, words: "지금 보는 파일의 이름을 알아요", risky: false },
-    Kind { id: "http", icon: IconName::Globe, words: "인터넷으로 요청을 보내요", risky: true },
-    Kind { id: "socket", icon: IconName::Plug, words: "서버에 직접 연결해요(데이터베이스 등)", risky: true },
-    Kind { id: "ipc", icon: IconName::Cable, words: "이 컴퓨터에 켜진 앱과 연결해요", risky: false },
-    Kind { id: "server", icon: IconName::Server, words: "이 컴퓨터에서만 열리는 웹 서버를 켜요", risky: false },
-    Kind { id: "secrets", icon: IconName::Key, words: "비밀번호를 보관하고 요청에 넣어요", risky: false },
-    Kind { id: "secrets.read", icon: IconName::KeyRound, words: "보관한 비밀번호의 내용을 읽어요", risky: true },
-    Kind { id: "background", icon: IconName::Power, words: "Baton이 켜져 있는 동안 계속 동작해요", risky: false },
+    Kind { id: "files.read", icon: IconName::FileText, words: mark!("Read files in this folder"), risky: false },
+    Kind { id: "files.write", icon: IconName::FilePen, words: mark!("Create, change, and trash files in this folder"), risky: true },
+    Kind { id: "git.read", icon: IconName::GitBranch, words: mark!("Read Git status, history, and changes"), risky: false },
+    Kind { id: "history.read", icon: IconName::Clock, words: mark!("Read the file edit history"), risky: false },
+    Kind { id: "editor.active", icon: IconName::Eye, words: mark!("See the name of the file you're viewing"), risky: false },
+    Kind { id: "http", icon: IconName::Globe, words: mark!("Send requests over the internet"), risky: true },
+    Kind { id: "socket", icon: IconName::Plug, words: mark!("Connect directly to servers (such as databases)"), risky: true },
+    Kind { id: "ipc", icon: IconName::Cable, words: mark!("Connect to apps running on this computer"), risky: false },
+    Kind { id: "server", icon: IconName::Server, words: mark!("Run a web server only this computer can open"), risky: false },
+    Kind { id: "secrets", icon: IconName::Key, words: mark!("Store passwords and add them to requests"), risky: false },
+    Kind { id: "secrets.read", icon: IconName::KeyRound, words: mark!("Read stored passwords"), risky: true },
+    Kind { id: "background", icon: IconName::Power, words: mark!("Keep running while Baton is open"), risky: false },
 ];
 
-const ALL_FILES: &str = "모든 파일";
+const ALL_FILES: &str = mark!("All files");
 /// For `ask` among the addresses of `http` and `socket`.
-const ASKS: &str = "입력한 주소: 새 주소마다 물어봐요";
+const ASKS: &str = mark!("Addresses you enter: asks for each new one");
 /// Said where something of the folder can be read and requests can be sent.
-const LEAKS: &str = "파일 내용을 밖으로 보낼 수 있어요.";
-/// What "이 폴더" in the rows means. Said once wherever they are shown.
-const EVERYWHERE: &str = "Baton에서 여는 모든 폴더에 적용돼요. 비밀번호 파일(.env 등)은 읽지 못해요.";
-const LATER: &str = "나중에 확장 페이지에서 바꿀 수 있어요.";
+const LEAKS: &str = mark!("It could send file contents elsewhere.");
+/// What "this folder" in the rows means. Said once wherever they are shown.
+const EVERYWHERE: &str = mark!("Applies to every folder you open in Baton. Password files (such as .env) can't be read.");
+const LATER: &str = mark!("You can change this later on the extension page.");
 /// How many paths a row shows, and how many letters of them; at least one path is shown in full.
 const MAX_PATHS: usize = 4;
 const MAX_LETTERS: usize = 160;
@@ -81,7 +81,7 @@ pub fn rows(permissions: &Permissions) -> Vec<Row> {
         }
         let part = Permissions::read_granted(&Map::from_iter([(id.clone(), value)]));
         let (icon, risky) = kind.map_or((IconName::TriangleAlert, true), |kind| (kind.icon, kind.risky));
-        let words = kind.map_or_else(|| id.clone().into(), |kind| kind.words.into());
+        let words = kind.map_or_else(|| id.clone().into(), |kind| baton_i18n::text(kind.words).into());
         Row { id, icon, words, risky, paths, asks, part }
     };
     known.into_iter().chain(unknown).map(row).collect()
@@ -115,13 +115,13 @@ pub fn warning(prefix: &str, permissions: &Permissions, cx: &App) -> Option<Div>
             .text_size(text(12.5))
             .text_color(tokens(cx).warn)
             .child(div().flex_none().child(icon))
-            .child(div().flex_1().min_w_0().child(LEAKS))
+            .child(div().flex_1().min_w_0().child(baton_i18n::text(LEAKS)))
     })
 }
 
-/// What "이 폴더" means, if one of the rows says it or means it.
+/// What "this folder" means, if one of the rows says it or means it.
 pub fn everywhere(permissions: &Permissions) -> Option<&'static str> {
-    (reads(permissions) || !permissions.files_write.is_empty()).then_some(EVERYWHERE)
+    (reads(permissions) || !permissions.files_write.is_empty()).then(|| baton_i18n::text(EVERYWHERE))
 }
 
 /// `**`, also when it is written in another way.
@@ -141,7 +141,7 @@ fn paths(list: &[String]) -> Paths {
     if list.is_empty() {
         return Paths::None;
     }
-    // Among others it must not get lost in "외 N개".
+    // Among others it must not get lost in "+N more".
     if list.iter().any(|path| is_everything(path)) {
         return Paths::All;
     }
@@ -161,7 +161,7 @@ pub fn row_view(prefix: &str, row: &Row, note: Option<&'static str>, end: Option
     let small = || div().text_size(text(11.5)).text_color(t.text_2);
     let paths = match paths(&row.paths) {
         Paths::None => None,
-        Paths::All => Some(small().child(ALL_FILES).into_any_element()),
+        Paths::All => Some(small().child(baton_i18n::text(ALL_FILES)).into_any_element()),
         Paths::Some { shown, more } => {
             let selector = format!("{prefix}paths-{}", row.id);
             let all: SharedString = row.paths.join("\n").into();
@@ -172,13 +172,13 @@ pub fn row_view(prefix: &str, row: &Row, note: Option<&'static str>, end: Option
                 .flex_wrap()
                 .gap_x(px(6.))
                 .child(div().min_w_0().max_w_full().font_family(MONO_FONT).child(shown))
-                .when(more > 0, |line| line.child(div().flex_none().child(format!("외 {more}개"))).tooltip(tip(all)));
+                .when(more > 0, |line| line.child(div().flex_none().child(t!("+{more} more", more))).tooltip(tip(all)));
             Some(line.into_any_element())
         }
     };
     let asks = row.asks.then(|| {
         let selector = format!("{prefix}asks-{}", row.id);
-        small().debug_selector(move || selector.clone()).child(ASKS)
+        small().debug_selector(move || selector.clone()).child(baton_i18n::text(ASKS))
     });
     let selector = format!("{prefix}permission-{}", row.id);
     div()
@@ -231,7 +231,7 @@ impl Question {
     pub fn ask(self, on_ok: impl Fn(&mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
         let Self { title, mut lines, wanted, has, ok } = self;
         if !wanted.is_empty() {
-            lines.extend(everywhere(&wanted).into_iter().chain([LATER]).map(str::to_owned));
+            lines.extend(everywhere(&wanted).into_iter().chain([baton_i18n::text(LATER)]).map(str::to_owned));
         }
         // Not again for one that could do it before.
         let all = if leaks(&has) { Permissions::default() } else { has.with(&wanted) };
@@ -248,7 +248,7 @@ impl Question {
                     .when(!wanted.is_empty(), |dialog| dialog.child(list("ask-", &wanted, cx).children(warning("ask-", &all, cx))))
                     .confirm()
                     .ok_text(ok)
-                    .cancel_text("취소")
+                    .cancel_text(t!("Cancel"))
                     .on_ok(move |_, window, cx| {
                         on_ok(window, cx);
                         true

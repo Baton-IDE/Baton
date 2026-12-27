@@ -449,9 +449,9 @@ fn editor_context_menu(
     cx: &App,
 ) -> NativeMenu {
     let menu = spelling_context_menu(menu, state.context_menu_misspelling(cx).as_ref());
-    let mut menu = menu.menu("선택한 코드를 채팅으로 보내기", Box::new(SendToChat));
+    let mut menu = menu.menu(t!("Send selection to chat"), Box::new(SendToChat));
     if in_change {
-        menu = menu.menu("이 변경 되돌리기", Box::new(RevertChange));
+        menu = menu.menu(t!("Revert this change"), Box::new(RevertChange));
     }
     let menu = servers::context_menu(menu.separator(), servers, cx);
     default_context_menu(menu, state.context_menu_capabilities())
@@ -1278,14 +1278,14 @@ impl CodeView {
                     .flex_wrap()
                     .justify_end()
                     .gap(px(8.))
-                    .child(button("close-cancel", "취소", Answer::Stay))
-                    .child(button("close-discard", "저장하지 않고 닫기", Answer::Discard).danger())
-                    .child(button("close-save", "저장하고 닫기", Answer::Save).primary());
+                    .child(button("close-cancel", t!("Cancel"), Answer::Stay))
+                    .child(button("close-discard", t!("Don't save"), Answer::Discard).danger())
+                    .child(button("close-save", t!("Save and close"), Answer::Save).primary());
                 let (entered, closed) = (view.clone(), view.clone());
                 dialog
                     .centered()
-                    .title("저장하지 않은 변경이 있어요")
-                    .description(format!("'{name}'에서 고친 내용을 저장할까요?"))
+                    .title(t!("Unsaved changes"))
+                    .description(t!("Do you want to save the changes to “{name}”?", name))
                     .footer(buttons)
                     .on_ok(move |_, window, cx| {
                         let _ = entered.update(cx, |this, cx| this.answer_close(id, Answer::Save, window, cx));
@@ -1568,7 +1568,7 @@ impl CodeView {
         };
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_secs() as i64);
         let line = if buffer.dirty { None } else { blame_line(hunks, buffer.line + 1, now) };
-        Some(line.unwrap_or_else(|| "아직 커밋하지 않은 줄이에요".into()))
+        Some(line.unwrap_or_else(|| t!("Not committed yet").into()))
     }
 
     fn read_diff(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1895,9 +1895,9 @@ impl CodeView {
         let id = buffer.id;
         let total = buffer.hunks.len();
         let kind_label = match hunk.mark.kind {
-            MarkKind::Added => "추가됨",
-            MarkKind::Modified => "수정됨",
-            MarkKind::Deleted => "삭제됨",
+            MarkKind::Added => t!("Added"),
+            MarkKind::Modified => t!("Modified"),
+            MarkKind::Deleted => t!("Deleted"),
         };
         let summary = format!("{kind_label} · {}/{total}", popover.hunk_index + 1);
         let revert_rows = hunk.mark.rows.clone();
@@ -1923,18 +1923,18 @@ impl CodeView {
                     .items_center()
                     .gap(px(2.))
                     .child(
-                        nav_button("hunk-prev", IconName::ArrowUp, "이전 변경", cx)
+                        nav_button("hunk-prev", IconName::ArrowUp, t!("Previous change"), cx)
                             .on_click(cx.listener(move |this, _, window, cx| this.step_hunk_popover(id, false, window, cx))),
                     )
                     .child(
-                        nav_button("hunk-next", IconName::ArrowDown, "다음 변경", cx)
+                        nav_button("hunk-next", IconName::ArrowDown, t!("Next change"), cx)
                             .on_click(cx.listener(move |this, _, window, cx| this.step_hunk_popover(id, true, window, cx))),
                     )
                     .child(
                         Button::new("hunk-revert")
                             .debug_selector(|| "hunk-revert".into())
                             .xsmall()
-                            .label("되돌리기")
+                            .label(t!("Revert"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.revert_in(id, Some(vec![revert_rows.clone()]), window, cx);
                             })),
@@ -1947,7 +1947,7 @@ impl CodeView {
                 .py(px(8.))
                 .text_size(text(12.))
                 .text_color(t.muted)
-                .child("새로 추가된 줄이에요")
+                .child(t!("Newly added lines"))
                 .into_any_element()
         } else {
             let old_text = code_text::hunk_old_text(base, hunk);
@@ -2019,8 +2019,8 @@ impl CodeView {
         let (dir, name) = doc.path.rsplit_once('/').map_or(("", &*doc.path), |(dir, name)| (dir, name));
         let note = match &doc.kind {
             DocKind::File | DocKind::Extension | DocKind::ExtView { .. } => None,
-            DocKind::Diff { staged: true } => Some("스테이지한 변경".to_owned()),
-            DocKind::Diff { staged: false } => Some("변경".to_owned()),
+            DocKind::Diff { staged: true } => Some(t!("Staged changes").to_owned()),
+            DocKind::Diff { staged: false } => Some(tc!("diff", "Changes").to_owned()),
             DocKind::Commit { hash, .. } => Some(hash.chars().take(7).collect()),
         };
         let path = div()
@@ -2054,14 +2054,14 @@ impl CodeView {
             let mut list = Vec::new();
             if let Some((id, true)) = file_info {
                 list.push(
-                    button("code-previous", IconName::ArrowUp, "이전 변경", cx).on_click(cx.listener(
+                    button("code-previous", IconName::ArrowUp, t!("Previous change"), cx).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.jump_change_in(id, false, cx);
                         },
                     )),
                 );
                 list.push(
-                    button("code-next", IconName::ArrowDown, "다음 변경", cx).on_click(cx.listener(
+                    button("code-next", IconName::ArrowDown, t!("Next change"), cx).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.jump_change_in(id, true, cx);
                         },
@@ -2070,26 +2070,26 @@ impl CodeView {
             }
             let wrap_path = doc.path.clone();
             list.extend([
-                button("code-compare", IconName::FileDiff, "변경 비교", cx).on_click(open(Doc::diff(&*doc.path, false))),
-                button("code-blame", IconName::User, "작성자 보기", cx)
+                button("code-compare", IconName::FileDiff, t!("Compare changes"), cx).on_click(open(Doc::diff(&*doc.path, false))),
+                button("code-blame", IconName::User, t!("Show blame"), cx)
                     .selected(self.blame)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_blame(window, cx))),
-                button("code-wrap", IconName::TextWrap, "자동 줄바꿈", cx)
+                button("code-wrap", IconName::TextWrap, t!("Word wrap"), cx)
                     .selected(wrap)
                     .on_click(cx.listener(move |this, _, window, cx| this.toggle_wrap_for_path(&wrap_path, window, cx))),
             ]);
             list
         } else {
             let (icon, label) =
-                if self.split { (IconName::Rows2, "한 줄로 보기") } else { (IconName::Columns2, "나란히 보기") };
-            let prev = button("code-previous", IconName::ArrowUp, "이전 변경", cx).on_click(cx.listener(
+                if self.split { (IconName::Rows2, t!("Inline view")) } else { (IconName::Columns2, t!("Side by side")) };
+            let prev = button("code-previous", IconName::ArrowUp, t!("Previous change"), cx).on_click(cx.listener(
                 move |this, _, _, cx| {
                     if let Some(at) = diff_at {
                         this.step_change_in(at, false, cx);
                     }
                 },
             ));
-            let next = button("code-next", IconName::ArrowDown, "다음 변경", cx).on_click(cx.listener(
+            let next = button("code-next", IconName::ArrowDown, t!("Next change"), cx).on_click(cx.listener(
                 move |this, _, _, cx| {
                     if let Some(at) = diff_at {
                         this.step_change_in(at, true, cx);
@@ -2100,11 +2100,11 @@ impl CodeView {
                 prev,
                 next,
                 button("code-split", icon, label, cx).on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
-                button("code-open", IconName::File, "파일 열기", cx).on_click(open(Doc::file(&*doc.path))),
+                button("code-open", IconName::File, t!("Open file"), cx).on_click(open(Doc::file(&*doc.path))),
             ]
         };
         let revealed = doc.path.clone();
-        let reveal = button("code-reveal", IconName::FolderOpen, "익스플로러에서 보기", cx).on_click(cx.listener(
+        let reveal = button("code-reveal", IconName::FolderOpen, t!("Reveal in Explorer view"), cx).on_click(cx.listener(
             move |this, _, _, cx| this.code.update(cx, |code, cx| code.reveal_in_tree(&revealed, cx)),
         ));
         let blame = blame.map(|blame| div().min_w_0().max_w(relative(0.5)).truncate().text_color(t.muted).child(blame));
@@ -2131,18 +2131,18 @@ impl CodeView {
         let button = |name: &'static str, label| Button::new(name).debug_selector(move || name.into()).xsmall().label(label);
         let (message, buttons) = match bar {
             Bar::Conflict => (
-                "디스크에서 바뀐 파일이에요",
+                t!("This file changed on disk"),
                 vec![
-                    button("code-reload", "디스크 내용 불러오기")
+                    button("code-reload", t!("Reload from disk"))
                         .on_click(cx.listener(move |this, _, window, cx| this.read(id, true, window, cx))),
-                    button("code-overwrite", "내 내용으로 덮어쓰기")
+                    button("code-overwrite", t!("Overwrite"))
                         .on_click(cx.listener(move |this, _, window, cx| this.save(id, true, window, cx))),
                 ],
             ),
             Bar::Deleted => (
-                "삭제된 파일이에요",
+                t!("This file was deleted"),
                 vec![
-                    button("code-restore", "다시 저장하기")
+                    button("code-restore", t!("Save it again"))
                         .on_click(cx.listener(move |this, _, window, cx| this.save(id, true, window, cx))),
                 ],
             ),
@@ -2871,16 +2871,16 @@ mod tests {
             })
         };
         w.open(Doc::diff("a.txt", true), None);
-        assert_eq!(shown(&mut w), "바뀐 내용이 없어요");
+        assert_eq!(shown(&mut w), "There are no changes");
         folder.git(&["add", "a.txt"]);
         w.disk_changed(&folder);
         assert_eq!(shown(&mut w), "+1 -1");
         w.click("code-split");
         w.click("code-next");
         w.open(Doc::diff("a.txt", false), None);
-        assert_eq!(shown(&mut w), "바뀐 내용이 없어요");
+        assert_eq!(shown(&mut w), "There are no changes");
         w.open(Doc::diff("b.bin", false), None);
-        assert_eq!(shown(&mut w), "바이너리 파일은 비교할 수 없어요");
+        assert_eq!(shown(&mut w), "Binary files can't be compared");
         w.open(Doc::commit("a.txt", folder.read(".git/refs/heads/main").trim(), None), None);
         assert_eq!(shown(&mut w), "+2 -0");
 
@@ -2892,11 +2892,11 @@ mod tests {
         let blame = |w: &mut Window| {
             w.view.read_with(w.cx, |view, cx| view.blame_text(&view.buffers[view.front_buffer(cx).unwrap()])).unwrap()
         };
-        assert_eq!(blame(&mut w), "t · 방금 · First");
+        assert_eq!(blame(&mut w), "t · now · First");
         w.cx.simulate_input("x");
         w.wait(MARKS_DELAY * 2);
         assert_eq!(w.marks(), [Mark { rows: 0..1, kind: MarkKind::Modified }]);
-        assert_eq!(blame(&mut w), "아직 커밋하지 않은 줄이에요");
+        assert_eq!(blame(&mut w), "Not committed yet");
     }
 
     #[gpui::test]
@@ -3575,7 +3575,7 @@ mod tests {
         w.cx.run_until_parked();
         assert_eq!(
             received.borrow().as_slice(),
-            ["`src/a.rs` 2번째 줄\n```rust\nfn b() {}\n```"]
+            ["`src/a.rs` line 2\n```rust\nfn b() {}\n```"]
         );
 
         // Selection sends selected range with line numbers; palette event works too.
@@ -3586,7 +3586,7 @@ mod tests {
         w.cx.run_until_parked();
         assert_eq!(
             received.borrow().last().unwrap(),
-            "`src/a.rs` 1-2번째 줄\n```rust\nfn a() {}\nfn b() {}\n```"
+            "`src/a.rs` lines 1-2\n```rust\nfn a() {}\nfn b() {}\n```"
         );
     }
 }

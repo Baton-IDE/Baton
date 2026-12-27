@@ -11,7 +11,7 @@ use lsp_types::Uri;
 /// Converts a filesystem path into a percent-encoded `file://` [`Uri`].
 pub fn path_to_uri(path: &Path) -> Result<Uri, String> {
     let raw = path_str_to_uri_for(&path.to_string_lossy(), cfg!(windows));
-    Uri::from_str(&raw).map_err(|err| format!("파일 URI를 만들지 못했어요: {err}"))
+    Uri::from_str(&raw).map_err(|err| t!("Couldn't create the file URI: {err}", err))
 }
 
 /// Converts a `file://` [`Uri`] back to a local filesystem [`PathBuf`].

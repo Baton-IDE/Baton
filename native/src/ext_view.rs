@@ -26,7 +26,7 @@ use crate::{
     theme::{Tokens, text, tokens},
 };
 
-const UNKNOWN_BODY_TEXT: &str = "이 버전의 Baton에서는 볼 수 없는 화면이에요. Baton을 업데이트해 주세요.";
+const UNKNOWN_BODY_TEXT: &str = mark!("This version of Baton can't show this view. Update Baton.");
 
 /// Registers the keys of lists and forms.
 pub fn bind_keys(cx: &mut App) {
@@ -577,13 +577,13 @@ impl ExtView {
         let restart = Button::new("ext-view-restart")
             .debug_selector(|| "ext-view-restart".into())
             .xsmall()
-            .label("다시 시작")
+            .label(t!("Restart"))
             .on_click(move |_, _, cx| host.update(cx, |host, cx| host.restart(&ext, cx)));
         let blocked_note = blocked.then(|| {
             div()
                 .text_size(text(11.5))
                 .text_color(t.muted)
-                .child("반복해서 중지되어 자동 시작을 멈췄어요.")
+                .child(t!("Automatic start is off because it kept stopping."))
         });
         div()
             .debug_selector(|| "ext-view-failed".into())
@@ -646,7 +646,7 @@ impl ExtView {
             Body::Loading { text } => middle()
                 .debug_selector(|| "ext-view-loading".into())
                 .child(Spinner::new().small())
-                .child(empty_page(text.clone().unwrap_or_else(|| "불러오는 중...".into()), t))
+                .child(empty_page(text.clone().unwrap_or_else(|| t!("Loading…").into()), t))
                 .into_any_element(),
             _ => match self.parts.get(&path) {
                 Some(shown) => div()
@@ -657,7 +657,7 @@ impl ExtView {
                     .into_any_element(),
                 None => middle()
                     .debug_selector(|| "ext-view-unknown".into())
-                    .child(empty_page(UNKNOWN_BODY_TEXT, t))
+                    .child(empty_page(baton_i18n::text(UNKNOWN_BODY_TEXT), t))
                     .into_any_element(),
             },
         }
@@ -681,7 +681,7 @@ impl ExtView {
                 let retry = Button::new("ext-page-retry")
                     .debug_selector(|| "ext-page-retry".into())
                     .xsmall()
-                    .label("다시 시도")
+                    .label(t!("Try again"))
                     .on_click(move |_, _, cx| host.update(cx, |host, cx| host.retry_page(&ext, &view, &key, cx)));
                 return div()
                     .flex()
@@ -694,9 +694,9 @@ impl ExtView {
                     .into_any_element();
             }
             if snap.loading || matches!(state, ExtState::Starting) {
-                return note("불러오는 중...", t.muted).into_any_element();
+                return note(t!("Loading…"), t.muted).into_any_element();
             }
-            return empty_page("표시할 내용이 없어요.", t).flex_1().size_full().p(px(16.)).into_any_element();
+            return empty_page(t!("No content to show."), t).flex_1().size_full().p(px(16.)).into_any_element();
         };
 
         div()

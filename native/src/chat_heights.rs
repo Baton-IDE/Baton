@@ -966,7 +966,8 @@ mod tests {
                 Some((Row::Answer(ix), Some(&item), RowContext::default()))
             })
         };
-        assert!(estimate());
+        // About a millisecond at a time, which a busy computer may need more of.
+        while !estimate() {}
         let one = heights.heights()[0];
         assert_eq!(heights.heights(), [one; 3]);
         assert_eq!(heights.content_size().height, px(one * 3. + 20.));
@@ -983,7 +984,7 @@ mod tests {
         assert_eq!(read.get(), count);
         // Rows around replaced ones keep what is known.
         heights.splice(1..2, 2);
-        assert!(estimate());
+        while !estimate() {}
         assert_eq!(heights.heights(), [narrow[1]; 4]);
     }
 }

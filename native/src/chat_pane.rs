@@ -7,7 +7,7 @@ use std::{
 };
 
 use baton_model::{
-    Attachment, Changes, ChatItem, DELIVERED_TAG, ItemChange, NoticeTone, PlanEntry, Session, TaskInfo, Turn,
+    Attachment, Changes, ChatItem, is_delivered_tag, ItemChange, NoticeTone, PlanEntry, Session, TaskInfo, Turn,
     group_turns, regroup_from, session_key,
 };
 use gpui::{prelude::*, *};
@@ -91,8 +91,8 @@ impl Render for RunningHead {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let label = match self.started {
-            Some(started) => format!("작업 중 · {}", duration_label(now_ms().saturating_sub(started))),
-            None => "작업 중".into(),
+            Some(started) => t!("Working · {duration}", duration = duration_label(now_ms().saturating_sub(started))),
+            None => t!("Working").into(),
         };
         h_flex()
             .items_center()
@@ -132,7 +132,7 @@ pub struct ChatPane {
     /// What the user opened or closed: processes by turn key; steps, thoughts and summaries by item.
     open_turns: HashMap<String, bool>,
     open_items: HashMap<usize, bool>,
-    /// Contents of expanded tool calls by item, and how often "더 보기" was pressed.
+    /// Contents of expanded tool calls by item, and how often "Show more" was pressed.
     details: HashMap<usize, Rc<Details>>,
     levels: HashMap<usize, usize>,
     /// The ids of the tasks under each turn, and the cards showing them by turn key. A card is kept
@@ -347,7 +347,7 @@ impl ChatPane {
             ItemChange::One(ix) if matches!(session.items.get(ix), Some(ChatItem::Tool { .. })) => {
                 let turn = self.turns.partition_point(|turn| turn.end <= ix);
                 self.turns.get(turn).is_some_and(|turn| {
-                    matches!(turn.user_item(&session.items), Some(ChatItem::User { tag: Some(tag), .. }) if tag == DELIVERED_TAG)
+                    matches!(turn.user_item(&session.items), Some(ChatItem::User { tag: Some(tag), .. }) if is_delivered_tag(tag))
                 })
             }
             _ => false,
@@ -716,7 +716,7 @@ impl ChatPane {
                     .zip(text)
                     .map(|(ix, text)| self.render_answer(ix, &text, t + 1 == self.turns.len() && !self.running, cx)),
                 Row::Notice(_, ix) => session.items.get(ix).map(|item| self.render_notice(ix, item, cx)),
-                Row::Typing(_) => Some(div().text_size(crate::theme::text(13.)).text_color(t_tok.muted).child("응답 중…").into_any_element()),
+                Row::Typing(_) => Some(div().text_size(crate::theme::text(13.)).text_color(t_tok.muted).child(t!("Responding…")).into_any_element()),
                 Row::Pending => Some(self.pending.clone().into_any_element()),
             }
         };
@@ -838,7 +838,7 @@ impl ChatPane {
                             .opacity(0.)
                             .group_hover(group, |s| s.opacity(1.))
                             .text_color(t.muted)
-                            .child(Clipboard::new(("copy-user", ix)).small().tooltip("복사").value(text.clone())),
+                            .child(Clipboard::new(("copy-user", ix)).small().tooltip(t!("Copy")).value(text.clone())),
                     )
                     .into_any_element()
             }
@@ -859,11 +859,11 @@ impl ChatPane {
         let running = status == "in_progress";
         let failed = status == "failed";
         let label = match (status.as_str(), error) {
-            ("in_progress", _) => "대화가 길어져서 앞부분을 요약하는 중…".into(),
-            ("completed", _) => "대화가 길어져서 앞부분을 요약했어요".into(),
-            ("cancelled", _) => "요약을 중단했어요".into(),
-            (_, Some(error)) => format!("앞부분을 요약하지 못했어요: {error}"),
-            _ => "앞부분을 요약하지 못했어요".into(),
+            ("in_progress", _) => t!("This chat is long, summarizing the earlier part…").into(),
+            ("completed", _) => t!("This chat got long, so the earlier part was summarized").into(),
+            ("cancelled", _) => t!("Summarizing was stopped").into(),
+            (_, Some(error)) => t!("Couldn't summarize the earlier part: {error}", error),
+            _ => t!("Couldn't summarize the earlier part").into(),
         };
         let can_open = !summary.trim().is_empty();
         let open = can_open && self.open_items.get(&ix) == Some(&true);
@@ -939,7 +939,7 @@ impl ChatPane {
         let head = match (running, &self.running_head) {
             (true, Some(running_head)) => head.child(running_head.clone()),
             _ => head.child(Icon::new(IconName::Atom).size(px(15.)).flex_none()).child(
-                took.map_or_else(|| "작업 과정".to_owned(), |ms| format!("{} 동안 작업", duration_label(ms))),
+                took.map_or_else(|| t!("Work steps").to_owned(), |ms| t!("Worked for {duration}", duration = duration_label(ms))),
             ),
         };
         h_flex().child(head.child(chevron(open))).into_any_element()
@@ -981,7 +981,7 @@ impl ChatPane {
                     .hover(|s| s.text_color(t.text_2))
                     .cursor_pointer()
                     .child(Icon::new(IconName::Atom).size(px(15.)).flex_none())
-                    .child(div().flex_none().text_color(t.text_2).child(if live { "생각 중" } else { "Think" }))
+                    .child(div().flex_none().text_color(t.text_2).child(if live { t!("Thinking") } else { t!("Thought") }))
                     .when(!open, |d| d.child(div().flex_1().min_w_0().truncate().child(format!("· {}", first_line(text)))))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_item(row, ix, !open, cx)));
                 let body = || {
@@ -1034,7 +1034,7 @@ impl ChatPane {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.muted)
                             .child(Icon::new(IconName::ListChecks).size(px(15.)))
-                            .child("계획")
+                            .child(t!("Plan"))
                             .child(format!("{done}/{}", entries.len())),
                     )
                     .child(v_flex().mt(px(8.)).children(entries.iter().map(entry)))
@@ -1065,7 +1065,7 @@ impl ChatPane {
                     .id(("copy-wrap", ix))
                     .opacity(0.6)
                     .hover(|s| s.opacity(1.))
-                    .child(Clipboard::new(("copy", ix)).small().tooltip("복사").value_fn(source)),
+                    .child(Clipboard::new(("copy", ix)).small().tooltip(t!("Copy")).value_fn(source)),
             );
         v_flex()
             .w_full()
@@ -1121,7 +1121,7 @@ impl ChatPane {
             .gap(px(18.))
             .text_center()
             .line_height(relative(1.6))
-            .child(div().text_size(text(24.)).font_weight(FontWeight::SEMIBOLD).child("무엇을 도와드릴까요?"))
+            .child(div().text_size(text(24.)).font_weight(FontWeight::SEMIBOLD).child(t!("What can I help with?")))
             .child(div().text_size(text(14.)).text_color(cx.theme().muted_foreground).child(session.cwd.clone()))
     }
 }
@@ -1206,7 +1206,7 @@ impl Render for ChatPane {
             .with_list_style(StyleRefinement::default().pt(px(top)).pb(px(bottom)).px(px(side)))
             .with_row_style(StyleRefinement::default().pb(px(0.)))
             .scrollbar(false)
-            .with_jump_button_label("맨 아래로")
+            .with_jump_button_label(t!("Scroll to bottom"))
             .with_jump_button_style(
                 StyleRefinement::default()
                     .size(px(32.))
@@ -1544,7 +1544,7 @@ pub fn markdown(state: &Entity<TextViewState>, body: f32, cx: &App) -> TextView 
                     div()
                         .opacity(0.6)
                         .text_color(t.muted)
-                        .child(Clipboard::new("copy").small().tooltip("복사").value(code.clone())),
+                        .child(Clipboard::new("copy").small().tooltip(t!("Copy")).value(code.clone())),
                 )
                 .children(lang.map(|lang| CodeLangLabel::new(lang, code, span_start, md_state.clone(), body)))
         })

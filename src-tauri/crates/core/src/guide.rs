@@ -250,7 +250,7 @@ pub async fn guide_status(folder: String) -> Result<GuideStatus, String> {
 
 pub async fn set_guide_mode(folder: String, mode: String) -> Result<(), String> {
     if !MODES.contains(&mode.as_str()) {
-        return Err("프로젝트 가이드 설정은 ask, auto, off 중 하나여야 해요.".to_string());
+        return Err(t!("The project guide setting must be ask, auto or off.").to_string());
     }
     tokio::task::spawn_blocking(move || write_mode(&base_dir(&folder), &mode))
         .await

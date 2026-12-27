@@ -122,7 +122,7 @@ impl CodeView {
             let btn = icon_button("code-run", IconName::Play, 13., 24., cx)
                 .rounded(px(6.))
                 .opacity(0.55)
-                .named("실행 명령 추가…")
+                .named(t!("Add run command…"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_add_run_dialog_for(id, window, cx);
                 }));
@@ -130,9 +130,9 @@ impl CodeView {
         }
 
         let (can_run_now, play_tip) = match (&selected_saved, &default_cmd) {
-            (Some(saved), _) => (true, format!("실행: {} (Ctrl+F5)", preview_command(&saved.command, 60))),
-            (None, Some(def)) => (true, format!("실행: {} (Ctrl+F5)", preview_command(&def.command, 60))),
-            (None, None) => (false, "현재 파일은 실행할 수 없어요 · 실행 명령 추가…".to_owned()),
+            (Some(saved), _) => (true, t!("Run: {command} (Ctrl+F5)", command = preview_command(&saved.command, 60))),
+            (None, Some(def)) => (true, t!("Run: {command} (Ctrl+F5)", command = preview_command(&def.command, 60))),
+            (None, None) => (false, t!("This file can't be run · Add run command…").to_owned()),
         };
 
         let mut play = Trigger::new("code-run")
@@ -163,13 +163,13 @@ impl CodeView {
             .text_color(t.muted);
         chevron.hovered = Some((t.hover.into(), t.text.into()));
         let chevron = chevron
-            .named("실행 명령 선택")
+            .named(t!("Choose run command"))
             .child(Icon::new(IconName::ChevronDown).size(px(11.)))
             .dropdown_menu(move |menu, _, cx| {
                 let Some(view_entity) = view.upgrade() else { return menu };
                 let (folder, default_res, folder_cmds) = view_entity.read_with(cx, |this, cx| {
                     let Some(buf) = this.buffers.iter().find(|b| b.id == id) else {
-                        return (String::new(), Err("기본 실행 명령이 없어요"), run_commands::FolderCommands::default());
+                        return (String::new(), Err(t!("No default run command")), run_commands::FolderCommands::default());
                     };
                     (
                         buf.folder.clone(),
@@ -181,7 +181,7 @@ impl CodeView {
                 let is_default_selected = folder_cmds.selected.is_none();
                 let menu = match default_res {
                     Ok(def) => {
-                        let label = format!("현재 파일 · {}", preview_command(&def.command, 42));
+                        let label = t!("Current file · {command}", command = preview_command(&def.command, 42));
                         let view = view.clone();
                         let folder = folder.clone();
                         menu.item(PopupMenuItem::new(label).checked(is_default_selected).on_click(
@@ -192,7 +192,7 @@ impl CodeView {
                         ))
                     }
                     Err(reason) => menu.item(
-                        PopupMenuItem::new(format!("현재 파일 ({reason})"))
+                        PopupMenuItem::new(t!("Current file ({reason})", reason))
                             .checked(is_default_selected)
                             .disabled(true),
                     ),
@@ -212,10 +212,10 @@ impl CodeView {
                 let add_view = view.clone();
                 let manage_view = view.clone();
                 menu.separator()
-                    .item(PopupMenuItem::new("실행 명령 추가…").on_click(move |_, window, cx| {
+                    .item(PopupMenuItem::new(t!("Add run command…")).on_click(move |_, window, cx| {
                         let _ = add_view.update(cx, |this, cx| this.open_add_run_dialog_for(id, window, cx));
                     }))
-                    .item(PopupMenuItem::new("실행 명령 관리…").on_click(move |_, window, cx| {
+                    .item(PopupMenuItem::new(t!("Manage run commands…")).on_click(move |_, window, cx| {
                         let _ = manage_view.update(cx, |this, cx| this.open_manage_run_dialog_for(id, window, cx));
                     }))
             });
@@ -233,7 +233,7 @@ impl CodeView {
                 .text_color(t.danger);
             stop.hovered = Some((t.hover.into(), t.danger.into()));
             let stop = stop
-                .named("실행 중지")
+                .named(t!("Stop"))
                 .child(Icon::new(IconName::Square).size(px(11.)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.stop_run(&folder, &key, cx);

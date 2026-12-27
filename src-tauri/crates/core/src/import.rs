@@ -179,10 +179,10 @@ fn classify(source_ts: u64, target: TargetMeta, is_open: bool) -> Decision {
 }
 
 fn read_source_header(path: &Path) -> Result<(String, ChatHeader), String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("파일을 읽지 못했어요 ({e})"))?;
+    let file = std::fs::File::open(path).map_err(|e| t!("Couldn't read the file ({e})", e))?;
     let header: ChatHeader = serde_json::from_reader(BufReader::new(file))
-        .map_err(|_| "올바른 대화 JSON 파일이 아니에요.".to_string())?;
-    let key = header.key.clone().ok_or_else(|| "대화 키가 비어 있어요.".to_string())?;
+        .map_err(|_| t!("Not a valid chat JSON file.").to_string())?;
+    let key = header.key.clone().ok_or_else(|| t!("The chat key is empty.").to_string())?;
     Ok((key, header))
 }
 
@@ -388,10 +388,10 @@ pub fn preview(
 }
 
 fn copy_chat(ws: &str, target_dir: &str, src_path: &Path, key: &str, source_ts: u64) -> Result<(), String> {
-    let bytes = std::fs::read(src_path).map_err(|e| format!("파일을 읽지 못했어요 ({e})"))?;
+    let bytes = std::fs::read(src_path).map_err(|e| t!("Couldn't read the file ({e})", e))?;
     let mut value: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| "올바른 대화 JSON 파일이 아니에요.".to_string())?;
-    let obj = value.as_object_mut().ok_or_else(|| "올바른 대화 JSON 파일이 아니에요.".to_string())?;
+        .map_err(|_| t!("Not a valid chat JSON file.").to_string())?;
+    let obj = value.as_object_mut().ok_or_else(|| t!("Not a valid chat JSON file.").to_string())?;
     let ts = obj
         .get("updatedAt")
         .and_then(value_as_ts)
@@ -399,9 +399,9 @@ fn copy_chat(ws: &str, target_dir: &str, src_path: &Path, key: &str, source_ts: 
         .unwrap_or(source_ts);
     obj.insert("importedAt".into(), Value::from(ts));
     let dir = history::ensure_sessions_dir(ws, target_dir)
-        .map_err(|e| format!("대상 대화 폴더를 만들지 못했어요 ({e})"))?;
+        .map_err(|e| t!("Couldn't create the destination chat folder ({e})", e))?;
     history::write_atomic(&dir.join(history::file_name(key)), &value)
-        .map_err(|e| format!("파일을 저장하지 못했어요 ({e})"))
+        .map_err(|e| t!("Couldn't save the file ({e})", e))
 }
 
 pub fn apply(
@@ -417,7 +417,7 @@ pub fn apply(
     let mut changed_seen: HashSet<String> = HashSet::new();
 
     if source.sessions_dir == target_dir {
-        out.failed.push("원본과 대상 대화 폴더가 같아 대화를 가져오지 않았어요.".into());
+        out.failed.push(t!("Chats weren't imported because the source and destination chat folders are the same.").into());
     } else {
         let mut seen_folders = HashSet::new();
         for raw in folders {
@@ -426,14 +426,14 @@ pub fn apply(
                 continue;
             }
             if !Path::new(&ws).is_dir() {
-                out.failed.push(format!("{ws}: 작업 폴더를 찾을 수 없어요."));
+                out.failed.push(t!("{ws}: Working folder not found.", ws));
                 continue;
             }
             let src_dir = history::sessions_dir(&ws, source.sessions_dir);
             let files = match list_source_json(&src_dir) {
                 Ok(files) => files,
                 Err(e) => {
-                    out.failed.push(format!("{ws}: 원본 대화 폴더를 읽지 못했어요 ({e})"));
+                    out.failed.push(t!("{ws}: Couldn't read the source chat folder ({e})", ws, e));
                     continue;
                 }
             };
@@ -481,7 +481,7 @@ pub fn apply(
     if !to_adopt.is_empty() {
         match profiles.adopt(to_adopt) {
             Ok(n) => out.accounts = n,
-            Err(e) => out.failed.push(format!("계정을 가져오지 못했어요: {e}")),
+            Err(e) => out.failed.push(t!("Couldn't import accounts: {e}", e)),
         }
     }
 
@@ -489,7 +489,7 @@ pub fn apply(
         let name = team.name.clone();
         match teams.save_team(team) {
             Ok(_) => out.teams += 1,
-            Err(e) => out.failed.push(format!("'{name}' 팀을 가져오지 못했어요: {e}")),
+            Err(e) => out.failed.push(t!("Couldn't import the team “{name}”: {e}", name, e)),
         }
     }
 
@@ -506,7 +506,7 @@ pub async fn import_preview(core: &Core, source: Source, known: Vec<String>) -> 
         preview(&source, &roots, &known, &profiles, &teams, target_dir)
     })
     .await
-    .map_err(|e| format!("미리보기를 불러오지 못했어요: {e}"))
+    .map_err(|e| t!("Couldn't load the preview: {e}", e))
 }
 
 /// The number of chats of this folder that [`import_apply`] would bring for the first time, without tasks' chats.
@@ -514,7 +514,7 @@ pub async fn import_count_new(core: &Core, source: Source, folder: String) -> Re
     let target_dir = core.options().sessions_dir;
     core.spawn_blocking(move || count_new(&folder, source.sessions_dir, target_dir))
         .await
-        .map_err(|e| format!("대화를 세지 못했어요: {e}"))
+        .map_err(|e| t!("Couldn't count the chats: {e}", e))
 }
 
 pub async fn import_apply(
@@ -528,7 +528,7 @@ pub async fn import_apply(
     let target_dir = core.options().sessions_dir;
     core.spawn_blocking(move || apply(&source, &folders, &open, &profiles, &teams, target_dir))
         .await
-        .map_err(|e| format!("가져오기에 실패했어요: {e}"))
+        .map_err(|e| t!("Couldn't import: {e}", e))
 }
 
 #[cfg(test)]

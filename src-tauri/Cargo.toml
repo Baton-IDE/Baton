@@ -6,7 +6,7 @@ description = "Baton: one workspace for many coding agents over ACP"
 edition = "2021"
 
 [workspace]
-members = ["crates/core"]
+members = ["crates/core", "crates/i18n"]
 
 [lib]
 name = "baton_lib"

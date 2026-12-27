@@ -76,20 +76,20 @@ fn buttons(busy: bool, connecting: bool, has_draft: bool, can_send: bool) -> But
 /// `connecting`: the name of the agent the conversation waits for.
 fn placeholder(session: &Session, connecting: Option<&str>) -> String {
     if let Some(agent) = connecting {
-        return format!("{agent} 연결 중…");
+        return t!("Connecting to {agent}…", agent);
     }
     let text = if Store::is_read_only(session) {
-        "끝난 작업은 이어서 대화할 수 없어요"
+        t!("This task is finished, so you can't reply")
     } else if session.attach_error.is_some() {
-        "연결되지 않은 대화예요 · 위의 [다시 시도]를 눌러 주세요"
+        t!("Chat not connected · use “Try again” above")
     } else if session.busy {
-        "응답 중에도 추가 메시지를 입력할 수 있어요"
+        t!("Add a follow-up while it responds")
     } else if session.parent.is_some() {
-        "이 작업에 직접 지시하기 (총괄도 내용을 받아요)"
+        t!("Message this task (the lead sees it too)")
     } else if session.lead.is_some() {
-        "총괄에게 지시하기"
+        t!("Message the lead")
     } else {
-        "에이전트에게 메시지 보내기"
+        t!("Message the agent")
     };
     text.into()
 }
@@ -342,7 +342,7 @@ impl Composer {
 
     fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let options =
-            PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("첨부할 파일".into()) };
+            PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(t!("Attach").into()) };
         let picked = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |this, cx| {
             let picked = picked.await;
@@ -350,7 +350,7 @@ impl Composer {
                 match picked {
                     Ok(Ok(paths)) => this.attach(paths.unwrap_or_default(), cx),
                     Ok(Err(error)) => {
-                        this.attach_error = Some(format!("파일 선택 창을 열 수 없어요: {error}"));
+                        this.attach_error = Some(t!("Couldn't open the file picker: {error}", error));
                         cx.notify();
                     }
                     Err(_) => {}
@@ -382,7 +382,7 @@ impl Composer {
             this.update(cx, |this, cx| match saved {
                 Ok(path) => this.attach([path.into()], cx),
                 Err(error) => {
-                    this.attach_error = Some(format!("붙여넣은 이미지를 저장하지 못했어요: {error}"));
+                    this.attach_error = Some(t!("Couldn't save the pasted image: {error}", error));
                     cx.notify();
                 }
             })
@@ -462,7 +462,7 @@ impl Composer {
                     .child(message.attachments.len().to_string())
             });
             let full = if text.is_empty() { names.clone() } else { message.text.clone() };
-            let mut remove = Trigger::new(("unqueue", n)).size(px(22.)).justify_center().rounded(px(6.)).named("대기열에서 삭제");
+            let mut remove = Trigger::new(("unqueue", n)).size(px(22.)).justify_center().rounded(px(6.)).named(t!("Remove from queue"));
             remove.hovered = Some((t.hover.into(), t.text.into()));
             let remove = remove.text_color(t.muted).child(icon(IconName::Close, 13.)).on_click(cx.listener(
                 move |this, _, _, cx| this.store.update(cx, |store, cx| store.unqueue(&this.key, &id, cx)),
@@ -502,14 +502,14 @@ impl Composer {
                         .text_size(crate::theme::text(11.))
                         .line_height(relative(1.5))
                         .text_color(t.muted)
-                        .child("대기 중"),
+                        .child(t!("Queued")),
                 )
                 .child(remove)
         };
         let title = if session.lead.is_some() {
-            "응답이 끝나면 이어서 보내요 · 총괄이 도구를 쓸 때 먼저 전달될 수 있어요"
+            t!("Sends after the response · may reach the lead sooner, when it uses a tool")
         } else {
-            "응답이 끝나면 이어서 보내요"
+            t!("Sends after the response")
         };
         div()
             .flex()
@@ -529,7 +529,7 @@ impl Composer {
 
     fn render_attachment(&self, n: usize, a: &Attachment, cx: &Context<Self>) -> AnyElement {
         let t = tokens(cx);
-        let (path, name) = (a.path.clone(), format!("{} 빼기", a.name));
+        let (path, name) = (a.path.clone(), t!("Remove {name}", name = a.name));
         let remove = move |button: Trigger| {
             button.aria_label(name).on_click(cx.listener(move |this, _, _, cx| this.detach(&path, cx)))
         };
@@ -603,7 +603,7 @@ impl Composer {
             buttons(session.busy, self.connecting(cx).is_some(), self.has_draft(cx), self.can_send(cx));
         let square = |id| Trigger::new(id).size(px(34.)).justify_center().rounded(px(10.));
         let send = send.map(|enabled| {
-            let name = if session.busy { "대기열에 추가 (Enter)" } else { "전송 (Enter)" };
+            let name = if session.busy { t!("Add to queue (Enter)") } else { t!("Send (Enter)") };
             let button = square("send").named(name);
             let button = match spinner {
                 true => button.child(Spinner::new().small().color(t.muted.into())),
@@ -618,7 +618,7 @@ impl Composer {
             }))
         });
         let stop = stop.then(|| {
-            let mut button = square("stop").named("중단 (Esc)").border_1().border_color(t.border).text_color(t.text_2);
+            let mut button = square("stop").named(t!("Stop (Esc)")).border_1().border_color(t.border).text_color(t.text_2);
             button.hovered = Some((t.hover.into(), t.text_2.into()));
             // The icon set has no filled square.
             button.child(div().size(px(10.)).rounded(px(1.5)).bg(t.text_2)).on_click(cx.listener(|this, _, _, cx| {
@@ -679,7 +679,7 @@ impl Composer {
         let t = tokens(cx);
         let ready = self.can_attach(cx);
         let mut add = Trigger::new("attach").size(px(34.)).justify_center().rounded(px(10.)).ml(px(4.)).mb(px(4.));
-        add = add.text_color(t.muted).named("파일·이미지 첨부").child(icon(IconName::Plus, 18.));
+        add = add.text_color(t.muted).named(t!("Attach files or images")).child(icon(IconName::Plus, 18.));
         if ready {
             add.hovered = Some((t.hover.into(), t.text.into()));
             add = add.on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx)));

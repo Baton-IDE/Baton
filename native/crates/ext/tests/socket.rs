@@ -15,7 +15,7 @@ const why = (promise) => promise.then(() => "done", (e) => `${e.name}: ${e.messa
 const open = (options) => baton.socket.connect({ host: "a.test", port: 1, ...options });
 "##;
 
-const CLOSED: &str = "Error: 소켓이 닫혔어요.";
+const CLOSED: &str = "Error: The socket is closed.";
 
 fn start(body: &str) -> Host {
     Host::start(&format!("{HELPERS}{body}"))
@@ -167,7 +167,7 @@ fn writes_go_one_after_another_in_pieces() {
     }
     assert_eq!(bytes(&accept(&mut host, "socket.write")), b"next");
     accept(&mut host, "socket.end");
-    let expected = json!(["Error: 보내기를 끝낸 소켓이에요.", ["big", "empty", "next", "end", "again"]]);
+    let expected = json!(["Error: Sending has ended on this socket.", ["big", "empty", "next", "end", "again"]]);
     assert_eq!(host.result(), expected);
 }
 
@@ -225,10 +225,10 @@ fn one_read_at_a_time_and_no_tls_in_the_middle() {
     host.answer(id, Err("끊겼어요."));
     let (id, _) = expect(&host, "socket.read");
     host.answer(id, Ok(Value::Null));
-    let busy = "Error: 읽거나 보내는 중에는 TLS를 시작할 수 없어요.";
-    let upgrading = "Error: TLS를 시작하는 중이에요.";
+    let busy = "Error: TLS can't be started while reading or sending.";
+    let upgrading = "Error: TLS is starting.";
     let seen = [
-        "Error: 이 소켓은 이미 읽고 있어요.",
+        "Error: This socket is already being read.",
         busy,
         busy,
         upgrading,
@@ -383,7 +383,7 @@ fn sixteen_sockets_at_a_time() {
     for _ in 0..3 {
         accept(&mut host, "socket.connect");
     }
-    let full = "Error: 소켓은 한 번에 16개까지 열 수 있어요.";
+    let full = "Error: Up to 16 sockets can be open at a time.";
     assert_eq!(host.result(), json!([full, "Error: 연결할 수 없어요.", full]));
 }
 
@@ -496,5 +496,5 @@ fn changed_built_ins_break_no_socket() {
     host.answer(id, Ok(Value::Null));
     accept(&mut host, "socket.end");
     accept(&mut host, "socket.close");
-    assert_eq!(host.result(), json!([7, 8, 9, "소켓이 닫혔어요.", true]));
+    assert_eq!(host.result(), json!([7, 8, 9, "The socket is closed.", true]));
 }

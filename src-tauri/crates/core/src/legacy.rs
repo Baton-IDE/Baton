@@ -22,7 +22,7 @@ fn copy_if_missing(new_dir: &Path, name: &str) {
         return;
     }
     if let Err(e) = copy_recursive(&source, &target) {
-        eprintln!("이전 데이터 복사 실패 {}: {e}", source.display());
+        eprintln!("couldn't copy old data {}: {e}", source.display());
     }
 }
 

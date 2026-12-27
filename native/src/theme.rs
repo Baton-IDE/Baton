@@ -50,9 +50,9 @@ impl FontSize {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Small => "소",
-            Self::Medium => "중",
-            Self::Large => "대",
+            Self::Small => t!("Small"),
+            Self::Medium => t!("Medium"),
+            Self::Large => t!("Large"),
         }
     }
 
@@ -109,7 +109,7 @@ const FONTS: [&[u8]; 6] = [
 pub fn register_fonts(cx: &App) {
     if let Err(error) = cx.text_system().add_fonts(FONTS.map(Cow::Borrowed).into()) {
         // The system's fonts are used instead.
-        eprintln!("글꼴을 불러올 수 없어요: {error:#}");
+        eprintln!("Couldn't load the fonts: {error:#}");
     }
 }
 

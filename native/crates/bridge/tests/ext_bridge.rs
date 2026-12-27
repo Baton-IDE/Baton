@@ -22,6 +22,7 @@ fn pid_file_path() -> PathBuf {
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--extension-host") {
         let _ = std::fs::write(pid_file_path(), std::process::id().to_string());
+        baton_ext::host::install_language();
         baton_ext::host::run();
     }
 
@@ -34,6 +35,7 @@ fn main() {
         test_storage_ui_and_disabled_refusal().await;
         test_process_killed_emits_stopped_and_restarts().await;
         test_files_and_events_with_permission().await;
+        test_language_of_the_helper().await;
     });
 
     let _ = std::fs::remove_file(pid_file_path());
@@ -152,11 +154,11 @@ async fn test_files_and_events_with_permission() {
     assert_eq!((&got["count"], &got["same"]), (&json!(300), &json!(true)));
     assert_eq!(got["hits"], json!([{ "path": "src/7.txt", "line": 1, "text": "TODO src/7.txt" }]));
     for (what, error) in [
-        ("env", "보호된 파일"),
-        ("other", "허락된 경로가 아니에요"),
-        ("agents", "보호된 파일"),
-        ("git", "git.read 권한이 필요해요"),
-        ("history", "history.read 권한이 필요해요"),
+        ("env", "file is protected"),
+        ("other", "path isn't allowed"),
+        ("agents", "file is protected"),
+        ("git", "git.read permission is required"),
+        ("history", "history.read permission is required"),
     ] {
         assert!(got[what].as_str().unwrap().contains(error), "{what}: {}", got[what]);
     }
@@ -168,6 +170,26 @@ async fn test_files_and_events_with_permission() {
     assert_eq!(ext.call("perm", command("events")).await.unwrap(), json!({ "changes": 1, "editor": [file] }));
 
     backend.shutdown();
+}
+
+async fn test_language_of_the_helper() {
+    let tmp = TempDir::new("language");
+    let dirs = tmp.dirs();
+    install_code_ext(&dirs.data, "lang", r#"baton.commands.on("run", () => baton.language);"#);
+    let pack = tmp.0.join("ko.json");
+    for (file, language) in [(Some(r#"{ "language": "ko", "texts": {} }"#), "ko"), (Some("{"), "en"), (None, "en")] {
+        let _ = std::fs::remove_file(&pack);
+        if let Some(file) = file {
+            std::fs::write(&pack, file).unwrap();
+        }
+        let (backend, _events) = Backend::start(dirs.clone(), "0.0.1-test").unwrap();
+        let (ext, _rx) = backend.extensions();
+        ext.set_language_pack(pack.clone());
+        ext.start("lang".into(), "main.js".into(), None).await.unwrap();
+        let run = Call::Command { command: "run".into(), args: json!(null), values: Default::default() };
+        assert_eq!(ext.call("lang", run).await.unwrap(), json!(language), "{file:?}");
+        backend.shutdown();
+    }
 }
 
 async fn recv_event(rx: &baton_bridge::ExtReceiver) -> ExtEvent {
@@ -261,7 +283,7 @@ async fn test_storage_ui_and_disabled_refusal() {
     backend.admin().enable_extension("ext-one".into(), false).await.unwrap();
     ext.stop("ext-one");
     let err = ext.start("ext-one".into(), "main.js".into(), None).await.unwrap_err();
-    assert!(err.contains("비활성화"), "err: {err}");
+    assert!(err.contains("disabled"), "err: {err}");
 
     backend.shutdown();
     assert_eq!(tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap(), None);
@@ -299,12 +321,12 @@ async fn test_process_killed_emits_stopped_and_restarts() {
         .await
         .expect("pending call did not fail on process death")
         .unwrap_err();
-    assert_eq!(call_err, "확장 실행기가 종료됐어요.");
+    assert_eq!(call_err, "The extension host exited.");
 
     let stopped = recv_event(&rx).await;
     assert_eq!(
         stopped,
-        ExtEvent::Stopped { ext: "ext-live".into(), error: "확장 실행기가 종료됐어요.".into() }
+        ExtEvent::Stopped { ext: "ext-live".into(), error: "The extension host exited.".into() }
     );
 
     // Next start spawns a fresh helper process and works normally.

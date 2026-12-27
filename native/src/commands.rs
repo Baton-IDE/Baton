@@ -46,7 +46,18 @@ pub struct Command {
 }
 
 impl Command {
+    /// `title` is English, marked with `mark!`: it is shown translated, and finds the command in either.
     fn new(
+        id: impl Into<String>,
+        category: impl Into<SharedString>,
+        title: &'static str,
+        run: impl Fn(&Entity<Frame>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self::named(id, category, baton_i18n::text(title), run).also(title)
+    }
+
+    /// One whose title is shown as it is.
+    fn named(
         id: impl Into<String>,
         category: impl Into<SharedString>,
         title: impl Into<String>,
@@ -56,8 +67,19 @@ impl Command {
         Self { id, category, title, keywords: String::new(), shortcut: "", enabled: |_, _| true, run: Rc::new(run) }
     }
 
-    fn words(self, keywords: impl Into<String>) -> Self {
-        Self { keywords: keywords.into(), ..self }
+    /// Further words that find it: these English ones and, for those marked with `mark!`, the translation's.
+    fn words(self, words: &'static str) -> Self {
+        let shown = baton_i18n::text(words);
+        let command = self.also(words);
+        if shown == words { command } else { command.also(shown) }
+    }
+
+    fn also(mut self, words: &str) -> Self {
+        if !self.keywords.is_empty() {
+            self.keywords.push(' ');
+        }
+        self.keywords.push_str(words);
+        self
     }
 
     fn keys(self, mac: &'static str, other: &'static str) -> Self {
@@ -137,235 +159,236 @@ fn all(frame: &Frame, cx: &App) -> Vec<Command> {
             let code = frame.read(cx).code.clone();
             code.update(cx, |_, cx| cx.emit(event.clone()));
         };
-        Command::new(id, "편집기", title, run).when(has_file)
+        Command::new(id, t!("Editor"), title, run).when(has_file)
     };
     let setting = |id: &'static str, title: &'static str, tab: SettingsTab| {
-        Command::new(id, "설정", title, move |frame, window, cx| settings::open(frame, tab, window, cx))
+        Command::new(id, t!("Settings"), title, move |frame, window, cx| settings::open(frame, tab, window, cx))
     };
     let appearance = |id: &'static str, title: &'static str, mode: Mode| {
-        Command::new(id, "화면", title, move |_, _, cx| themes::set_mode(mode, cx))
-            .words("theme dark light mode system appearance 다크 라이트 모드 테마")
+        Command::new(id, t!("Appearance"), title, move |_, _, cx| themes::set_mode(mode, cx))
+            .words(mark!("theme dark light mode system appearance"))
     };
     let box_with = |id: &'static str, category: &'static str, title: &'static str, start: &'static str| {
         Command::new(id, category, title, move |frame, window, cx| quick_open::open(frame, start, window, cx))
     };
 
     let mut commands = vec![
-        on_frame("chat.new", "대화", "새 대화", |frame, cx| frame.new_chat(None, cx))
+        on_frame("chat.new", t!("Chat"), mark!("New chat"), |frame, cx| frame.new_chat(None, cx))
             .words("new chat conversation")
             .keys("⌘N", "Ctrl+N"),
-        box_with("chat.search", "대화", "지난 대화 검색", "#")
+        box_with("chat.search", t!("Chat"), mark!("Search past chats"), "#")
             .words("search history conversation chat find #")
             .keys("⌘⇧H", "Ctrl+Shift+H"),
-        on_frame("mode.agent", "모드", "에이전트 모드로 전환", |frame, cx| switch_mode(frame, true, cx))
+        on_frame("mode.agent", t!("Mode"), mark!("Switch to agent mode"), |frame, cx| switch_mode(frame, true, cx))
             .words("agent lead orchestra")
             .when(|frame, cx| frame.store.read(cx).other_mode() == Some(true)),
-        on_frame("mode.chat", "모드", "채팅 모드로 전환", |frame, cx| switch_mode(frame, false, cx))
+        on_frame("mode.chat", t!("Mode"), mark!("Switch to chat mode"), |frame, cx| switch_mode(frame, false, cx))
             .words("chat normal")
             .when(|frame, cx| frame.store.read(cx).other_mode() == Some(false)),
-        setting("settings.open", "설정 열기", SettingsTab::Accounts).words("settings preferences").keys("⌘,", "Ctrl+,"),
-        setting("settings.accounts", "계정 설정", SettingsTab::Accounts).words("accounts login profile"),
-        setting("settings.teams", "팀 설정", SettingsTab::Teams).words("teams roster"),
-        setting("settings.agents", "에이전트 설정", SettingsTab::Agents).words("agents install cli"),
-        setting("settings.notifications", "알림 설정", SettingsTab::Notify).words("notifications alert"),
-        setting("settings.extensions", "확장 설정", SettingsTab::Extensions).words("extensions plugins languages"),
-        setting("settings.appearance", "테마 고르기…", SettingsTab::Look).words("theme appearance color 테마 화면"),
-        setting("settings.mcp", "MCP 설정", SettingsTab::Mcp).words("mcp servers tools"),
-        setting("settings.migrate", "대화 이전하기", SettingsTab::Move).words("migrate move path restore 대화 이전 경로 복원"),
-        setting("settings.about", "정보", SettingsTab::About).words("about version licenses"),
-        Command::new("import.open", "설정", "기존 Baton에서 가져오기…", import_dialog::open)
-            .words("import chats accounts teams 대화 계정 팀"),
-        on_frame("tab.closeFinishedTasks", "탭", FINISHED_TASKS, Frame::close_finished_tasks)
-            .words("close finished task subchat tabs 하위 채팅 탭 닫기")
+        setting("settings.open", mark!("Open settings"), SettingsTab::Accounts).words("settings preferences").keys("⌘,", "Ctrl+,"),
+        setting("settings.accounts", mark!("Account settings"), SettingsTab::Accounts).words("accounts login profile"),
+        setting("settings.teams", mark!("Team settings"), SettingsTab::Teams).words("teams roster"),
+        setting("settings.agents", mark!("Agent settings"), SettingsTab::Agents).words("agents install cli"),
+        setting("settings.notifications", mark!("Notification settings"), SettingsTab::Notify).words("notifications alert"),
+        setting("settings.extensions", mark!("Extension settings"), SettingsTab::Extensions).words("extensions plugins languages"),
+        setting("settings.appearance", mark!("Choose theme…"), SettingsTab::Look).words(mark!("theme appearance color")),
+        setting("settings.mcp", mark!("MCP settings"), SettingsTab::Mcp).words("mcp servers tools"),
+        setting("settings.migrate", mark!("Move chats"), SettingsTab::Move).words(mark!("migrate move path restore")),
+        setting("settings.about", mark!("About"), SettingsTab::About).words("about version licenses"),
+        Command::new("import.open", t!("Settings"), mark!("Import from the previous Baton…"), import_dialog::open)
+            .words(mark!("import chats accounts teams")),
+        on_frame("tab.closeFinishedTasks", t!("Tabs"), FINISHED_TASKS, Frame::close_finished_tasks)
+            .words(mark!("close finished task subchat tabs"))
             .when(|frame, cx| {
                 let state = &frame.store.read(cx).state;
                 state.workspace.as_deref().is_some_and(|folder| frame.tabs.has_finished_tasks(folder, state))
             }),
-        on_frame("tab.chat", "탭", "대화 탭으로 이동", Frame::show_chat).words("chat tab").when(has_folder),
-        on_frame("tab.code", "탭", "코드 탭으로 이동", Frame::focus_doc)
+        on_frame("tab.chat", t!("Tabs"), mark!("Go to chat tab"), Frame::show_chat).words("chat tab").when(has_folder),
+        on_frame("tab.code", t!("Tabs"), mark!("Go to code tab"), Frame::focus_doc)
             .words("code editor tab")
             .when(|frame, cx| !frame.code.read(cx).docs().is_empty()),
-        on_frame("tab.splitRight", "탭", "오른쪽으로 나누기", |frame, cx| {
+        on_frame("tab.splitRight", t!("Tabs"), mark!("Split right"), |frame, cx| {
             frame.split_active(Zone::Right, cx);
         })
-        .words("split right pane 오른쪽 나누기 분할")
+        .words(mark!("split right pane"))
         .when(|frame, _| frame.can_split_active(Zone::Right)),
-        on_frame("tab.splitDown", "탭", "아래로 나누기", |frame, cx| {
+        on_frame("tab.splitDown", t!("Tabs"), mark!("Split down"), |frame, cx| {
             frame.split_active(Zone::Bottom, cx);
         })
-        .words("split down bottom pane 아래 나누기 분할")
+        .words(mark!("split down bottom pane"))
         .when(|frame, _| frame.can_split_active(Zone::Bottom)),
-        on_frame("tab.terminal", "탭", "터미널 탭으로 이동", |frame, cx| frame.open_panel(PanelTab::Terminal, cx))
+        on_frame("tab.terminal", t!("Tabs"), mark!("Go to Terminal tab"), |frame, cx| frame.open_panel(PanelTab::Terminal, cx))
             .words("terminal shell tab")
             .when(has_folder),
-        on_frame("tab.activity", "탭", "활동 탭으로 이동", |frame, cx| frame.open_panel(PanelTab::Activity, cx))
+        on_frame("tab.activity", t!("Tabs"), mark!("Go to Activity tab"), |frame, cx| frame.open_panel(PanelTab::Activity, cx))
             .words("activity tools tab")
             .when(has_chat),
-        on_frame("tab.logs", "탭", "로그 탭으로 이동", |frame, cx| frame.open_panel(PanelTab::Logs, cx))
+        on_frame("tab.logs", t!("Tabs"), mark!("Go to Log tab"), |frame, cx| frame.open_panel(PanelTab::Logs, cx))
             .words("logs output tab")
             .when(has_chat),
-        on_frame("view.problems", "보기", "문제 보기", |frame, cx| frame.open_panel(PanelTab::Problems, cx))
-            .words("problems errors warnings diagnostics 문제 오류 경고 탭")
+        on_frame("view.problems", t!("View"), mark!("Show Problems"), |frame, cx| frame.open_panel(PanelTab::Problems, cx))
+            .words(mark!("problems errors warnings diagnostics"))
             .keys("⌘⇧M", "Ctrl+Shift+M")
             .when(has_folder),
-        on_frame("view.files", "보기", "익스플로러 보기", |frame, cx| frame.go_to_side(SideView::Files, cx))
+        on_frame("view.files", t!("View"), mark!("Show Explorer"), |frame, cx| frame.go_to_side(SideView::Files, cx))
             .words("files explorer tree sidebar")
             .keys("⌘⇧E", "Ctrl+Shift+E")
             .when(has_folder),
-        on_frame("view.search", "보기", "찾기 보기", |frame, cx| frame.go_to_side(SideView::Search, cx))
+        on_frame("view.search", t!("View"), mark!("Show Search"), |frame, cx| frame.go_to_side(SideView::Search, cx))
             .words("search find grep")
             .keys("⌘⇧F", "Ctrl+Shift+F")
             .when(has_folder),
-        on_frame("view.git", "보기", "깃 보기", |frame, cx| frame.go_to_side(SideView::Git, cx))
+        on_frame("view.git", t!("View"), mark!("Show Git"), |frame, cx| frame.go_to_side(SideView::Git, cx))
             .words("git source control scm diff")
             .keys("⌘⇧G", "Ctrl+Shift+G")
             .when(has_folder),
-        on_frame("view.history", "보기", "히스토리 보기", |frame, cx| frame.go_to_side(SideView::History, cx))
-            .words("history modified recent edits 히스토리 수정 기록")
+        on_frame("view.history", t!("View"), mark!("Show History"), |frame, cx| frame.go_to_side(SideView::History, cx))
+            .words(mark!("history modified recent edits"))
             .when(has_folder),
-        on_frame("view.extensions", "보기", "확장 보기", |frame, cx| frame.go_to_side(SideView::Extensions, cx))
-            .words("extensions plugins themes language server 확장 테마 언어 서버")
+        on_frame("view.extensions", t!("View"), mark!("Show Extensions"), |frame, cx| frame.go_to_side(SideView::Extensions, cx))
+            .words(mark!("extensions plugins themes language server"))
             .keys("⌘⇧X", "Ctrl+Shift+X"),
-        Command::new("extensions.create", "확장", extension_dev::CREATE, extension_dev::open_create)
-            .words("new extension create make plugin develop 확장 개발 만들기")
+        Command::new("extensions.create", t!("Extensions"), extension_dev::CREATE, extension_dev::open_create)
+            .words(mark!("new extension create make plugin develop"))
             .when(has_extensions),
-        Command::new("extensions.loadFolder", "확장", extension_dev::LOAD, extension_dev::pick_and_load)
-            .words("load unpacked extension folder develop plugin 확장 개발 불러오기")
+        Command::new("extensions.loadFolder", t!("Extensions"), extension_dev::LOAD, extension_dev::pick_and_load)
+            .words(mark!("load unpacked extension folder develop plugin"))
             .when(has_extensions),
-        on_frame("view.toggleSidebar", "보기", "사이드바 토글", Frame::toggle_side)
-            .words("sidebar toggle 사이드바")
+        on_frame("view.toggleSidebar", t!("View"), mark!("Toggle side bar"), Frame::toggle_side)
+            .words(mark!("sidebar toggle"))
             .keys("⌘B", "Ctrl+B")
             .when(has_folder),
-        on_frame("view.togglePanel", "보기", "하단 패널 토글", Frame::toggle_panel)
-            .words("panel bottom terminal 패널")
+        on_frame("view.togglePanel", t!("View"), mark!("Toggle bottom panel"), Frame::toggle_panel)
+            .words(mark!("panel bottom terminal"))
             .keys("⌘J", "Ctrl+J")
             .when(has_folder),
-        on_frame("view.toggleChatBeside", "보기", "대화 옆에 보기", Frame::toggle_chat_beside)
-            .words("chat beside dock split 대화 옆에 보기")
+        on_frame("view.toggleChatBeside", t!("View"), mark!("Show chat beside"), Frame::toggle_chat_beside)
+            .words(mark!("chat beside dock split"))
             .when(has_folder),
-        on_frame("nav.back", "이동", "뒤로 이동", |frame, cx| frame.step(true, cx))
-            .words("back history 뒤로")
+        on_frame("nav.back", t!("Go"), mark!("Go back"), |frame, cx| frame.step(true, cx))
+            .words(mark!("back history"))
             .keys("⌃-", "Alt+←")
             .when(|frame, cx| frame.tabs.can_step(true, &frame.store.read(cx).state)),
-        on_frame("nav.forward", "이동", "앞으로 이동", |frame, cx| frame.step(false, cx))
-            .words("forward history 앞으로")
+        on_frame("nav.forward", t!("Go"), mark!("Go forward"), |frame, cx| frame.step(false, cx))
+            .words(mark!("forward history"))
             .keys("⌃⇧-", "Alt+→")
             .when(|frame, cx| frame.tabs.can_step(false, &frame.store.read(cx).state)),
-        box_with("center.files", "이동", "파일로 이동…", "").words("file quick open").keys("⌘P", "Ctrl+P").when(has_folder),
-        box_with("center.line", "이동", "줄로 이동…", ":").words("line goto").when(has_file),
-        box_with("center.symbol", "이동", "파일의 함수·심볼로 이동…", "@")
-            .words("symbol function outline goto 함수 심볼 개요 @")
+        box_with("center.files", t!("Go"), mark!("Go to file…"), "").words("file quick open").keys("⌘P", "Ctrl+P").when(has_folder),
+        box_with("center.line", t!("Go"), mark!("Go to line…"), ":").words("line goto").when(has_file),
+        box_with("center.symbol", t!("Go"), mark!("Go to symbol in file…"), "@")
+            .words(mark!("symbol function outline goto @"))
             .keys("⌘⇧O", "Ctrl+Shift+O")
             .when(has_file),
-        box_with("center.folderSymbol", "이동", "프로젝트 심볼 검색…", "%")
-            .words("workspace symbol search function class 심볼 함수 찾기 %")
+        box_with("center.folderSymbol", t!("Go"), mark!("Search symbols in project…"), "%")
+            .words(mark!("workspace symbol search function class %"))
             .keys("⌘T", "Ctrl+T")
             .when(has_folder),
-        on_frame("workspace.add", "워크스페이스", "폴더 열기…", Frame::pick_folder)
+        on_frame("workspace.add", t!("Workspace"), mark!("Open folder…"), Frame::pick_folder)
             .words("folder workspace open")
             .keys("⌘O", "Ctrl+O"),
     ];
     let state = &frame.store.read(cx).state;
     let folders = state.workspaces.iter().filter(|path| state.workspace.as_ref() != Some(path));
     commands.extend(folders.map(|path| {
-        let title = format!("폴더 전환: {}", base_name(path));
+        let title = t!("Switch folder: {name}", name = base_name(path));
         let folder = path.clone();
-        Command::new(format!("workspace.open:{path}"), "워크스페이스", title, move |frame, _, cx| {
+        let english = format!("Switch folder: {} folder workspace switch open {path}", base_name(path));
+        Command::named(format!("workspace.open:{path}"), t!("Workspace"), title, move |frame, _, cx| {
             frame.update(cx, |frame, cx| frame.select_folder(folder.clone(), cx));
         })
-        .words(format!("folder workspace switch open {path}"))
+        .also(&english)
     }));
     commands.extend([
-        on_frame("session.cancel", "대화", "현재 응답 중단", |frame, cx| {
+        on_frame("session.cancel", t!("Chat"), mark!("Stop current response"), |frame, cx| {
             if let Some(key) = active(frame, cx).map(|session| session.key.clone()) {
                 frame.store.update(cx, |store, cx| store.cancel(&key, cx));
             }
         })
         .words("stop cancel abort")
         .when(|frame, cx| active(frame, cx).is_some_and(|session| session.busy)),
-        in_editor("editor.toggleBlame", "Blame 보기 토글", CodeEvent::ToggleBlame).words("git blame blame gutter"),
-        in_editor("editor.toggleWrap", "자동 줄바꿈 켜기/끄기", CodeEvent::ToggleWrap)
-            .words("soft word wrap line 자동 줄바꿈")
+        in_editor("editor.toggleBlame", mark!("Toggle blame"), CodeEvent::ToggleBlame).words("git blame blame gutter"),
+        in_editor("editor.toggleWrap", mark!("Toggle word wrap"), CodeEvent::ToggleWrap)
+            .words(mark!("soft word wrap line"))
             .keys("⌥Z", "Alt+Z"),
-        in_editor("editor.save", "저장", CodeEvent::Save).words("save file").keys("⌘S", "Ctrl+S"),
-        in_editor("editor.toggleComment", "줄 주석 토글", CodeEvent::Edit(EditCommand::ToggleComment))
-            .words("comment toggle line 주석")
+        in_editor("editor.save", mark!("Save"), CodeEvent::Save).words("save file").keys("⌘S", "Ctrl+S"),
+        in_editor("editor.toggleComment", mark!("Toggle line comment"), CodeEvent::Edit(EditCommand::ToggleComment))
+            .words(mark!("comment toggle line"))
             .keys("⌘/", "Ctrl+/"),
-        in_editor("editor.selectNextOccurrence", "같은 단어 다음 것 선택", CodeEvent::Edit(EditCommand::SelectNextOccurrence))
-            .words("select next occurrence word match 선택 단어")
+        in_editor("editor.selectNextOccurrence", mark!("Select next occurrence"), CodeEvent::Edit(EditCommand::SelectNextOccurrence))
+            .words(mark!("select next occurrence word match"))
             .keys("⌘D", "Ctrl+D"),
-        in_editor("editor.moveLinesUp", "줄 위로 옮기기", CodeEvent::Edit(EditCommand::MoveLinesUp))
-            .words("move line up 줄 이동 위로")
+        in_editor("editor.moveLinesUp", mark!("Move line up"), CodeEvent::Edit(EditCommand::MoveLinesUp))
+            .words(mark!("move line up"))
             .keys("⌥↑", "Alt+↑"),
-        in_editor("editor.moveLinesDown", "줄 아래로 옮기기", CodeEvent::Edit(EditCommand::MoveLinesDown))
-            .words("move line down 줄 이동 아래로")
+        in_editor("editor.moveLinesDown", mark!("Move line down"), CodeEvent::Edit(EditCommand::MoveLinesDown))
+            .words(mark!("move line down"))
             .keys("⌥↓", "Alt+↓"),
-        in_editor("editor.copyLinesUp", "줄 위로 복사", CodeEvent::Edit(EditCommand::CopyLinesUp))
-            .words("copy duplicate line up 줄 복사 위로")
+        in_editor("editor.copyLinesUp", mark!("Copy line up"), CodeEvent::Edit(EditCommand::CopyLinesUp))
+            .words(mark!("copy duplicate line up"))
             .keys("⇧⌥↑", "Shift+Alt+↑"),
-        in_editor("editor.copyLinesDown", "줄 아래로 복사", CodeEvent::Edit(EditCommand::CopyLinesDown))
-            .words("copy duplicate line down 줄 복사 아래로")
+        in_editor("editor.copyLinesDown", mark!("Copy line down"), CodeEvent::Edit(EditCommand::CopyLinesDown))
+            .words(mark!("copy duplicate line down"))
             .keys("⇧⌥↓", "Shift+Alt+↓"),
-        in_editor("editor.nextChange", "다음 변경으로 이동", CodeEvent::NextChange)
-            .words("next change diff hunk git 다음 변경")
+        in_editor("editor.nextChange", mark!("Go to next change"), CodeEvent::NextChange)
+            .words(mark!("next change diff hunk git"))
             .keys("⌥F5", "Alt+F5")
             .when(has_doc),
-        in_editor("editor.prevChange", "이전 변경으로 이동", CodeEvent::PrevChange)
-            .words("prev previous change diff hunk git 이전 변경")
+        in_editor("editor.prevChange", mark!("Go to previous change"), CodeEvent::PrevChange)
+            .words(mark!("prev previous change diff hunk git"))
             .keys("⇧⌥F5", "Shift+Alt+F5")
             .when(has_doc),
-        in_editor("editor.revertChange", "이 변경 되돌리기", CodeEvent::RevertChange)
-            .words("revert undo change hunk git 되돌리기"),
-        in_editor("editor.nextProblem", "다음 문제로 이동", CodeEvent::Language(LanguageCommand::NextProblem))
-            .words("next problem error warning diagnostic 문제 오류")
+        in_editor("editor.revertChange", mark!("Revert this change"), CodeEvent::RevertChange)
+            .words(mark!("revert undo change hunk git")),
+        in_editor("editor.nextProblem", mark!("Go to next problem"), CodeEvent::Language(LanguageCommand::NextProblem))
+            .words(mark!("next problem error warning diagnostic"))
             .keys("F8", "F8"),
-        in_editor("editor.prevProblem", "이전 문제로 이동", CodeEvent::Language(LanguageCommand::PrevProblem))
-            .words("prev previous problem error warning diagnostic 문제 오류")
+        in_editor("editor.prevProblem", mark!("Go to previous problem"), CodeEvent::Language(LanguageCommand::PrevProblem))
+            .words(mark!("prev previous problem error warning diagnostic"))
             .keys("⇧F8", "Shift+F8"),
-        in_editor("editor.definition", "정의로 이동", CodeEvent::Language(LanguageCommand::Definition))
-            .words("go to definition declaration 정의 선언")
+        in_editor("editor.definition", mark!("Go to definition"), CodeEvent::Language(LanguageCommand::Definition))
+            .words(mark!("go to definition declaration"))
             .keys("F12", "F12"),
-        in_editor("editor.references", "참조 찾기", CodeEvent::Language(LanguageCommand::References))
-            .words("find references usages 참조 사용")
+        in_editor("editor.references", mark!("Find references"), CodeEvent::Language(LanguageCommand::References))
+            .words(mark!("find references usages"))
             .keys("⇧F12", "Shift+F12"),
-        in_editor("editor.rename", "이름 바꾸기…", CodeEvent::Language(LanguageCommand::Rename))
-            .words("rename symbol refactor 이름 변경")
+        in_editor("editor.rename", mark!("Rename…"), CodeEvent::Language(LanguageCommand::Rename))
+            .words(mark!("rename symbol refactor"))
             .keys("F2", "F2"),
-        in_editor("editor.format", "문서 서식 맞추기", CodeEvent::Language(LanguageCommand::Format))
-            .words("format document prettier rustfmt 서식 정렬")
+        in_editor("editor.format", mark!("Format document"), CodeEvent::Language(LanguageCommand::Format))
+            .words(mark!("format document prettier rustfmt"))
             .keys("⇧⌥F", "Shift+Alt+F"),
-        in_editor("editor.complete", "자동 완성 열기", CodeEvent::Language(LanguageCommand::Complete))
-            .words("suggest completion autocomplete intellisense 자동 완성 제안")
+        in_editor("editor.complete", mark!("Trigger completion"), CodeEvent::Language(LanguageCommand::Complete))
+            .words(mark!("suggest completion autocomplete intellisense"))
             .keys("⌃Space", "Ctrl+Space"),
-        in_editor("editor.restartServers", "언어 서버 다시 시작", CodeEvent::Language(LanguageCommand::Restart))
-            .words("restart language server lsp 언어 서버"),
-        in_editor("editor.sendToChat", "선택한 코드를 채팅으로 보내기", CodeEvent::SendSelectionToChat)
-            .words("send selection chat composer code 채팅 보내기")
+        in_editor("editor.restartServers", mark!("Restart language server"), CodeEvent::Language(LanguageCommand::Restart))
+            .words(mark!("restart language server lsp")),
+        in_editor("editor.sendToChat", mark!("Send selection to chat"), CodeEvent::SendSelectionToChat)
+            .words(mark!("send selection chat composer code"))
             .keys("⌘L", "Ctrl+L"),
-        Command::new("run.execute", "실행", "실행", |frame, _, cx| {
+        Command::new("run.execute", t!("Run"), mark!("Run"), |frame, _, cx| {
             frame.update(cx, |_, cx| cx.emit(RunAction::Run));
         })
-        .words("run execute start play file command 실행")
+        .words(mark!("run execute start play file command"))
         .keys("⌃F5", "Ctrl+F5")
         .when(can_run),
-        Command::new("run.manage", "실행", "실행 명령 관리…", |frame, _, cx| {
+        Command::new("run.manage", t!("Run"), mark!("Manage run commands…"), |frame, _, cx| {
             frame.update(cx, |_, cx| cx.emit(RunAction::Manage));
         })
-        .words("run command manage edit configure 실행 명령 관리")
+        .words(mark!("run command manage edit configure"))
         .when(has_folder),
-        appearance("appearance.light", "화면 모드: 라이트", Mode::Light),
-        appearance("appearance.dark", "화면 모드: 다크", Mode::Dark),
-        appearance("appearance.system", "화면 모드: 자동(시스템)", Mode::System),
-        Command::new("window.close", "화면", "창 닫기", |_, _, cx| cx.dispatch_action(&Quit))
+        appearance("appearance.light", mark!("Appearance: light"), Mode::Light),
+        appearance("appearance.dark", mark!("Appearance: dark"), Mode::Dark),
+        appearance("appearance.system", mark!("Appearance: system"), Mode::System),
+        Command::new("window.close", tc!("command category", "Window"), mark!("Close window"), |_, _, cx| cx.dispatch_action(&Quit))
             .words("close window quit")
             .keys("", "Alt+F4")
             // Like the React app, which has it for the menu bar in the window.
             .when(|_, _| !MAC),
-        on_frame("help.checkUpdate", "도움말", "업데이트 확인", |frame, cx| {
+        on_frame("help.checkUpdate", t!("Help"), mark!("Check for updates"), |frame, cx| {
             frame.updates.update(cx, |updates, cx| updates.check(true, cx));
         })
         .words("update version"),
-        Command::new("help.github", "도움말", "GitHub 페이지", |_, _, cx| cx.open_url(REPO_URL)).words("github repository help"),
+        Command::new("help.github", t!("Help"), mark!("GitHub page"), |_, _, cx| cx.open_url(REPO_URL)).words("github repository help"),
     ]);
     for entry in frame.ext_host.read(cx).commands() {
         let ext_id = entry.ext_id.clone();
@@ -373,14 +396,14 @@ fn all(frame: &Frame, cx: &App) -> Vec<Command> {
         let id = format!("ext:{ext_id}/{cmd_id}");
         let keywords = format!("{} {} {}", entry.ext_name, ext_id, cmd_id);
         commands.push(
-            Command::new(id, entry.ext_name, entry.spec.title, move |frame, _, cx| {
+            Command::named(id, entry.ext_name, entry.spec.title, move |frame, _, cx| {
                 let host = frame.read(cx).ext_host.clone();
                 let (ext_id, cmd_id) = (ext_id.clone(), cmd_id.clone());
                 host.update(cx, |host, cx| {
                     host.run_command(&ext_id, &cmd_id, Value::Null, true, cx).detach();
                 });
             })
-            .words(keywords),
+            .also(&keywords),
         );
     }
     commands

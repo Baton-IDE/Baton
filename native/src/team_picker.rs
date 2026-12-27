@@ -1,4 +1,4 @@
-//! Agent mode in the message area: the switch "채팅 | 에이전트" above the box and the team button under it.
+//! Agent mode in the message area: the switch "Chat | Agent" above the box and the team button under it.
 
 use std::rc::Rc;
 
@@ -29,7 +29,7 @@ pub(crate) fn usable_teams<'a>(teams: &'a [Team], agents: &[AgentInfo]) -> Vec<&
     custom.chain(builtins).collect()
 }
 
-/// "채팅 | 에이전트", in the middle above the message box. A task's conversation has none.
+/// "Chat | Agent", in the middle above the message box. A task's conversation has none.
 pub fn mode_switch(store: &Entity<Store>, key: &str, cx: &App) -> Option<Div> {
     let session = store.read(cx).state.session(key).filter(|s| s.parent.is_none())?;
     let t = tokens(cx);
@@ -51,7 +51,7 @@ pub fn mode_switch(store: &Entity<Store>, key: &str, cx: &App) -> Option<Div> {
             .text_color(t.muted)
             .when(on, |d| d.bg(t.surface_3).text_color(t.text))
             .when(on && lead, |d| d.text_color(t.brand).font_weight(FontWeight::SEMIBOLD))
-            .when(busy, |d| d.tooltip(tip("응답이 끝난 뒤 바꿀 수 있어요")))
+            .when(busy, |d| d.tooltip(tip(t!("You can change this after the response"))))
             .child(label)
             .when(!on && locked, |d| d.opacity(0.45))
             .when(!on && !locked, |d| {
@@ -67,8 +67,8 @@ pub fn mode_switch(store: &Entity<Store>, key: &str, cx: &App) -> Option<Div> {
         .overflow_hidden()
         .bg(t.hover)
         .text_size(text(12.5))
-        .child(button("mode-chat", false, "채팅"))
-        .child(button("mode-agent", true, "에이전트"));
+        .child(button("mode-chat", false, tc!("chat mode", "Chat")))
+        .child(button("mode-agent", true, t!("Agent")));
     Some(div().flex().justify_center().mb(px(6.)).child(switch))
 }
 
@@ -102,13 +102,13 @@ impl TeamPicker {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("팀 파일 선택".into()),
+            prompt: Some(t!("Select a team file").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let path = match picked.await {
                 Ok(Ok(paths)) => paths.and_then(|mut list| list.drain(..).next()),
                 Ok(Err(error)) => {
-                    let message = format!("파일 선택 창을 열 수 없어요: {error}");
+                    let message = t!("Couldn't open the file picker: {error}", error);
                     let _ = cx.update(|window, cx| {
                         toast::push(window, Notification::error(message), cx);
                     });
@@ -143,12 +143,12 @@ impl Render for TeamPicker {
         let Some(session) = store.state.session(&self.key) else { return Empty.into_any_element() };
         let Some(lead) = &session.lead else { return Empty.into_any_element() };
         let current = lead.team_id.clone();
-        let name = store.state.teams.iter().find(|t| t.id == current).map_or("자동", |t| &t.name).to_owned();
+        let name = store.state.teams.iter().find(|t| t.id == current).map_or(t!("Auto"), |t| &t.name).to_owned();
         let enabled = session.attached && !session.archived;
         let teams: Rc<[Team]> = usable_teams(&store.state.teams, &store.state.agents).into_iter().cloned().collect();
         let trigger = chip("composer-team", enabled, cx)
             .text_color(tokens(cx).brand)
-            .named("총괄이 일을 맡길 팀 (대화 중에도 바꿀 수 있어요)")
+            .named(t!("Team the lead delegates to (can be changed during a chat)"))
             .child(icon(IconName::Users, 15.))
             .child(name)
             .child(icon(IconName::ChevronDown, 14.));
@@ -170,12 +170,12 @@ impl Render for TeamPicker {
                 })
             });
             let items: Vec<_> = items.collect();
-            // A shortcut; the settings' 팀 tab also shows what would change and exports.
+            // A shortcut; the settings' Teams tab also shows what would change and exports.
             let this = this.clone();
-            let import = Item::new("team-import", "팀 파일 가져오기…", false)
+            let import = Item::new("team-import", t!("Import team file…"), false)
                 .build(cx, move |window, cx| this.update(cx, |this, cx| this.import_team_file(window, cx)));
             let import = section(items.is_empty(), "", cx).child(import);
-            let teams = (!items.is_empty()).then(|| section(true, "팀", cx).children(items).into_any_element());
+            let teams = (!items.is_empty()).then(|| section(true, t!("Team"), cx).children(items).into_any_element());
             teams.into_iter().chain([import.into_any_element()]).collect()
         })
         .into_any_element()

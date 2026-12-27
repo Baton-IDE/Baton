@@ -147,7 +147,7 @@ impl PendingCards {
                         state = state.default_value(default_text);
                     }
                     if has_choices {
-                        state = state.placeholder(OTHER_LABEL);
+                        state = state.placeholder(baton_i18n::text(OTHER_LABEL));
                     }
                     state
                 });
@@ -336,7 +336,7 @@ impl PendingCards {
             .tool_call
             .as_ref()
             .and_then(|t| t.title.as_deref())
-            .unwrap_or("도구 실행")
+            .unwrap_or(t!("Run a tool"))
             .to_owned();
         let req_key = req.key.clone();
         let scroll_id = SharedString::from(format!("perm-title-{}", req.key));
@@ -373,7 +373,7 @@ impl PendingCards {
                         h_flex()
                             .gap_1()
                             .child(div().font_weight(FontWeight::BOLD).child(agent_name))
-                            .child("권한 요청"),
+                            .child(t!("Permission request")),
                     ),
             )
             .child(
@@ -422,7 +422,7 @@ impl PendingCards {
                     h_flex()
                         .gap_1()
                         .child(div().font_weight(FontWeight::BOLD).child(agent_name))
-                        .child("질문"),
+                        .child(t!("Question")),
                 ),
         );
 
@@ -431,7 +431,7 @@ impl PendingCards {
                 div()
                     .text_size(text(12.))
                     .text_color(t.muted)
-                    .child("에이전트가 기다리지 않고 넘어갔어요. 답변은 메시지로 보내요."),
+                    .child(t!("The agent moved on without waiting. Your answer is sent as a message.")),
             );
         }
         if !message.is_empty() {
@@ -455,7 +455,7 @@ impl PendingCards {
             .child(
                 Self::action_button(
                     SharedString::from(format!("q-submit-{}", req.key)),
-                    if confirm_only { "확인" } else { "답변 보내기" },
+                    if confirm_only { t!("OK") } else { t!("Send answer") },
                     true,
                     submit_ti,
                     t,
@@ -468,7 +468,7 @@ impl PendingCards {
             .child(
                 Self::action_button(
                     SharedString::from(format!("q-decline-{}", req.key)),
-                    "건너뛰기",
+                    t!("Skip"),
                     false,
                     decline_ti,
                     t,
@@ -512,7 +512,7 @@ impl PendingCards {
                 div()
                     .text_size(text(12.))
                     .text_color(t.muted)
-                    .child("선택 사항"),
+                    .child(t!("Optional")),
             );
         }
         field = field.child(legend);
@@ -615,7 +615,7 @@ impl PendingCards {
                 q.header.as_str()
             };
             let aria_label = if has_choices {
-                format!("{base_label} {OTHER_LABEL}").trim().to_owned()
+                format!("{base_label} {}", baton_i18n::text(OTHER_LABEL)).trim().to_owned()
             } else if !base_label.is_empty() {
                 base_label.to_owned()
             } else {

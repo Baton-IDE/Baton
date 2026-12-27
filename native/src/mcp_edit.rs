@@ -7,8 +7,8 @@ use baton_core::mcp::{
 };
 use serde_json::{Map, Value};
 
-const BAD_NAME: &str = "이름은 영문, 숫자, -, _만 1~64자로 입력할 수 있어요.";
-const TAKEN: &str = "이미 같은 이름의 서버가 있어요.";
+const BAD_NAME: &str = mark!("A name is 1–64 letters, numbers, -, or _.");
+const TAKEN: &str = mark!("A server with this name already exists.");
 
 /// The form's fields. Those of the other transport are kept, so that switching back and forth loses nothing.
 #[derive(Clone, Default, PartialEq)]
@@ -70,16 +70,16 @@ impl Draft {
     /// `taken`: the names of the other servers.
     pub fn errors(&self, taken: &[String]) -> Errors {
         let name = match self.name.trim() {
-            "" => Some("서버 이름을 입력해 주세요."),
-            name if is_reserved(name) => Some("\"baton\"은 예약된 이름이라 사용할 수 없어요."),
-            name if !is_name(name) => Some(BAD_NAME),
-            name if contains(taken, name) => Some(TAKEN),
+            "" => Some(t!("Enter a server name.")),
+            name if is_reserved(name) => Some(t!("“baton” is a reserved name.")),
+            name if !is_name(name) => Some(baton_i18n::text(BAD_NAME)),
+            name if contains(taken, name) => Some(baton_i18n::text(TAKEN)),
             _ => None,
         };
         if self.http {
             Errors { name, url: url_error(&self.url), pairs: pairs_error(&self.headers, true), command: None }
         } else {
-            let command = self.command.trim().is_empty().then_some("실행할 명령을 입력해 주세요.");
+            let command = self.command.trim().is_empty().then_some(t!("Enter the command to run."));
             Errors { name, command, pairs: pairs_error(&self.env, false), url: None }
         }
     }
@@ -112,16 +112,16 @@ pub fn contains(names: &[String], name: &str) -> bool {
 fn url_error(url: &str) -> Option<&'static str> {
     let url = url.trim();
     if url.is_empty() {
-        return Some("서버 URL을 입력해 주세요.");
+        return Some(t!("Enter the server URL."));
     }
-    let error = check("url", McpTransport::Http { url: url.to_owned(), headers: Vec::new() }).err()?;
+    check("url", McpTransport::Http { url: url.to_owned(), headers: Vec::new() }).err()?;
     let scheme = url.split(':').next().unwrap_or_default();
-    Some(if error.contains("올바른") {
-        "올바른 URL 형식이 아니에요."
+    Some(if url::Url::parse(url).is_err() {
+        t!("This isn't a valid URL.")
     } else if scheme.eq_ignore_ascii_case("http") {
-        "http:// 주소는 localhost(127.0.0.1, ::1)에서만 사용할 수 있어요. 원격 서버는 https://를 사용해 주세요."
+        t!("http:// works only for localhost (127.0.0.1, ::1). Use https:// for remote servers.")
     } else {
-        "https:// 주소(또는 localhost의 http://)만 사용할 수 있어요."
+        t!("Only https:// addresses (or http:// on localhost) can be used.")
     })
 }
 
@@ -129,11 +129,11 @@ fn pairs_error(rows: &[McpEnvVar], headers: bool) -> Option<&'static str> {
     let mut seen: Vec<String> = Vec::new();
     for row in clean(rows) {
         if row.name.is_empty() {
-            return Some(if headers { "헤더 이름을 입력해 주세요." } else { "환경 변수 이름을 입력해 주세요." });
+            return Some(if headers { t!("Enter a header name.") } else { t!("Enter an environment variable name.") });
         }
         let name = if headers { row.name.to_lowercase() } else { row.name };
         if seen.contains(&name) {
-            return Some(if headers { "같은 이름의 헤더가 중복되어 있어요." } else { "같은 이름의 환경 변수가 중복되어 있어요." });
+            return Some(if headers { t!("Two headers have the same name.") } else { t!("Two environment variables have the same name.") });
         }
         seen.push(name);
     }
@@ -170,10 +170,10 @@ pub struct Import {
 pub fn import_text(text: &str, format: Format, taken: &[String]) -> Result<Import, String> {
     let text = text.trim();
     if text.is_empty() {
-        return Err("가져올 JSON 또는 TOML을 입력해 주세요.".into());
+        return Err(t!("Enter the JSON or TOML to import.").into());
     }
     let parsed = match format.resolve(text) {
-        Format::Json => serde_json::from_str(text).map_err(|_| "올바른 JSON 형식이 아니에요.")?,
+        Format::Json => serde_json::from_str(text).map_err(|_| t!("This isn't valid JSON."))?,
         _ => mcp::mcp_parse_toml(text.to_owned())?,
     };
     import(&parsed, taken)
@@ -183,9 +183,9 @@ pub fn import_text(text: &str, format: Format, taken: &[String]) -> Result<Impor
 const WRAPPERS: [&str; 3] = ["mcpServers", "servers", "mcp_servers"];
 
 fn import(parsed: &Value, taken: &[String]) -> Result<Import, String> {
-    let mut entries = parsed.as_object().ok_or("설정은 객체 형식이어야 해요.")?;
+    let mut entries = parsed.as_object().ok_or(t!("The configuration must be an object."))?;
     if let Some((key, inner)) = WRAPPERS.iter().find_map(|key| Some((key, entries.get(*key)?))) {
-        let inner = inner.as_object().ok_or_else(|| format!("\"{key}\" 값은 객체여야 해요."))?;
+        let inner = inner.as_object().ok_or_else(|| t!("The value of “{key}” must be an object.", key))?;
         // Otherwise it is a server that happens to have this name.
         if !["command", "url", "type"].iter().any(|field| inner.get(*field).is_some_and(Value::is_string)) {
             entries = inner;
@@ -212,35 +212,35 @@ fn field<'a>(config: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
 }
 
 fn import_server(name: &str, config: &Value, taken: &[String]) -> Result<McpServerConfig, String> {
-    let config = config.as_object().ok_or("서버 설정 형식이 올바르지 않아요.")?;
+    let config = config.as_object().ok_or(t!("The server configuration isn't valid."))?;
     if is_reserved(name) {
-        return Err("\"baton\"은 예약된 이름이라 가져올 수 없어요.".into());
+        return Err(t!("“baton” is a reserved name, so it can't be imported.").into());
     }
     if !is_name(name) {
-        return Err(BAD_NAME.into());
+        return Err(baton_i18n::text(BAD_NAME).into());
     }
     if contains(taken, name) {
-        return Err(TAKEN.into());
+        return Err(baton_i18n::text(TAKEN).into());
     }
     let text = |name: &str| config.get(name).and_then(Value::as_str).map(str::trim);
     let kind = text("type").unwrap_or_default().to_lowercase();
     if kind == "sse" {
-        return Err("sse 서버는 아직 지원하지 않아요.".into());
+        return Err(t!("SSE servers aren't supported yet.").into());
     }
     // Codex reads these from variables when it runs; Baton only has plain headers.
     if field(config, "bearer_token_env_var").is_some() {
-        return Err("bearer_token_env_var는 아직 지원하지 않아요 · 헤더로 직접 넣어 주세요".into());
+        return Err(t!("bearer_token_env_var isn't supported yet · add it as a header").into());
     }
     if field(config, "env_http_headers").is_some() {
-        return Err("env_http_headers는 아직 지원하지 않아요 · 헤더 값을 직접 넣어 주세요".into());
+        return Err(t!("env_http_headers isn't supported yet · enter the header values directly").into());
     }
     let http = match kind.as_str() {
         "http" | "streamable-http" | "streamablehttp" => true,
         "stdio" => false,
         "" if text("command").is_some() => false,
         "" if text("url").is_some() => true,
-        "" => return Err("command 또는 url 항목이 필요해요.".into()),
-        other => return Err(format!("지원하지 않는 전송 방식({other})이에요.")),
+        "" => return Err(t!("A command or url field is required.").into()),
+        other => return Err(t!("Unsupported transport ({other}).", other)),
     };
     let transport = if http {
         let url = text("url").unwrap_or_default();
@@ -249,19 +249,19 @@ fn import_server(name: &str, config: &Value, taken: &[String]) -> Result<McpServ
         }
         // VS Code has `headers`, Codex `http_headers`.
         let headers = field(config, "headers").or_else(|| field(config, "http_headers"));
-        let headers = pairs(headers).ok_or("headers 형식이 올바르지 않아요.")?;
+        let headers = pairs(headers).ok_or(t!("The headers field isn't valid."))?;
         if let Some(error) = pairs_error(&headers, true) {
             return Err(error.into());
         }
         McpTransport::Http { url: url.to_owned(), headers: clean(&headers) }
     } else {
-        let command = text("command").filter(|command| !command.is_empty()).ok_or("실행할 명령(command)이 비어 있어요.")?;
+        let command = text("command").filter(|command| !command.is_empty()).ok_or(t!("The command to run (command) is empty."))?;
         let args = match field(config, "args") {
             None => Some(Vec::new()),
             Some(args) => args.as_array().and_then(|args| args.iter().map(|arg| arg.as_str().map(str::to_owned)).collect()),
         };
-        let args = args.ok_or("args는 문자열 배열이어야 해요.")?;
-        let env = pairs(field(config, "env")).ok_or("env 형식이 올바르지 않아요.")?;
+        let args = args.ok_or(t!("args must be an array of strings."))?;
+        let env = pairs(field(config, "env")).ok_or(t!("The env field isn't valid."))?;
         if let Some(error) = pairs_error(&env, false) {
             return Err(error.into());
         }
@@ -323,7 +323,7 @@ pub fn summary(server: &McpServerConfig) -> String {
 }
 
 pub fn check_summary(result: &McpCheckResult) -> String {
-    format!("연결됨 · 도구 {}개 · {}ms", result.tools.len(), result.elapsed_ms)
+    t!("Connected · Tools: {tools} · {ms}ms", tools = result.tools.len(), ms = result.elapsed_ms)
 }
 
 fn agent_name(id: &str, support: &[McpAgentSupport]) -> String {
@@ -374,7 +374,7 @@ pub fn conflict_warning(name: &str, own: &[McpAgentOwnServer], support: &[McpAge
             agents.push(agent);
         }
     }
-    (!agents.is_empty()).then(|| format!("{} 설정에도 같은 이름이 있어요 · 중복으로 붙을 수 있어요", agents.join(", ")))
+    (!agents.is_empty()).then(|| t!("Also in the {agents} settings · it may be attached twice", agents = agents.join(", ")))
 }
 
 #[cfg(test)]

@@ -24,8 +24,8 @@ const MAX_LINE_CHARS: usize = 500;
 /// For walking the folder; less than what a page may take.
 const WALK_TIME: Duration = Duration::from_secs(20);
 
-pub(crate) const NO_FOLDER: &str = "열린 폴더가 없어요. 폴더를 먼저 열어 주세요.";
-const NO_REPO: &str = "git 저장소가 아니에요.";
+pub(crate) const NO_FOLDER: &str = mark!("No folder is open. Open a folder first.");
+const NO_REPO: &str = mark!("Not a git repository.");
 
 /// Folders and files that no permission opens, in lower case.
 const PROTECTED: &[&str] = &[
@@ -87,15 +87,15 @@ impl Access {
             "secrets.read" => self.allowed.secrets_read,
             _ => false,
         };
-        if has { Ok(()) } else { Err(format!("{permission} 권한이 필요해요. extension.json에 적고 사용자가 허락해야 해요.")) }
+        if has { Ok(()) } else { Err(t!("The {permission} permission is required. Add it to extension.json, and the user has to allow it.", permission)) }
     }
 
     /// Answers a request in the open folder. Blocks.
     pub(crate) fn run(&self, folder: Option<&str>, method: &str, params: &Value) -> Result<Value, String> {
-        let permission = permission_of(method).ok_or_else(|| format!("허용되지 않은 요청이에요: {method}"))?;
+        let permission = permission_of(method).ok_or_else(|| t!("This request isn't allowed: {method}", method))?;
         self.require(permission)?;
-        let folder = folder.filter(|path| !path.is_empty()).ok_or(NO_FOLDER)?;
-        let root = fs::canonicalize(folder).map_err(|_| "작업 폴더를 찾을 수 없어요.")?;
+        let folder = folder.filter(|path| !path.is_empty()).ok_or(baton_i18n::text(NO_FOLDER))?;
+        let root = fs::canonicalize(folder).map_err(|_| t!("Couldn't find the workspace folder."))?;
         let at = Folder { access: self, folder, root };
         match method {
             "files.read" => at.read(text(params, "path")?),
@@ -152,8 +152,8 @@ impl Folder<'_> {
     }
 
     fn file(&self, real: &str, path: &str) -> Result<Metadata, String> {
-        let meta = fs::metadata(self.root.join(real)).map_err(|_| format!("파일을 찾을 수 없어요: {path}"))?;
-        if meta.is_file() { Ok(meta) } else { Err(format!("파일이 아니에요: {path}")) }
+        let meta = fs::metadata(self.root.join(real)).map_err(|_| t!("File not found: {path}", path))?;
+        if meta.is_file() { Ok(meta) } else { Err(t!("Not a file: {path}", path)) }
     }
 
     fn is_link(&self, path: &str) -> bool {
@@ -162,12 +162,12 @@ impl Folder<'_> {
 
     fn read(&self, path: &str) -> Result<Value, String> {
         let real = self.locate(path, Use::Read)?;
-        let too_large = || format!("1 MB가 넘는 파일은 읽을 수 없어요: {path}");
+        let too_large = || t!("Files larger than 1 MB can't be read: {path}", path);
         if self.file(&real, path)?.len() > MAX_TEXT as u64 {
             return Err(too_large());
         }
         let content = files::read_file(self.folder, &real).map_err(|e| match e.kind {
-            "binary" => format!("글(UTF-8) 파일이 아니에요: {path}"),
+            "binary" => t!("Not a text (UTF-8) file: {path}", path),
             "too_large" => too_large(),
             _ => fs_error(e),
         })?;
@@ -184,7 +184,7 @@ impl Folder<'_> {
     fn search(&self, params: &Value) -> Result<Value, String> {
         let query = text(params, "query")?;
         if query.is_empty() || query.chars().count() > MAX_QUERY_CHARS {
-            return Err("찾을 말은 1~1,000자로 적어 주세요.".into());
+            return Err(t!("The search text must be 1–1,000 characters.").into());
         }
         let glob = glob(params)?;
         let options = SearchOptions {
@@ -210,14 +210,14 @@ impl Folder<'_> {
     fn make_room(&self, path: &str) -> Result<String, String> {
         let real = self.locate(path, Use::Write)?;
         if let Some(parent) = self.root.join(real).parent() {
-            fs::create_dir_all(parent).map_err(|_| format!("상위 폴더를 만들지 못했어요: {path}"))?;
+            fs::create_dir_all(parent).map_err(|_| t!("Couldn't create the parent folder: {path}", path))?;
         }
         self.locate(path, Use::Write)
     }
 
     fn write(&self, path: &str, text: &str) -> Result<Value, String> {
         if text.len() > MAX_TEXT {
-            return Err(format!("1 MB가 넘는 글은 저장할 수 없어요: {path}"));
+            return Err(t!("Text larger than 1 MB can't be saved: {path}", path));
         }
         let real = self.make_room(path)?;
         files::write_file(self.folder, &real, text, None).map_err(fs_error)?;
@@ -228,7 +228,7 @@ impl Folder<'_> {
     fn movable(&self, path: &str) -> Result<String, String> {
         let real = self.locate(path, Use::Write)?;
         self.file(&real, path)?;
-        if self.is_link(path) { Err(format!("링크는 옮기거나 지울 수 없어요: {path}")) } else { Ok(real) }
+        if self.is_link(path) { Err(t!("Links can't be moved or deleted: {path}", path)) } else { Ok(real) }
     }
 
     fn rename(&self, from: &str, to: &str) -> Result<Value, String> {
@@ -236,7 +236,7 @@ impl Folder<'_> {
         let target = self.locate(to, Use::Write)?;
         // Or a file could be read by moving it to where reading is allowed.
         if self.access.matches(&target, Use::Read) && !self.access.matches(&real, Use::Read) {
-            return Err(format!("읽을 수 없는 파일은 읽을 수 있는 곳으로 옮길 수 없어요: {from}"));
+            return Err(t!("A file that can't be read can't be moved to a place where it can: {from}", from));
         }
         self.make_room(to)?;
         files::rename_entry(self.folder, &real, to).map_err(fs_error)?;
@@ -251,7 +251,7 @@ impl Folder<'_> {
 
     /// The opened folder's place in the repository, in front of Git's paths.
     fn prefix(&self) -> Result<String, String> {
-        git::prefix(self.folder).map_err(public)?.ok_or_else(|| NO_REPO.into())
+        git::prefix(self.folder).map_err(public)?.ok_or_else(|| baton_i18n::text(NO_REPO).into())
     }
 
     fn git_status(&self) -> Result<Value, String> {
@@ -314,7 +314,7 @@ impl Folder<'_> {
         } else {
             // Git compares the link itself, but the file it leads to would be read.
             if !staged && self.is_link(path) {
-                return Err(format!("링크는 비교할 수 없어요: {path}"));
+                return Err(t!("Links can't be compared: {path}", path));
             }
             let texts = gitdiff::diff_texts(self.folder, path, staged).map_err(fs_error)?;
             // This permission is for what Git shows: a new file, but not an ignored one.
@@ -322,16 +322,16 @@ impl Folder<'_> {
                 let status = git::status(self.folder).map_err(public)?;
                 let asked = format!("{prefix}{path}");
                 if !status.files.iter().any(|file| file.path == asked) {
-                    return Err(format!("Git이 다루지 않는 파일이에요: {path}"));
+                    return Err(t!("Git doesn't track this file: {path}", path));
                 }
             }
             texts
         };
         if texts.binary {
-            return Err(format!("글 파일이 아니거나 너무 커서 비교할 수 없어요: {path}"));
+            return Err(t!("Can't compare this file because it isn't text or is too large: {path}", path));
         }
         if [&texts.original, &texts.modified].into_iter().flatten().any(|text| text.len() > MAX_TEXT) {
-            return Err(format!("1 MB가 넘는 파일은 비교할 수 없어요: {path}"));
+            return Err(t!("Files larger than 1 MB can't be compared: {path}", path));
         }
         Ok(json!({ "before": texts.original, "after": texts.modified }))
     }
@@ -355,7 +355,7 @@ pub(crate) fn check_place(root: &Path, path: &str) -> Result<(), String> {
 }
 
 fn outside(path: &str) -> String {
-    format!("허락된 경로가 아니에요: {path}")
+    t!("This path isn't allowed: {path}", path)
 }
 
 /// Relative and `/`-separated, without what Windows would read as another name (`a.`, `a `, `a:b`).
@@ -390,9 +390,9 @@ fn visible(path: &str) -> bool {
 /// Checks `path`; the error is about `asked`, which may be a link to it.
 fn guard(path: &str, asked: &str, to: Use) -> Result<(), String> {
     if !well_formed(path) {
-        return Err(format!("올바르지 않은 경로예요: {asked}"));
+        return Err(t!("This path isn't valid: {asked}", asked));
     }
-    if protected(path, to) { Err(format!("보호된 파일이라 쓸 수 없어요: {asked}")) } else { Ok(()) }
+    if protected(path, to) { Err(t!("This file is protected and can't be written: {asked}", asked)) } else { Ok(()) }
 }
 
 /// Where `path` leads, relative to `root`; what doesn't exist yet stays as asked. `None` when it leaves the folder or
@@ -438,7 +438,7 @@ fn glob(params: &Value) -> Result<Option<globset::GlobMatcher>, String> {
     let pattern = text(params, "glob")?;
     let short = pattern.chars().count() <= MAX_GLOB_CHARS && !pattern.contains('\\');
     let glob = short.then(|| compile(pattern)).flatten();
-    glob.map(|glob| Some(glob.compile_matcher())).ok_or_else(|| "glob 패턴이 올바르지 않아요.".into())
+    glob.map(|glob| Some(glob.compile_matcher())).ok_or_else(|| t!("The glob pattern isn't valid.").into())
 }
 
 /// Runs a walk through the folder that ends when it takes too long.
@@ -446,7 +446,7 @@ fn in_time<T>(walk: impl FnOnce(&dyn Fn() -> bool) -> Result<T, FsError>) -> Res
     let end = Instant::now() + WALK_TIME;
     let stopped = || Instant::now() >= end;
     let found = walk(&stopped).map_err(fs_error)?;
-    if stopped() { Err("폴더가 커서 다 찾지 못했어요. 범위를 좁혀 주세요.".into()) } else { Ok(found) }
+    if stopped() { Err(t!("The folder is too large to search completely. Narrow the search.").into()) } else { Ok(found) }
 }
 
 /// Core's message without the details after it, which may be Git's or the system's words with absolute paths.
@@ -473,7 +473,7 @@ fn without_address(author: &str) -> String {
 /// Never something that Git could take for an option or another kind of name.
 fn hash(text: &str) -> Result<&str, String> {
     let valid = (4..=64).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit());
-    if valid { Ok(text) } else { Err("올바르지 않은 커밋 해시예요.".into()) }
+    if valid { Ok(text) } else { Err(t!("The commit hash isn't valid.").into()) }
 }
 
 fn optional<'a>(params: &'a Value, name: &str) -> Option<&'a Value> {
@@ -481,18 +481,18 @@ fn optional<'a>(params: &'a Value, name: &str) -> Option<&'a Value> {
 }
 
 fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str, String> {
-    params.get(name).and_then(Value::as_str).ok_or_else(|| format!("{name} 값은 글자로 적어 주세요."))
+    params.get(name).and_then(Value::as_str).ok_or_else(|| t!("The value of {name} must be a string.", name))
 }
 
 fn flag(params: &Value, name: &str) -> Result<bool, String> {
     let Some(value) = optional(params, name) else { return Ok(false) };
-    value.as_bool().ok_or_else(|| format!("{name} 값은 true나 false로 적어 주세요."))
+    value.as_bool().ok_or_else(|| t!("The value of {name} must be true or false.", name))
 }
 
 /// A number brought into the range.
 fn count(params: &Value, name: &str, default: usize, min: usize, max: usize) -> Result<usize, String> {
     let Some(value) = optional(params, name) else { return Ok(default) };
-    let number = value.as_f64().ok_or_else(|| format!("{name} 값은 숫자로 적어 주세요."))?;
+    let number = value.as_f64().ok_or_else(|| t!("The value of {name} must be a number.", name))?;
     Ok(number.clamp(min as f64, max as f64) as usize)
 }
 

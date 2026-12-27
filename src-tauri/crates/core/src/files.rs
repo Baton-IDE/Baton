@@ -89,28 +89,28 @@ fn hide_window(cmd: &mut Command) {
 pub(crate) fn canonical_root(root: &str) -> Result<PathBuf, FsError> {
     let p = Path::new(root);
     if !p.is_dir() {
-        return Err(FsError::not_found("작업 폴더를 찾을 수 없어요."));
+        return Err(FsError::not_found(t!("Working folder not found.")));
     }
-    std::fs::canonicalize(p).map_err(|e| FsError::io(format!("작업 폴더 경로를 확인하지 못했어요: {e}")))
+    std::fs::canonicalize(p).map_err(|e| FsError::io(t!("Couldn't check the working folder's path: {e}", e)))
 }
 
 /// Validate a path relative to `root` and split it into safe path segments.
 pub(crate) fn parse_rel_segments(rel: &str, allow_empty: bool) -> Result<Vec<String>, FsError> {
     if rel.contains('\0') {
-        return Err(FsError::invalid_path("올바르지 않은 경로예요."));
+        return Err(FsError::invalid_path(t!("The path isn't valid.")));
     }
     if rel.starts_with('/') || rel.starts_with('\\') || Path::new(rel).is_absolute() {
-        return Err(FsError::invalid_path("절대 경로에는 접근할 수 없어요."));
+        return Err(FsError::invalid_path(t!("Absolute paths can't be accessed.")));
     }
     // Reject Windows drive-letter prefixes (e.g. "C:foo") on every platform.
     let bytes = rel.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        return Err(FsError::invalid_path("절대 경로에는 접근할 수 없어요."));
+        return Err(FsError::invalid_path(t!("Absolute paths can't be accessed.")));
     }
     for comp in Path::new(rel).components() {
         match comp {
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(FsError::invalid_path("작업 폴더 밖의 경로에는 접근할 수 없어요."));
+                return Err(FsError::invalid_path(t!("Paths outside the working folder can't be accessed.")));
             }
             Component::CurDir | Component::Normal(_) => {}
         }
@@ -121,12 +121,12 @@ pub(crate) fn parse_rel_segments(rel: &str, allow_empty: bool) -> Result<Vec<Str
             continue;
         }
         if seg == ".." {
-            return Err(FsError::invalid_path("작업 폴더 밖의 경로에는 접근할 수 없어요."));
+            return Err(FsError::invalid_path(t!("Paths outside the working folder can't be accessed.")));
         }
         segments.push(seg.to_string());
     }
     if segments.is_empty() && !allow_empty {
-        return Err(FsError::invalid_path("파일 경로가 비어 있어요."));
+        return Err(FsError::invalid_path(t!("The file path is empty.")));
     }
     Ok(segments)
 }
@@ -142,11 +142,11 @@ pub(crate) fn join_segments(root: &Path, segments: &[String]) -> PathBuf {
 fn resolve_existing(canon_root: &Path, segments: &[String]) -> Result<PathBuf, FsError> {
     let raw = join_segments(canon_root, segments);
     let canon = std::fs::canonicalize(&raw).map_err(|e| match e.kind() {
-        ErrorKind::NotFound => FsError::not_found("파일이나 폴더를 찾을 수 없어요."),
-        _ => FsError::io(format!("경로를 확인하지 못했어요: {e}")),
+        ErrorKind::NotFound => FsError::not_found(t!("File or folder not found.")),
+        _ => FsError::io(t!("Couldn't check the path: {e}", e)),
     })?;
     if !canon.starts_with(canon_root) {
-        return Err(FsError::invalid_path("작업 폴더 밖을 가리키는 경로에는 접근할 수 없어요."));
+        return Err(FsError::invalid_path(t!("Paths that lead outside the working folder can't be accessed.")));
     }
     Ok(canon)
 }
@@ -158,7 +158,7 @@ pub fn resolve_existing_dir(root: &str, rel: &str) -> Result<PathBuf, FsError> {
     let segments = parse_rel_segments(rel, true)?;
     let canon = resolve_existing(&canon_root, &segments)?;
     if !canon.is_dir() {
-        return Err(FsError::invalid_path("작업 디렉터리가 폴더가 아니에요."));
+        return Err(FsError::invalid_path(t!("The working directory isn't a folder.")));
     }
     Ok(canon)
 }
@@ -174,20 +174,20 @@ fn resolve_new_target(canon_root: &Path, segments: &[String]) -> Result<PathBuf,
         match std::fs::symlink_metadata(&candidate) {
             Ok(_) => {
                 let canon = std::fs::canonicalize(&candidate).map_err(|e| match e.kind() {
-                    ErrorKind::NotFound => FsError::invalid_path("유효하지 않은 심볼릭 링크 경로예요."),
-                    _ => FsError::io(format!("경로를 확인하지 못했어요: {e}")),
+                    ErrorKind::NotFound => FsError::invalid_path(t!("The symbolic link's path isn't valid.")),
+                    _ => FsError::io(t!("Couldn't check the path: {e}", e)),
                 })?;
                 if !canon.starts_with(canon_root) {
-                    return Err(FsError::invalid_path("작업 폴더 밖을 가리키는 경로에는 생성할 수 없어요."));
+                    return Err(FsError::invalid_path(t!("Nothing can be created at a path that leads outside the working folder.")));
                 }
                 if idx + 1 < segments.len() && !canon.is_dir() {
-                    return Err(FsError::invalid_path("상위 경로가 폴더가 아니에요."));
+                    return Err(FsError::invalid_path(t!("The parent path isn't a folder.")));
                 }
                 current = canon;
                 idx += 1;
             }
             Err(e) if e.kind() == ErrorKind::NotFound => break,
-            Err(e) => return Err(FsError::io(format!("경로를 확인하지 못했어요: {e}"))),
+            Err(e) => return Err(FsError::io(t!("Couldn't check the path: {e}", e))),
         }
     }
 
@@ -255,12 +255,12 @@ pub fn list_dir(root: &str, dir: &str) -> Result<Vec<FsEntry>, FsError> {
     let segments = parse_rel_segments(dir, true)?;
     let canon_dir = resolve_existing(&canon_root, &segments)?;
     if !canon_dir.is_dir() {
-        return Err(FsError::invalid_path("폴더 경로가 아니에요."));
+        return Err(FsError::invalid_path(t!("Not a folder path.")));
     }
 
     let prefix = segments.join("/");
     let read_dir = std::fs::read_dir(&canon_dir)
-        .map_err(|e| FsError::io(format!("폴더를 읽지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't read the folder: {e}", e)))?;
 
     let mut entries = Vec::new();
     for item in read_dir {
@@ -299,23 +299,23 @@ pub(crate) fn read_file_in(canon_root: &Path, path: &str) -> Result<FileContent,
     let segments = parse_rel_segments(path, false)?;
     let canon = resolve_existing(canon_root, &segments)?;
     let meta = std::fs::metadata(&canon)
-        .map_err(|e| FsError::io(format!("파일 정보를 읽지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't read the file's details: {e}", e)))?;
     if !meta.is_file() {
-        return Err(FsError::invalid_path("파일이 아니에요."));
+        return Err(FsError::invalid_path(t!("Not a file.")));
     }
     if meta.len() > MAX_READ_BYTES {
-        return Err(FsError::too_large("2MB가 넘는 파일은 편집기에서 열 수 없어요."));
+        return Err(FsError::too_large(t!("Files over 2 MB can't be opened in the editor.")));
     }
     let bytes = std::fs::read(&canon)
-        .map_err(|e| FsError::io(format!("파일을 읽지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't read the file: {e}", e)))?;
     if bytes.len() as u64 > MAX_READ_BYTES {
-        return Err(FsError::too_large("2MB가 넘는 파일은 편집기에서 열 수 없어요."));
+        return Err(FsError::too_large(t!("Files over 2 MB can't be opened in the editor.")));
     }
     if bytes.contains(&0) {
-        return Err(FsError::binary("바이너리 파일은 편집기에서 열 수 없어요."));
+        return Err(FsError::binary(t!("Binary files can't be opened in the editor.")));
     }
     let text = String::from_utf8(bytes)
-        .map_err(|_| FsError::binary("UTF-8 텍스트 파일이 아니어서 편집기에서 열 수 없어요."))?;
+        .map_err(|_| FsError::binary(t!("This isn't a UTF-8 text file, so the editor can't open it.")))?;
     let mtime = mtime_us(&meta);
     Ok(FileContent { text, mtime })
 }
@@ -337,43 +337,43 @@ pub(crate) fn write_file_in(
     let (write_target, existing_perms) = match std::fs::symlink_metadata(&raw) {
         Ok(_) => {
             let canon = std::fs::canonicalize(&raw)
-                .map_err(|e| FsError::io(format!("파일 경로를 확인하지 못했어요: {e}")))?;
+                .map_err(|e| FsError::io(t!("Couldn't check the file path: {e}", e)))?;
             if !canon.starts_with(canon_root) {
-                return Err(FsError::invalid_path("작업 폴더 밖을 가리키는 경로에는 저장할 수 없어요."));
+                return Err(FsError::invalid_path(t!("Can't save to a path that leads outside the working folder.")));
             }
             let meta = std::fs::metadata(&canon)
-                .map_err(|e| FsError::io(format!("파일 정보를 읽지 못했어요: {e}")))?;
+                .map_err(|e| FsError::io(t!("Couldn't read the file's details: {e}", e)))?;
             if !meta.is_file() {
-                return Err(FsError::invalid_path("폴더에는 파일 내용을 저장할 수 없어요."));
+                return Err(FsError::invalid_path(t!("Can't save file contents to a folder.")));
             }
             if let Some(expected) = expected_mtime {
                 if mtime_us(&meta) != expected {
-                    return Err(FsError::conflict("파일이 디스크에서 바뀌었어요."));
+                    return Err(FsError::conflict(t!("The file changed on disk.")));
                 }
             }
             (canon, Some(meta.permissions()))
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {
             if expected_mtime.is_some() {
-                return Err(FsError::conflict("파일이 디스크에서 삭제되었거나 바뀌었어요."));
+                return Err(FsError::conflict(t!("The file was deleted or changed on disk.")));
             }
-            let parent = raw.parent().ok_or_else(|| FsError::invalid_path("상위 폴더가 없어요."))?;
+            let parent = raw.parent().ok_or_else(|| FsError::invalid_path(t!("There is no parent folder.")))?;
             let canon_parent = std::fs::canonicalize(parent).map_err(|err| match err.kind() {
-                ErrorKind::NotFound => FsError::not_found("상위 폴더를 찾을 수 없어요."),
-                _ => FsError::io(format!("상위 폴더를 확인하지 못했어요: {err}")),
+                ErrorKind::NotFound => FsError::not_found(t!("Parent folder not found.")),
+                _ => FsError::io(t!("Couldn't check the parent folder: {err}", err)),
             })?;
             if !canon_parent.starts_with(canon_root) || !canon_parent.is_dir() {
-                return Err(FsError::invalid_path("작업 폴더 밖에는 저장할 수 없어요."));
+                return Err(FsError::invalid_path(t!("Can't save outside the working folder.")));
             }
-            let file_name = segments.last().ok_or_else(|| FsError::invalid_path("파일 이름이 없어요."))?;
+            let file_name = segments.last().ok_or_else(|| FsError::invalid_path(t!("The file name is missing.")))?;
             (canon_parent.join(file_name), None)
         }
-        Err(e) => return Err(FsError::io(format!("파일 상태를 확인하지 못했어요: {e}"))),
+        Err(e) => return Err(FsError::io(t!("Couldn't check the file's status: {e}", e))),
     };
 
     let parent = write_target
         .parent()
-        .ok_or_else(|| FsError::invalid_path("상위 폴더를 확인할 수 없어요."))?;
+        .ok_or_else(|| FsError::invalid_path(t!("Couldn't check the parent folder.")))?;
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".baton-tmp-{}-{seq}", std::process::id()));
 
@@ -385,14 +385,14 @@ pub(crate) fn write_file_in(
     };
     if let Err(e) = write_synced() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(FsError::io(format!("임시 파일을 쓰지 못했어요: {e}")));
+        return Err(FsError::io(t!("Couldn't write the temporary file: {e}", e)));
     }
     if let Some(perms) = existing_perms {
         let _ = std::fs::set_permissions(&tmp, perms);
     }
     if let Err(e) = std::fs::rename(&tmp, &write_target) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(FsError::io(format!("파일을 저장하지 못했어요: {e}")));
+        return Err(FsError::io(t!("Couldn't save the file: {e}", e)));
     }
     #[cfg(unix)]
     if let Ok(d) = std::fs::File::open(parent) {
@@ -400,7 +400,7 @@ pub(crate) fn write_file_in(
     }
 
     let meta = std::fs::metadata(&write_target)
-        .map_err(|e| FsError::io(format!("저장된 파일 정보를 읽지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't read the saved file's details: {e}", e)))?;
     Ok(mtime_us(&meta))
 }
 
@@ -412,19 +412,19 @@ pub fn stat_files(root: &str, paths: &[String]) -> Result<Vec<Option<u64>>, FsEr
         let raw = join_segments(&canon_root, &segments);
         match std::fs::symlink_metadata(&raw) {
             Err(e) if e.kind() == ErrorKind::NotFound => out.push(None),
-            Err(e) => return Err(FsError::io(format!("파일 상태를 확인하지 못했어요: {e}"))),
+            Err(e) => return Err(FsError::io(t!("Couldn't check the file's status: {e}", e))),
             Ok(_) => match std::fs::canonicalize(&raw) {
                 Err(e) if e.kind() == ErrorKind::NotFound => out.push(None),
-                Err(e) => return Err(FsError::io(format!("파일 경로를 확인하지 못했어요: {e}"))),
+                Err(e) => return Err(FsError::io(t!("Couldn't check the file path: {e}", e))),
                 Ok(canon) => {
                     if !canon.starts_with(&canon_root) {
-                        return Err(FsError::invalid_path("작업 폴더 밖을 가리키는 경로에는 접근할 수 없어요."));
+                        return Err(FsError::invalid_path(t!("Paths that lead outside the working folder can't be accessed.")));
                     }
                     match std::fs::metadata(&canon) {
                         Ok(meta) if meta.is_file() => out.push(Some(mtime_us(&meta))),
                         Ok(_) => out.push(None),
                         Err(e) if e.kind() == ErrorKind::NotFound => out.push(None),
-                        Err(e) => return Err(FsError::io(format!("파일 정보를 읽지 못했어요: {e}"))),
+                        Err(e) => return Err(FsError::io(t!("Couldn't read the file's details: {e}", e))),
                     }
                 }
             },
@@ -440,19 +440,19 @@ pub fn create_file(root: &str, path: &str) -> Result<(), FsError> {
     let name = segments.last().map(String::as_str).unwrap_or(path);
 
     if std::fs::symlink_metadata(&target).is_ok() {
-        return Err(FsError::already_exists(format!("이미 있어요: {name}")));
+        return Err(FsError::already_exists(t!("Already exists: {name}", name)));
     }
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| FsError::io(format!("상위 폴더를 만들지 못했어요: {e}")))?;
+            .map_err(|e| FsError::io(t!("Couldn't create the parent folder: {e}", e)))?;
     }
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&target)
         .map_err(|e| match e.kind() {
-            ErrorKind::AlreadyExists => FsError::already_exists(format!("이미 있어요: {name}")),
-            _ => FsError::io(format!("파일을 만들지 못했어요: {e}")),
+            ErrorKind::AlreadyExists => FsError::already_exists(t!("Already exists: {name}", name)),
+            _ => FsError::io(t!("Couldn't create the file: {e}", e)),
         })?;
     Ok(())
 }
@@ -464,15 +464,15 @@ pub fn create_dir(root: &str, path: &str) -> Result<(), FsError> {
     let name = segments.last().map(String::as_str).unwrap_or(path);
 
     if std::fs::symlink_metadata(&target).is_ok() {
-        return Err(FsError::already_exists(format!("이미 있어요: {name}")));
+        return Err(FsError::already_exists(t!("Already exists: {name}", name)));
     }
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| FsError::io(format!("상위 폴더를 만들지 못했어요: {e}")))?;
+            .map_err(|e| FsError::io(t!("Couldn't create the parent folder: {e}", e)))?;
     }
     std::fs::create_dir(&target).map_err(|e| match e.kind() {
-        ErrorKind::AlreadyExists => FsError::already_exists(format!("이미 있어요: {name}")),
-        _ => FsError::io(format!("폴더를 만들지 못했어요: {e}")),
+        ErrorKind::AlreadyExists => FsError::already_exists(t!("Already exists: {name}", name)),
+        _ => FsError::io(t!("Couldn't create the folder: {e}", e)),
     })?;
     Ok(())
 }
@@ -481,7 +481,7 @@ fn entry_exists(path: &Path) -> Result<bool, FsError> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(FsError::io(format!("경로를 확인하지 못했어요: {e}"))),
+        Err(e) => Err(FsError::io(t!("Couldn't check the path: {e}", e))),
     }
 }
 
@@ -521,7 +521,7 @@ pub fn rename_entry(root: &str, from: &str, to: &str) -> Result<(), FsError> {
 
     let from_canon = resolve_existing(&canon_root, &from_segs)?;
     if from_canon == canon_root {
-        return Err(FsError::invalid_path("작업 폴더 자체는 옮기거나 이름을 바꿀 수 없어요."));
+        return Err(FsError::invalid_path(t!("The working folder itself can't be moved or renamed.")));
     }
     let from_parent_canon = resolve_existing(&canon_root, &from_segs[..from_segs.len() - 1])?;
     let from_name = from_segs.last().expect("non-empty segments");
@@ -531,14 +531,14 @@ pub fn rename_entry(root: &str, from: &str, to: &str) -> Result<(), FsError> {
     let to_name = to_segs.last().expect("non-empty segments");
     let to_parent = resolve_new_target(&canon_root, to_parent_segs)?;
     if entry_exists(&to_parent)? && !to_parent.is_dir() {
-        return Err(FsError::invalid_path("상위 경로가 폴더가 아니에요."));
+        return Err(FsError::invalid_path(t!("The parent path isn't a folder.")));
     }
     let to_path = to_parent.join(to_name);
 
     if from_canon.is_dir()
         && (to_parent.starts_with(&from_canon) || (to_path == from_canon && from_name == to_name))
     {
-        return Err(FsError::invalid_path("폴더를 자기 자신이나 하위 폴더로 옮길 수 없어요."));
+        return Err(FsError::invalid_path(t!("A folder can't be moved into itself or one of its subfolders.")));
     }
 
     if entry_exists(&to_path)? {
@@ -546,17 +546,17 @@ pub fn rename_entry(root: &str, from: &str, to: &str) -> Result<(), FsError> {
             && from_name != to_name
             && std::fs::canonicalize(&to_path).ok().as_deref() == Some(from_canon.as_path());
         if !same_entry_case_change {
-            return Err(FsError::already_exists(format!("이미 있어요: {to_name}")));
+            return Err(FsError::already_exists(t!("Already exists: {to_name}", to_name)));
         }
     }
 
     if !to_parent.exists() {
         std::fs::create_dir_all(&to_parent)
-            .map_err(|e| FsError::io(format!("상위 폴더를 만들지 못했어요: {e}")))?;
+            .map_err(|e| FsError::io(t!("Couldn't create the parent folder: {e}", e)))?;
     }
 
     std::fs::rename(&from_path, &to_path)
-        .map_err(|e| FsError::io(format!("이름을 바꾸거나 옮기지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't rename or move: {e}", e)))?;
     Ok(())
 }
 
@@ -567,35 +567,35 @@ fn copy_dir_recursive(
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(), FsError> {
     let canon_src = std::fs::canonicalize(src_dir)
-        .map_err(|e| FsError::io(format!("폴더 경로를 확인하지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't check the folder path: {e}", e)))?;
     if !canon_src.starts_with(canon_root) {
-        return Err(FsError::invalid_path("작업 폴더 밖을 가리키는 경로는 복사할 수 없어요."));
+        return Err(FsError::invalid_path(t!("Paths that lead outside the working folder can't be copied.")));
     }
     if !visited.insert(canon_src.clone()) {
-        return Err(FsError::invalid_path("순환하는 심볼릭 링크가 있어 복사할 수 없어요."));
+        return Err(FsError::invalid_path(t!("Can't copy because of a symbolic link loop.")));
     }
 
     std::fs::create_dir(dst_dir)
-        .map_err(|e| FsError::io(format!("폴더를 만들지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't create the folder: {e}", e)))?;
 
     let entries = std::fs::read_dir(&canon_src)
-        .map_err(|e| FsError::io(format!("폴더를 읽지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't read the folder: {e}", e)))?;
     for item in entries {
-        let entry = item.map_err(|e| FsError::io(format!("항목을 읽지 못했어요: {e}")))?;
+        let entry = item.map_err(|e| FsError::io(t!("Couldn't read the item: {e}", e)))?;
         let child_src = entry.path();
         let child_dst = dst_dir.join(entry.file_name());
         let child_canon = std::fs::canonicalize(&child_src).map_err(|e| match e.kind() {
-            ErrorKind::NotFound => FsError::invalid_path("유효하지 않은 심볼릭 링크 경로예요."),
-            _ => FsError::io(format!("경로를 확인하지 못했어요: {e}")),
+            ErrorKind::NotFound => FsError::invalid_path(t!("The symbolic link's path isn't valid.")),
+            _ => FsError::io(t!("Couldn't check the path: {e}", e)),
         })?;
         if !child_canon.starts_with(canon_root) {
-            return Err(FsError::invalid_path("작업 폴더 밖을 가리키는 경로는 복사할 수 없어요."));
+            return Err(FsError::invalid_path(t!("Paths that lead outside the working folder can't be copied.")));
         }
         if child_canon.is_dir() {
             copy_dir_recursive(canon_root, &child_canon, &child_dst, visited)?;
         } else {
             std::fs::copy(&child_canon, &child_dst)
-                .map_err(|e| FsError::io(format!("파일을 복사하지 못했어요: {e}")))?;
+                .map_err(|e| FsError::io(t!("Couldn't copy the file: {e}", e)))?;
         }
     }
 
@@ -608,15 +608,15 @@ pub fn copy_entry(root: &str, from: &str, to_dir: &str) -> Result<String, FsErro
     let from_segs = parse_rel_segments(from, false)?;
     let from_canon = resolve_existing(&canon_root, &from_segs)?;
     if from_canon == canon_root {
-        return Err(FsError::invalid_path("작업 폴더 자체는 복사할 수 없어요."));
+        return Err(FsError::invalid_path(t!("The working folder itself can't be copied.")));
     }
     let to_dir_segs = parse_rel_segments(to_dir, true)?;
     let to_dir_canon = resolve_existing(&canon_root, &to_dir_segs)?;
     if !to_dir_canon.is_dir() {
-        return Err(FsError::invalid_path("대상 경로가 폴더가 아니에요."));
+        return Err(FsError::invalid_path(t!("The destination isn't a folder.")));
     }
     if from_canon.is_dir() && to_dir_canon.starts_with(&from_canon) {
-        return Err(FsError::invalid_path("폴더를 자기 자신이나 하위 폴더로 복사할 수 없어요."));
+        return Err(FsError::invalid_path(t!("A folder can't be copied into itself or one of its subfolders.")));
     }
 
     let orig_name = from_segs.last().expect("non-empty segments");
@@ -629,7 +629,7 @@ pub fn copy_entry(root: &str, from: &str, to_dir: &str) -> Result<String, FsErro
         copy_dir_recursive(&canon_root, &from_canon, &dest_path, &mut visited)?;
     } else {
         std::fs::copy(&from_canon, &dest_path)
-            .map_err(|e| FsError::io(format!("파일을 복사하지 못했어요: {e}")))?;
+            .map_err(|e| FsError::io(t!("Couldn't copy the file: {e}", e)))?;
     }
 
     let rel = if to_dir_segs.is_empty() {
@@ -644,11 +644,11 @@ fn validate_trash_target(root: &str, path: &str) -> Result<PathBuf, FsError> {
     let canon_root = canonical_root(root)?;
     let segments = parse_rel_segments(path, true)?;
     if segments.is_empty() {
-        return Err(FsError::invalid_path("작업 폴더 자체는 삭제할 수 없어요."));
+        return Err(FsError::invalid_path(t!("The working folder itself can't be deleted.")));
     }
     let canon = resolve_existing(&canon_root, &segments)?;
     if canon == canon_root {
-        return Err(FsError::invalid_path("작업 폴더 자체는 삭제할 수 없어요."));
+        return Err(FsError::invalid_path(t!("The working folder itself can't be deleted.")));
     }
     let parent_canon = resolve_existing(&canon_root, &segments[..segments.len() - 1])?;
     let name = segments.last().expect("non-empty segments");
@@ -657,19 +657,19 @@ fn validate_trash_target(root: &str, path: &str) -> Result<PathBuf, FsError> {
 
 pub fn trash_entry(root: &str, path: &str) -> Result<(), FsError> {
     let target = validate_trash_target(root, path)?;
-    trash::delete(&target).map_err(|e| FsError::io(format!("휴지통으로 옮기지 못했어요: {e}")))
+    trash::delete(&target).map_err(|e| FsError::io(t!("Couldn't move to the trash: {e}", e)))
 }
 
 pub async fn fs_list(root: String, dir: String) -> Result<Vec<FsEntry>, FsError> {
     tokio::task::spawn_blocking(move || list_dir(&root, &dir))
         .await
-        .map_err(|e| FsError::io(format!("작업 실행에 실패했어요: {e}")))?
+        .map_err(|e| FsError::io(t!("Couldn't run the operation: {e}", e)))?
 }
 
 pub async fn fs_read(root: String, path: String) -> Result<FileContent, FsError> {
     tokio::task::spawn_blocking(move || read_file(&root, &path))
         .await
-        .map_err(|e| FsError::io(format!("작업 실행에 실패했어요: {e}")))?
+        .map_err(|e| FsError::io(t!("Couldn't run the operation: {e}", e)))?
 }
 
 pub async fn fs_write(
@@ -680,43 +680,43 @@ pub async fn fs_write(
 ) -> Result<u64, FsError> {
     tokio::task::spawn_blocking(move || write_file(&root, &path, &text, expected_mtime))
         .await
-        .map_err(|e| FsError::io(format!("작업 실행에 실패했어요: {e}")))?
+        .map_err(|e| FsError::io(t!("Couldn't run the operation: {e}", e)))?
 }
 
 pub async fn fs_stat(root: String, paths: Vec<String>) -> Result<Vec<Option<u64>>, FsError> {
     tokio::task::spawn_blocking(move || stat_files(&root, &paths))
         .await
-        .map_err(|e| FsError::io(format!("작업 실행에 실패했어요: {e}")))?
+        .map_err(|e| FsError::io(t!("Couldn't run the operation: {e}", e)))?
 }
 
 pub async fn fs_create_file(root: String, path: String) -> Result<(), FsError> {
     tokio::task::spawn_blocking(move || create_file(&root, &path))
         .await
-        .map_err(|e| FsError::io(format!("작업 실행에 실패했어요: {e}")))?
+        .map_err(|e| FsError::io(t!("Couldn't run the operation: {e}", e)))?
 }
 
 pub async fn fs_create_dir(root: String, path: String) -> Result<(), FsError> {
     tokio::task::spawn_blocking(move || create_dir(&root, &path))
         .await
-        .map_err(|e| FsError::io(format!("작업 실행에 실패했어요: {e}")))?
+        .map_err(|e| FsError::io(t!("Couldn't run the operation: {e}", e)))?
 }
 
 pub async fn fs_rename(root: String, from: String, to: String) -> Result<(), FsError> {
     tokio::task::spawn_blocking(move || rename_entry(&root, &from, &to))
         .await
-        .map_err(|e| FsError::io(format!("작업 실행에 실패했어요: {e}")))?
+        .map_err(|e| FsError::io(t!("Couldn't run the operation: {e}", e)))?
 }
 
 pub async fn fs_copy(root: String, from: String, to_dir: String) -> Result<String, FsError> {
     tokio::task::spawn_blocking(move || copy_entry(&root, &from, &to_dir))
         .await
-        .map_err(|e| FsError::io(format!("작업 실행에 실패했어요: {e}")))?
+        .map_err(|e| FsError::io(t!("Couldn't run the operation: {e}", e)))?
 }
 
 pub async fn fs_trash(root: String, path: String) -> Result<(), FsError> {
     tokio::task::spawn_blocking(move || trash_entry(&root, &path))
         .await
-        .map_err(|e| FsError::io(format!("작업 실행에 실패했어요: {e}")))?
+        .map_err(|e| FsError::io(t!("Couldn't run the operation: {e}", e)))?
 }
 
 #[cfg(test)]
@@ -937,7 +937,7 @@ mod tests {
         // Creating an existing file fails with already_exists.
         let err = create_file(root_str, "hello.txt").unwrap_err();
         assert_eq!(err.kind, "already_exists");
-        assert_eq!(err.message, "이미 있어요: hello.txt");
+        assert_eq!(err.message, "Already exists: hello.txt");
 
         // Create a top-level folder and a nested folder.
         create_dir(root_str, "docs").unwrap();
@@ -949,7 +949,7 @@ mod tests {
         // Creating an existing folder fails with already_exists.
         let err = create_dir(root_str, "docs").unwrap_err();
         assert_eq!(err.kind, "already_exists");
-        assert_eq!(err.message, "이미 있어요: docs");
+        assert_eq!(err.message, "Already exists: docs");
 
         // Creating a file where a folder exists (and vice versa) also fails with already_exists.
         assert_eq!(create_file(root_str, "docs").unwrap_err().kind, "already_exists");
@@ -1056,7 +1056,7 @@ mod tests {
         // Target already exists.
         let err = rename_entry(root_str, "one.txt", "two.txt").unwrap_err();
         assert_eq!(err.kind, "already_exists");
-        assert_eq!(err.message, "이미 있어요: two.txt");
+        assert_eq!(err.message, "Already exists: two.txt");
         assert_eq!(std::fs::read_to_string(root.join("one.txt")).unwrap(), "1");
         assert_eq!(std::fs::read_to_string(root.join("two.txt")).unwrap(), "2");
 

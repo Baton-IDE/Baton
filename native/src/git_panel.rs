@@ -45,7 +45,7 @@ const NOTICE_TIME: Duration = Duration::from_secs(4);
 const MAC: bool = cfg!(target_os = "macos");
 
 fn commit_placeholder() -> &'static str {
-    if MAC { "커밋 메시지 (⌘Enter로 커밋)" } else { "커밋 메시지 (Ctrl+Enter로 커밋)" }
+    if MAC { t!("Commit message (⌘Enter to commit)") } else { t!("Commit message (Ctrl+Enter to commit)") }
 }
 
 fn letter_color(letter: GitLetter, t: Tokens) -> Rgba {
@@ -135,9 +135,9 @@ enum SyncOp {
 impl SyncOp {
     fn done(self) -> &'static str {
         match self {
-            Self::Fetch => "원격 저장소에서 가져왔어요.",
-            Self::Pull => "끌어왔어요.",
-            Self::Push => "올렸어요.",
+            Self::Fetch => t!("Fetched from the remote."),
+            Self::Pull => t!("Pulled."),
+            Self::Push => t!("Pushed."),
         }
     }
 }
@@ -729,7 +729,7 @@ impl GitPanel {
     }
 
     fn init_repo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.act(Some("저장소를 만들었어요.".into()), window, cx, |work, folder| async move {
+        self.act(Some(t!("Created the repository.").into()), window, cx, |work, folder| async move {
             work.git_init(&folder).await
         });
     }
@@ -756,7 +756,7 @@ impl GitPanel {
     }
 
     fn checkout_branch(&mut self, name: String, create: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let notice = if create { format!("'{name}' 브랜치를 만들었어요.") } else { format!("'{name}' 브랜치로 바꿨어요.") };
+        let notice = if create { t!("Created branch “{name}”.", name) } else { t!("Switched to branch “{name}”.", name) };
         self.act(Some(notice), window, cx, |work, folder| async move { work.git_checkout(&folder, &name, create).await });
     }
 
@@ -819,12 +819,12 @@ impl GitPanel {
                 let (panel, rows) = (panel.clone(), rows.clone());
                 dialog
                     .centered()
-                    .title("변경 되돌리기")
+                    .title(t!("Revert changes"))
                     .description(description.clone())
                     .confirm()
-                    .ok_text("되돌리기")
+                    .ok_text(t!("Revert"))
                     .ok_variant(ButtonVariant::Danger)
-                    .cancel_text("취소")
+                    .cancel_text(t!("Cancel"))
                     .on_ok(move |_, window, cx| {
                         let _ = panel.update(cx, |this, cx| this.discard_now(&rows, window, cx));
                         true
@@ -858,11 +858,11 @@ impl GitPanel {
                 let panel = panel.clone();
                 dialog
                     .centered()
-                    .title("커밋")
-                    .description("스테이징된 변경이 없어요. 모두 스테이징하고 커밋할까요?")
+                    .title(t!("Commit"))
+                    .description(t!("Nothing is staged. Stage all changes and commit?"))
                     .confirm()
-                    .ok_text("모두 스테이징하고 커밋")
-                    .cancel_text("취소")
+                    .ok_text(t!("Stage all and commit"))
+                    .cancel_text(t!("Cancel"))
                     .on_ok(move |_, window, cx| {
                         let _ = panel.update(cx, |this, cx| this.commit_now(mode, true, window, cx));
                         true
@@ -890,7 +890,7 @@ impl GitPanel {
             if this.folder.as_deref() == Some(folder) {
                 this.set_message_input("", window, cx);
             }
-            let notice = if amend { format!("마지막 커밋을 수정했어요 ({hash})") } else { format!("커밋했어요 ({hash})") };
+            let notice = if amend { t!("Amended the last commit ({hash})", hash) } else { t!("Committed ({hash})", hash) };
             this.set_notice(folder, notice, cx);
             let next: &'static [SyncOp] = match mode {
                 CommitMode::Push => &[SyncOp::Push],
@@ -969,7 +969,7 @@ impl GitPanel {
 
     fn name_new_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = &mut self.branch_menu else { return };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("새 브랜치 이름 (Enter로 만들기)"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("New branch name (Enter to create)")));
         let submit = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
             if !matches!(event, InputEvent::PressEnter { .. }) || input.read(cx).is_composing() {
                 return;
@@ -1006,7 +1006,7 @@ impl GitPanel {
     /// Asks for the name of a branch in a row below the commit.
     fn name_branch_at(&mut self, hash: String, short: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(folder) = self.folder.clone() else { return };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(format!("{short}에서 새 브랜치 이름 (Enter)")));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("New branch name from {short} (Enter)", short)));
         let submit = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) && !input.read(cx).is_composing() {
                 this.submit_branch_at(window, cx);
@@ -1038,7 +1038,7 @@ impl GitPanel {
         if name.is_empty() {
             return;
         }
-        let notice = format!("'{name}' 브랜치를 만들었어요 ({}).", at.short);
+        let notice = t!("Created branch “{name}” ({commit}).", name, commit = at.short);
         let hash = at.hash.clone();
         let work = self.code.read(cx).work.clone();
         let target = folder.clone();
@@ -1200,7 +1200,7 @@ impl GitPanel {
         self.more_task = Some(task);
     }
 
-    /// `커밋 옵션`, below the arrow next to the button.
+    /// `Commit options`, below the arrow next to the button.
     fn commit_options(&self, menu: PopupMenu, panel: WeakEntity<Self>) -> PopupMenu {
         let Some(data) = self.current_data() else { return menu };
         let has_commits = data.status.as_ref().is_some_and(|s| s.has_commits);
@@ -1247,7 +1247,7 @@ impl GitPanel {
             }
         };
         let stage = match group {
-            GitGroupId::Staged => PopupMenuItem::new("스테이징 취소")
+            GitGroupId::Staged => PopupMenuItem::new(t!("Unstage"))
                 .on_click(act(|this, row, window, cx| this.unstage_rows(vec![row], window, cx))),
             _ => PopupMenuItem::new(stage_label(group))
                 .on_click(act(|this, row, window, cx| this.stage_rows(vec![row], window, cx))),
@@ -1256,29 +1256,29 @@ impl GitPanel {
         let revealing = self.code.clone();
         let attached = abs_text.clone();
         menu.min_w(px(210.))
-            .item(PopupMenuItem::new("변경 보기").disabled(!in_folder).on_click(act(|this, row, _, cx| this.open_row(&row, cx))))
+            .item(PopupMenuItem::new(t!("Open changes")).disabled(!in_folder).on_click(act(|this, row, _, cx| this.open_row(&row, cx))))
             .item(stage.disabled(busy))
             .item(
-                PopupMenuItem::new("변경 되돌리기")
+                PopupMenuItem::new(t!("Revert changes"))
                     .danger()
                     .disabled(busy || group != GitGroupId::Changed)
                     .on_click(act(|this, row, window, cx| this.confirm_discard(vec![row], window, cx))),
             )
             .separator()
-            .item(PopupMenuItem::new("파일 열기").disabled(!in_folder || gone).on_click(move |_, _, cx| {
+            .item(PopupMenuItem::new(t!("Open file")).disabled(!in_folder || gone).on_click(move |_, _, cx| {
                 if let Some(rel) = &rel {
                     code.update(cx, |code, cx| code.open(Doc::file(rel.clone()), None, cx));
                 }
             }))
-            .item(PopupMenuItem::new("경로 복사").on_click(move |_, _, cx| {
+            .item(PopupMenuItem::new(t!("Copy path")).on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(abs_text.clone()));
             }))
             .item(
-                PopupMenuItem::new("채팅에 첨부")
+                PopupMenuItem::new(t!("Attach to chat"))
                     .disabled(gone)
                     .on_click(move |_, _, cx| attach_to_chat(vec![PathBuf::from(&attached)], cx)),
             )
-            .item(PopupMenuItem::new("익스플로러에서 보기").disabled(!in_folder).on_click(move |_, _, cx| {
+            .item(PopupMenuItem::new(t!("Reveal in Explorer view")).disabled(!in_folder).on_click(move |_, _, cx| {
                 if let Some(rel) = &rel_reveal {
                     revealing.update(cx, |code, cx| code.reveal_in_tree(rel, cx));
                 }
@@ -1297,14 +1297,14 @@ impl GitPanel {
                 });
             }
         };
-        let copy_hash = copy(commit.hash.clone(), format!("커밋 해시를 복사했어요 ({})", commit.short));
-        let copy_message = copy(commit.subject, "커밋 메시지를 복사했어요.".to_owned());
+        let copy_hash = copy(commit.hash.clone(), t!("Copied the commit hash ({hash})", hash = commit.short));
+        let copy_message = copy(commit.subject, t!("Copied the commit message.").to_owned());
         let (hash, short) = (commit.hash, commit.short);
         menu.min_w(px(210.))
-            .item(PopupMenuItem::new("해시 복사").on_click(copy_hash))
-            .item(PopupMenuItem::new("메시지 복사").on_click(copy_message))
+            .item(PopupMenuItem::new(t!("Copy hash")).on_click(copy_hash))
+            .item(PopupMenuItem::new(t!("Copy message")).on_click(copy_message))
             .separator()
-            .item(PopupMenuItem::new("이 커밋에서 브랜치 만들기…").on_click(move |_, window, cx| {
+            .item(PopupMenuItem::new(t!("Create branch from this commit…")).on_click(move |_, window, cx| {
                 let _ = panel.update(cx, |this, cx| this.name_branch_at(hash.clone(), short.clone(), window, cx));
             }))
     }
@@ -1314,9 +1314,9 @@ impl GitPanel {
         let busy = self.is_busy();
         let running = self.op.as_ref().map(|(busy, _)| *busy);
         let (title, label) = if status.detached {
-            (format!("분리된 HEAD ({})", status.branch), format!("{} (분리됨)", status.branch))
+            (t!("Detached HEAD ({branch})", branch = status.branch), t!("{branch} (detached)", branch = status.branch))
         } else {
-            (format!("브랜치: {}", status.branch), status.branch.clone())
+            (t!("Branch: {branch}", branch = status.branch), status.branch.clone())
         };
 
         let area = self.branch_button.clone();
@@ -1357,9 +1357,9 @@ impl GitPanel {
                 .child(ab)
         });
 
-        let refresh = head_button("git-refresh", IconName::RefreshCw, "새로고침", !self.refreshing, self.refreshing, cx)
+        let refresh = head_button("git-refresh", IconName::RefreshCw, t!("Refresh"), !self.refreshing, self.refreshing, cx)
             .when(!self.refreshing, |b| b.on_click(cx.listener(|this, _, _, cx| this.refresh(cx))));
-        let push_name = if status.upstream.is_some() { "올리기 (push)" } else { "올리기 (push, 원격 브랜치를 만들어요)" };
+        let push_name = if status.upstream.is_some() { t!("Push") } else { t!("Push (creates the remote branch)") };
         let sync = |id, icon, name: &'static str, op: SyncOp, ops: &'static [SyncOp]| {
             head_button(id, icon, name, !busy, running == Some(Busy::Sync(op)), cx).when(!busy, |b| {
                 b.on_click(cx.listener(move |this, _, window, cx| {
@@ -1369,8 +1369,8 @@ impl GitPanel {
                 }))
             })
         };
-        let fetch = sync("git-fetch", IconName::CloudDownload, "가져오기 (fetch)", SyncOp::Fetch, &[SyncOp::Fetch]);
-        let pull = sync("git-pull", IconName::ArrowDownToLine, "끌어오기 (pull)", SyncOp::Pull, &[SyncOp::Pull]);
+        let fetch = sync("git-fetch", IconName::CloudDownload, t!("Fetch"), SyncOp::Fetch, &[SyncOp::Fetch]);
+        let pull = sync("git-pull", IconName::ArrowDownToLine, t!("Pull"), SyncOp::Pull, &[SyncOp::Pull]);
         let push = sync("git-push", IconName::ArrowUpFromLine, push_name, SyncOp::Push, &[SyncOp::Push]);
 
         head_row(t)
@@ -1452,11 +1452,11 @@ impl GitPanel {
                     None => item("git-branch-new".into(), selected)
                         .text_color(t.text_2)
                         .child(Icon::new(IconName::Plus).size(px(13.)).flex_none())
-                        .child(name_of("새 브랜치…".into())),
+                        .child(name_of(t!("New branch…").into())),
                 },
                 BranchItem::Local { name, current } => {
                     if !std::mem::replace(&mut locals, true) {
-                        rows.push(title("브랜치").into_any_element());
+                        rows.push(title(t!("Branches")).into_any_element());
                     }
                     item(format!("git-branch-{name}"), selected)
                         .when(*current, |d| d.text_color(t.accent).font_weight(FontWeight::MEDIUM))
@@ -1465,10 +1465,10 @@ impl GitPanel {
                 }
                 BranchItem::Remote(name) => {
                     if !std::mem::replace(&mut remotes, true) {
-                        rows.push(title("원격 브랜치").into_any_element());
+                        rows.push(title(t!("Remote branches")).into_any_element());
                     }
                     item(format!("git-remote-{name}"), selected)
-                        .tooltip(tip(format!("{name}을(를) 따라가는 로컬 브랜치로 바꿔요")))
+                        .tooltip(tip(t!("Switch to a local branch that tracks {name}", name)))
                         .child(check(false))
                         .child(name_of(name.clone()))
                 }
@@ -1483,7 +1483,7 @@ impl GitPanel {
         if let Some(error) = &menu.error {
             rows.push(note(error.clone(), t.danger).into_any_element());
         } else if menu.loading && !locals && !remotes {
-            rows.push(note("불러오는 중...".into(), t.muted).into_any_element());
+            rows.push(note(t!("Loading…").into(), t.muted).into_any_element());
         }
         if let Some(ix) = selected_child {
             menu.scroll.scroll_to_item(ix);
@@ -1551,7 +1551,7 @@ impl GitPanel {
                     .rounded(px(4.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(t.hover))
-                    .aria_label("오류 닫기")
+                    .aria_label(t!("Dismiss error"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(data) = this.folder.as_ref().and_then(|f| this.folders.get_mut(f)) {
                             data.op_error = None;
@@ -1589,11 +1589,11 @@ impl GitPanel {
                 true => spinner(13., t.on_accent).into_any_element(),
                 false => Icon::new(IconName::Check).size(px(13.)).into_any_element(),
             })
-            .child("커밋");
+            .child(t!("Commit"));
         let more = half("git-commit-more", !busy)
             .w(px(26.))
             .rounded_r(px(6.))
-            .named("커밋 옵션")
+            .named(t!("Commit options"))
             .child(Icon::new(IconName::ChevronDown).size(px(14.)));
         let panel = cx.weak_entity();
         let more = if busy {
@@ -1630,7 +1630,7 @@ impl GitPanel {
                             .xsmall()
                             .appearance(false)
                             .bordered(false)
-                            .aria_label("커밋 메시지")
+                            .aria_label(t!("Commit message"))
                             .text_size(text(12.5))
                             .line_height(relative(1.45)),
                     ),
@@ -1652,13 +1652,13 @@ impl GitPanel {
         };
         let mut buttons = Vec::new();
         if group == GitGroupId::Changed {
-            buttons.push(act(format!("git-discard-all-{key}"), IconName::Undo2, "모두 되돌리기", Self::confirm_discard, cx));
+            buttons.push(act(format!("git-discard-all-{key}"), IconName::Undo2, t!("Revert all"), Self::confirm_discard, cx));
         }
         buttons.push(match group {
             GitGroupId::Staged => {
-                act(format!("git-unstage-all-{key}"), IconName::Minus, "모두 스테이징 취소", Self::unstage_rows, cx)
+                act(format!("git-unstage-all-{key}"), IconName::Minus, t!("Unstage all"), Self::unstage_rows, cx)
             }
-            _ => act(format!("git-stage-all-{key}"), IconName::Plus, "모두 스테이징", Self::stage_rows, cx),
+            _ => act(format!("git-stage-all-{key}"), IconName::Plus, t!("Stage all"), Self::stage_rows, cx),
         });
         div()
             .id(SharedString::from(format!("git-hdr-{key}")))
@@ -1702,10 +1702,10 @@ impl GitPanel {
         };
         let mut buttons = Vec::new();
         if row.group == GitGroupId::Changed {
-            buttons.push(act("discard", IconName::Undo2, "변경 되돌리기", Self::confirm_discard, cx));
+            buttons.push(act("discard", IconName::Undo2, t!("Revert changes"), Self::confirm_discard, cx));
         }
         buttons.push(match row.group {
-            GitGroupId::Staged => act("unstage", IconName::Minus, "스테이징 취소", Self::unstage_rows, cx),
+            GitGroupId::Staged => act("unstage", IconName::Minus, t!("Unstage"), Self::unstage_rows, cx),
             group => act("stage", IconName::Plus, stage_label(group), Self::stage_rows, cx),
         });
         let actions = row_actions(format!("git-actions-{}", row.key), hover_group.clone(), 5., buttons);
@@ -1783,7 +1783,7 @@ impl GitPanel {
                             .items_center()
                             .gap(px(4.))
                             .child(name_field(&at.input, 22., self.is_busy(), t))
-                            .child(row_button("git-branch-at-cancel", IconName::Close, "취소", true, t).on_click(
+                            .child(row_button("git-branch-at-cancel", IconName::Close, t!("Cancel"), true, t).on_click(
                                 cx.listener(move |this, _, _, cx| this.cancel_branch_at(&folder, cx)),
                             )),
                     )
@@ -1859,13 +1859,13 @@ impl GitPanel {
                     .text_size(text(11.5))
                     .text_color(t.text_2);
                 let button = if loading {
-                    button.opacity(0.6).child(spinner(12., t.text_2)).child("불러오는 중...")
+                    button.opacity(0.6).child(spinner(12., t.text_2)).child(t!("Loading…"))
                 } else {
                     button
                         .cursor_pointer()
                         .hover(move |s| s.bg(t.hover).text_color(t.text))
                         .on_click(cx.listener(|this, _, _, cx| this.load_more_commits(cx)))
-                        .child("더 보기")
+                        .child(t!("Show more"))
                 };
                 div().flex().justify_center().w_full().px(px(8.)).pt(px(6.)).pb(px(8.)).child(button).into_any_element()
             }
@@ -1960,13 +1960,13 @@ impl GitPanel {
         let t = tokens(cx);
         let (open, total) = (data.changes_open, data.groups.total());
         let head = self
-            .section_head("git-changes-header", "변경 사항", open, open, cx)
+            .section_head("git-changes-header", t!("Changes"), open, open, cx)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_changes_section(cx)))
             .when(total > 0, |d| d.child(count_pill(total.to_string(), t)));
         let body = open.then(|| {
             let body = div().flex_1().min_h_0().w_full();
             if data.groups.is_empty() {
-                return body.py(px(4.)).child(note("변경 사항이 없어요", t.muted));
+                return body.py(px(4.)).child(note(t!("No changes"), t.muted));
             }
             body.child(
                 uniform_list(
@@ -1989,7 +1989,7 @@ impl GitPanel {
         let open = data.commits_open;
         let count = data.commits.len();
         let head = self
-            .section_head("git-commits-header", "커밋 기록", open, open || !data.changes_open, cx)
+            .section_head("git-commits-header", t!("Commits"), open, open || !data.changes_open, cx)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_commits_section(cx)))
             .when(!data.commits_loaded, |d| d.child(div().flex_none().mr(px(4.)).child(spinner(12., t.muted))))
             .when(count > 0, |d| d.child(count_pill(history_count(count, data.commits_has_more), t)));
@@ -2012,7 +2012,7 @@ impl GitPanel {
                 .w_full()
                 .children(data.commits_error.clone().map(|error| note(error, t.danger)))
                 .when(count == 0 && data.commits_loaded && data.commits_error.is_none(), |d| {
-                    d.child(note("아직 커밋이 없어요", t.muted))
+                    d.child(note(t!("No commits yet"), t.muted))
                 })
                 .when(count > 0, |d| {
                     let rows = cx.processor(|this, ix: usize, _, cx| this.render_history_row(ix, cx));
@@ -2096,7 +2096,7 @@ impl GitPanel {
             .cursor_row_resize()
             .tab_index(0)
             .focus_visible(move |s| s.border_b_1().border_color(t.accent))
-            .aria_label("변경 사항과 커밋 기록 높이 조절")
+            .aria_label(t!("Resize changes and commits"))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -2122,9 +2122,9 @@ impl GitPanel {
     }
 }
 
-/// `스테이징` of one file.
+/// `Stage` of one file.
 fn stage_label(group: GitGroupId) -> &'static str {
-    if group == GitGroupId::Conflicts { "스테이징 (해결됨으로 표시)" } else { "스테이징" }
+    if group == GitGroupId::Conflicts { t!("Stage (mark as resolved)") } else { t!("Stage") }
 }
 
 /// `.git-ref-badge`.
@@ -2184,26 +2184,26 @@ impl Render for GitPanel {
             return root;
         }
         let Some(data) = self.current_data() else {
-            return root.child(note("불러오는 중...", t.muted));
+            return root.child(note(t!("Loading…"), t.muted));
         };
         let message = |text: &str, color| div().w_full().text_color(color).child(text.to_owned());
         let empty = || div().flex().flex_col().items_start().gap(px(10.)).px(px(12.)).py(px(14.));
         let Some(status) = &data.status else {
             return match &data.error {
                 Some(error) => root.child(empty().child(message(error, t.danger)).child(
-                    text_button("git-retry", "다시 시도", true, t).on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    text_button("git-retry", t!("Try again"), true, t).on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 )),
-                None => root.child(note("불러오는 중...", t.muted)),
+                None => root.child(note(t!("Loading…"), t.muted)),
             };
         };
         let error = data.op_error.clone().map(|error| self.render_error(error, cx));
         if !status.repo {
             let enabled = !self.is_busy();
-            let make = text_button("git-init", "저장소 만들기", enabled, t)
+            let make = text_button("git-init", t!("Create repository"), enabled, t)
                 .when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.init_repo(window, cx))));
             return root
                 .children(error)
-                .child(empty().child(message("이 폴더는 git 저장소가 아니에요", t.muted)).child(make));
+                .child(empty().child(message(t!("This folder isn't a Git repository"), t.muted)).child(make));
         }
 
         let focused = self.message_input.focus_handle(cx).is_focused(window);
@@ -2360,7 +2360,7 @@ mod tests {
         panel.update_in(cx, |p, window, cx| p.commit(CommitMode::Amend, window, cx));
         cx.run_until_parked();
         let error = |p: &GitPanel| p.current_data().unwrap().op_error.clone();
-        assert_eq!(panel.read_with(cx, |p, _| error(p)).as_deref(), Some("커밋 메시지를 입력해 주세요."));
+        assert_eq!(panel.read_with(cx, |p, _| error(p)).as_deref(), Some("Enter a commit message."));
         input.update_in(cx, |input, window, cx| input.replace_text_in_range(None, "reworded", window, cx));
         panel.update_in(cx, |p, window, cx| p.commit(CommitMode::Amend, window, cx));
         cx.run_until_parked();
@@ -2368,7 +2368,7 @@ mod tests {
             let d = p.current_data().unwrap();
             assert_eq!(d.commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["reworded", "first commit"]);
             assert_eq!(error(p), None);
-            assert_eq!(d.notice.as_ref().unwrap().0, format!("마지막 커밋을 수정했어요 ({})", d.commits[0].short));
+            assert_eq!(d.notice.as_ref().unwrap().0, format!("Amended the last commit ({})", d.commits[0].short));
         });
         cx.executor().advance_clock(NOTICE_TIME);
         cx.run_until_parked();
@@ -2398,7 +2398,7 @@ mod tests {
             let d = p.current_data().unwrap();
             assert!(!p.is_busy() && d.groups.is_empty());
             assert_eq!(d.op_error, None);
-            assert_eq!(d.notice.as_ref().unwrap().0, "올렸어요.");
+            assert_eq!(d.notice.as_ref().unwrap().0, "Pushed.");
             assert_eq!(d.status.as_ref().unwrap().upstream.as_deref(), Some("origin/main"));
         });
     }

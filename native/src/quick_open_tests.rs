@@ -116,7 +116,7 @@ fn opens_a_file_at_a_line_and_a_conversation(cx: &mut TestAppContext) {
     assert_eq!(went.borrow().last(), Some(&Place { line: 3, column: 1 }));
 
     window.toggle();
-    window.cx.simulate_input("대화");
+    window.cx.simulate_input("Chat");
     window.cx.run_until_parked();
     let row = window.cx.debug_bounds("quick-open-row-0").expect("the conversation is drawn").center();
     window.cx.simulate_click(row, Modifiers::default());
@@ -208,7 +208,7 @@ fn commands_are_filtered_and_those_used_last_come_first(cx: &mut TestAppContext)
         assert!(!commands.iter().any(|id| id == hidden), "{hidden} can't run now");
     }
     // Found by its title, and by a word that isn't shown.
-    window.cx.simulate_input("사이드바 토글");
+    window.cx.simulate_input("Toggle side bar");
     window.cx.run_until_parked();
     assert_eq!(window.commands()[0], "view.toggleSidebar");
     window.press("escape");
@@ -221,7 +221,7 @@ fn commands_are_filtered_and_those_used_last_come_first(cx: &mut TestAppContext)
     assert!(window.shown(), "there is nothing to run");
     window.press("escape");
 
-    for (words, id) in [("사이드바 토글", "view.toggleSidebar"), ("하단 패널 토글", "view.togglePanel")] {
+    for (words, id) in [("Toggle side bar", "view.toggleSidebar"), ("Toggle bottom panel", "view.togglePanel")] {
         window.ask(">", words);
         assert_eq!(window.commands()[0], id);
         window.press("enter");
@@ -255,7 +255,7 @@ fn a_command_appears_once_it_can_run(cx: &mut TestAppContext) {
     assert!(!commands.iter().any(|id| id == "mode.agent"), "not while the agent works");
 
     // It ends before the command is chosen: nothing is run or remembered.
-    window.cx.simulate_input("현재 응답 중단");
+    window.cx.simulate_input("Stop current response");
     window.cx.run_until_parked();
     assert_eq!(window.commands()[0], "session.cancel");
     window.change(|state| drop(state.apply(Action::Busy { key: "claude:1".into(), busy: false })));
@@ -266,7 +266,7 @@ fn a_command_appears_once_it_can_run(cx: &mut TestAppContext) {
     window.press("escape");
 
     // Back to the document that was in front, not to the last tab.
-    for (words, front) in [("대화 탭으로", None), ("코드 탭으로", Some(Doc::file("a.txt")))] {
+    for (words, front) in [("go to chat tab", None), ("go to code tab", Some(Doc::file("a.txt")))] {
         window.ask(">", words);
         window.press("enter");
         assert_eq!(window.front(), front);
@@ -281,12 +281,12 @@ fn a_command_appears_once_it_can_run(cx: &mut TestAppContext) {
 fn a_command_may_open_a_dialog_or_the_box_again(cx: &mut TestAppContext) {
     let folder = TempFolder::new("palette-dialogs", &[("a.txt", "a")]);
     let mut window = open(&folder, cx);
-    window.ask(">", "지난 대화 검색");
+    window.ask(">", "Search past chats");
     window.press("enter");
     assert!(window.shown());
     assert_eq!(window.typed(), "#");
     window.press("escape");
-    window.ask(">", "알림 설정");
+    window.ask(">", "Notification settings");
     window.press("enter");
     assert!(window.shown());
     let view = window.view_if_open();
@@ -313,7 +313,7 @@ fn commands_need_no_folder(cx: &mut TestAppContext) {
     window.frame.update(window.cx, |frame, cx| frame.code.update(cx, |code, cx| code.set_folder(None, cx)));
     window.ask("", "");
     assert!(!window.shown());
-    window.ask(">", "폴더 열기");
+    window.ask(">", "Open folder");
     assert_eq!(window.commands()[0], "workspace.add");
     assert!(!window.commands().iter().any(|id| id == "view.files"));
 }
@@ -414,7 +414,7 @@ mod language_servers {
     use crate::{
         code_lsp::{FoundPlace, PlaceList},
         lsp::{
-            NO_SERVER,
+            no_server,
             tests::{install, range},
         },
     };
@@ -471,7 +471,7 @@ mod language_servers {
 
         window.code.update(window.cx, |code, cx| code.open(Doc::file("notes.md"), None, cx));
         let view = shown_as(&mut window, "@");
-        assert_eq!(message(&view, window.cx).as_deref(), Some(NO_SERVER));
+        assert_eq!(message(&view, window.cx).as_deref(), Some(no_server()));
         window.cx.simulate_keystrokes("escape");
 
         window.code.update(window.cx, |code, cx| code.open(Doc::file("a.rs"), None, cx));
@@ -526,7 +526,7 @@ mod language_servers {
         let mut window = open(&folder, cx);
         let went = places(&mut window);
         let place = |line, text: &str| FoundPlace { path: "a.rs".into(), place: Place { line, column: 1 }, text: text.into() };
-        let list = PlaceList { title: "참조 2곳".into(), places: vec![place(1, "let a"), place(3, "call(c)")] };
+        let list = PlaceList { title: "References: 2".into(), places: vec![place(1, "let a"), place(3, "call(c)")] };
         let frame = window.frame.clone();
         window.cx.update(|w, cx| open_places(&frame, Rc::new(list), w, cx));
         window.cx.run_until_parked();

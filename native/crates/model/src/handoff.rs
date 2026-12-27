@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// Header of the memo in the new lead's chat.
-pub const HANDOFF_BRIEF_LABEL: &str = "이전 총괄에게서 인수인계";
+pub const HANDOFF_BRIEF_LABEL: &str = mark!("Handoff from the previous lead");
 
 const MAX_MSG_CHARS: usize = 1500;
 const MAX_MEMO_CHARS: usize = 24_000;

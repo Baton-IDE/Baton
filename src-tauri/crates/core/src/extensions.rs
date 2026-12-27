@@ -23,6 +23,10 @@ const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_FILES: usize = 64;
 const MANIFEST_FILE: &str = "extension.json";
 const STATE_FILE: &str = "state.json";
+/// The kind of a language pack.
+pub const TRANSLATIONS: &str = "translations";
+/// Of one text of a [`Translation`], in characters.
+const MAX_TRANSLATION_TEXT: usize = 200;
 
 /// Serializes read-modify-write of `state.json`.
 static STATE_LOCK: Mutex<()> = Mutex::new(());
@@ -92,7 +96,64 @@ pub struct RegistryEntry {
     /// What an extension with code requests, to be asked about before it is downloaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<Map<String, Value>>,
+    /// The languages of a language pack.
+    #[serde(default, deserialize_with = "listed_translations", skip_serializing_if = "Vec::is_empty")]
+    pub translations: Vec<Translation>,
     pub files: Vec<RegistryFile>,
+}
+
+/// A language that a language pack brings: one of `contributes.translations` in a manifest, or the same without `path`
+/// in a registry. All but `language` and `path` is written in that language.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Translation {
+    pub language: String,
+    pub name: String,
+    /// The file with the texts, which `baton_i18n::Pack` reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Without it, the language is never offered.
+    #[serde(flatten)]
+    pub offer: Option<TranslationOffer>,
+}
+
+/// What asks the user whether to change to a language.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TranslationOffer {
+    pub offer: String,
+    pub accept: String,
+    pub dismiss: String,
+}
+
+impl Translation {
+    /// `None` when it can't be used.
+    fn read(raw: &Value) -> Option<Self> {
+        let text = |key: &str| {
+            let text = raw.get(key)?.as_str()?.trim();
+            (!text.is_empty() && text.chars().count() <= MAX_TRANSLATION_TEXT).then(|| text.to_owned())
+        };
+        let offer = || Some(TranslationOffer { offer: text("offer")?, accept: text("accept")?, dismiss: text("dismiss")? });
+        Some(Self {
+            language: text("language").filter(|language| baton_i18n::valid_language(language))?,
+            name: text("name")?,
+            path: text("path").filter(|path| valid_rel_path(path)),
+            offer: offer(),
+        })
+    }
+}
+
+/// A bad entry must not make the whole list of extensions unreadable.
+fn listed_translations<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Translation>, D::Error> {
+    let raw = Value::deserialize(deserializer)?;
+    Ok(raw.as_array().into_iter().flatten().filter_map(Translation::read).collect())
+}
+
+impl ExtensionManifest {
+    /// The languages of a language pack, without those that can't be used.
+    pub fn translations(&self) -> Vec<Translation> {
+        let raw = self.contributes.get(TRANSLATIONS).and_then(Value::as_array);
+        raw.into_iter().flatten().filter_map(Translation::read).filter(|one| one.path.is_some()).collect()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -152,7 +213,7 @@ fn check_id(id: &str) -> Result<(), FsError> {
     if valid_id(id) {
         Ok(())
     } else {
-        Err(FsError::invalid_path("올바르지 않은 확장 id예요."))
+        Err(FsError::invalid_path(t!("The extension ID isn't valid.")))
     }
 }
 
@@ -172,7 +233,7 @@ fn check_rel_path(path: &str) -> Result<(), FsError> {
     if valid_rel_path(path) {
         Ok(())
     } else {
-        Err(FsError::invalid_path(format!("올바르지 않은 파일 경로예요: {path}")))
+        Err(FsError::invalid_path(t!("The file path isn't valid: {path}", path)))
     }
 }
 
@@ -209,7 +270,7 @@ pub(crate) fn needs_newer_app(required: &str, current: &str) -> bool {
 fn check_app_version(baton: Option<&str>, app_version: &str) -> Result<(), FsError> {
     if let Some(req) = baton {
         if needs_newer_app(req, app_version) {
-            return Err(FsError::invalid_path(format!("이 확장은 Baton {req} 이상이 필요해요.")));
+            return Err(FsError::invalid_path(t!("This extension needs Baton {req} or later.", req)));
         }
     }
     Ok(())
@@ -218,48 +279,48 @@ fn check_app_version(baton: Option<&str>, app_version: &str) -> Result<(), FsErr
 fn validate_entry(entry: &RegistryEntry) -> Result<(), FsError> {
     check_id(&entry.id)?;
     if entry.files.is_empty() || entry.files.len() > MAX_FILES {
-        return Err(FsError::invalid_path("확장 파일 개수가 올바르지 않아요."));
+        return Err(FsError::invalid_path(t!("The extension's file count isn't valid.")));
     }
     let mut total = 0u64;
     let mut has_manifest = false;
     for (i, f) in entry.files.iter().enumerate() {
         check_rel_path(&f.path)?;
         if f.size > MAX_FILE_BYTES {
-            return Err(FsError::invalid_path(format!("파일이 너무 커요: {}", f.path)));
+            return Err(FsError::invalid_path(t!("File is too large: {path}", path = f.path)));
         }
         if f.sha256.len() != 64 || !f.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-            return Err(FsError::invalid_path(format!("sha256 형식이 올바르지 않아요: {}", f.path)));
+            return Err(FsError::invalid_path(t!("The sha256 isn't valid: {path}", path = f.path)));
         }
         if entry.files[..i].iter().any(|o| o.path == f.path) {
-            return Err(FsError::invalid_path(format!("중복된 파일이에요: {}", f.path)));
+            return Err(FsError::invalid_path(t!("Duplicate file: {path}", path = f.path)));
         }
         total += f.size;
         has_manifest |= f.path == MANIFEST_FILE;
     }
     if total > MAX_TOTAL_BYTES {
-        return Err(FsError::invalid_path("확장 전체 크기가 너무 커요."));
+        return Err(FsError::invalid_path(t!("The extension is too large.")));
     }
     if !has_manifest {
-        return Err(FsError::invalid_path("extension.json이 목록에 없어요."));
+        return Err(FsError::invalid_path(t!("extension.json isn't in the file list.")));
     }
     Ok(())
 }
 
 fn verify_file(file: &RegistryFile, bytes: &[u8]) -> Result<(), FsError> {
     if bytes.len() as u64 != file.size {
-        return Err(FsError::io(format!("파일 크기가 달라요: {}", file.path)));
+        return Err(FsError::io(t!("The file size doesn't match: {path}", path = file.path)));
     }
     if sha256_hex(bytes) != file.sha256 {
-        return Err(FsError::io(format!("파일이 변조되었거나 손상되었어요: {}", file.path)));
+        return Err(FsError::io(t!("The file was tampered with or is damaged: {path}", path = file.path)));
     }
     Ok(())
 }
 
 fn parse_manifest(bytes: &[u8], entry: &RegistryEntry) -> Result<ExtensionManifest, FsError> {
     let manifest: ExtensionManifest = serde_json::from_slice(bytes)
-        .map_err(|e| FsError::invalid_path(format!("extension.json을 읽지 못했어요: {e}")))?;
+        .map_err(|e| FsError::invalid_path(t!("Couldn't read extension.json: {e}", e)))?;
     if manifest.id != entry.id || manifest.version != entry.version {
-        return Err(FsError::invalid_path("extension.json이 레지스트리 정보와 달라요."));
+        return Err(FsError::invalid_path(t!("extension.json doesn't match the registry.")));
     }
     Ok(manifest)
 }
@@ -278,18 +339,18 @@ pub(crate) fn is_local_host(host: &str) -> bool {
 fn parse_source(url: &str) -> Result<Source, FsError> {
     let url = url.trim();
     if url.is_empty() {
-        return Err(FsError::invalid_path("레지스트리 주소가 비어 있어요."));
+        return Err(FsError::invalid_path(t!("The registry address is empty.")));
     }
     let p = Path::new(url);
     if p.is_absolute() {
         return Ok(Source::Local(p.to_path_buf()));
     }
-    let parsed = reqwest::Url::parse(url).map_err(|_| FsError::invalid_path("올바르지 않은 레지스트리 주소예요."))?;
+    let parsed = reqwest::Url::parse(url).map_err(|_| FsError::invalid_path(t!("The registry address isn't valid.")))?;
     let host = parsed.host_str().unwrap_or("");
     match parsed.scheme() {
         "https" if !host.is_empty() => Ok(Source::Remote(parsed)),
         "http" if is_local_host(host) => Ok(Source::Remote(parsed)),
-        _ => Err(FsError::invalid_path("레지스트리는 https 주소여야 해요.")),
+        _ => Err(FsError::invalid_path(t!("The registry address must use https."))),
     }
 }
 
@@ -319,7 +380,7 @@ pub(crate) fn http_client() -> Result<reqwest::Client, FsError> {
         .redirect(policy)
         .user_agent("Baton-extensions")
         .build()
-        .map_err(|e| FsError::io(format!("네트워크를 준비하지 못했어요: {e}")))
+        .map_err(|e| FsError::io(t!("Couldn't set up networking: {e}", e)))
 }
 
 impl Source {
@@ -343,7 +404,7 @@ impl Source {
                 url.set_fragment(None);
                 if rel != ["index.json"] {
                     url.path_segments_mut()
-                        .map_err(|_| FsError::invalid_path("올바르지 않은 레지스트리 주소예요."))?
+                        .map_err(|_| FsError::invalid_path(t!("The registry address isn't valid.")))?
                         .pop()
                         .extend(rel);
                 }
@@ -351,14 +412,14 @@ impl Source {
                     .get(url)
                     .send()
                     .await
-                    .map_err(|e| FsError::io(format!("다운로드하지 못했어요: {e}")))?;
+                    .map_err(|e| FsError::io(t!("Couldn't download: {e}", e)))?;
                 if !resp.status().is_success() {
-                    return Err(FsError::io(format!("다운로드하지 못했어요 (HTTP {}).", resp.status().as_u16())));
+                    return Err(FsError::io(t!("Couldn't download (HTTP {status}).", status = resp.status().as_u16())));
                 }
                 let mut out = Vec::new();
-                while let Some(chunk) = resp.chunk().await.map_err(|e| FsError::io(format!("다운로드하지 못했어요: {e}")))? {
+                while let Some(chunk) = resp.chunk().await.map_err(|e| FsError::io(t!("Couldn't download: {e}", e)))? {
                     if out.len() + chunk.len() > max {
-                        return Err(FsError::io("파일이 너무 커요."));
+                        return Err(FsError::io(t!("The file is too large.")));
                     }
                     out.extend_from_slice(&chunk);
                 }
@@ -372,15 +433,15 @@ fn read_capped(path: &Path, max: usize) -> Result<Vec<u8>, FsError> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            FsError::not_found(format!("파일을 찾을 수 없어요: {}", path.display()))
+            FsError::not_found(t!("File not found: {path}", path = path.display()))
         } else {
-            FsError::io(format!("파일을 읽지 못했어요: {e}"))
+            FsError::io(t!("Couldn't read the file: {e}", e))
         }
     })?;
     let mut buf = Vec::new();
-    file.take(max as u64 + 1).read_to_end(&mut buf).map_err(|e| FsError::io(format!("파일을 읽지 못했어요: {e}")))?;
+    file.take(max as u64 + 1).read_to_end(&mut buf).map_err(|e| FsError::io(t!("Couldn't read the file: {e}", e)))?;
     if buf.len() > max {
-        return Err(FsError::io("파일이 너무 커요."));
+        return Err(FsError::io(t!("The file is too large.")));
     }
     Ok(buf)
 }
@@ -390,9 +451,9 @@ async fn fetch_registry_inner(url: &str) -> Result<Registry, FsError> {
     let client = http_client()?;
     let bytes = source.read(&client, &["index.json"], MAX_INDEX_BYTES).await?;
     let registry: Registry =
-        serde_json::from_slice(&bytes).map_err(|e| FsError::invalid_path(format!("레지스트리를 읽지 못했어요: {e}")))?;
+        serde_json::from_slice(&bytes).map_err(|e| FsError::invalid_path(t!("Couldn't read the registry: {e}", e)))?;
     if registry.version != 1 {
-        return Err(FsError::invalid_path("지원하지 않는 레지스트리 버전이에요."));
+        return Err(FsError::invalid_path(t!("This registry version isn't supported.")));
     }
     Ok(registry)
 }
@@ -408,10 +469,10 @@ fn load_state(root: &Path) -> State {
 }
 
 fn save_state(root: &Path, state: &State) -> Result<(), FsError> {
-    std::fs::create_dir_all(root).map_err(|e| FsError::io(format!("확장 폴더를 만들지 못했어요: {e}")))?;
+    std::fs::create_dir_all(root).map_err(|e| FsError::io(t!("Couldn't create the extension folder: {e}", e)))?;
     let json = serde_json::to_vec_pretty(state).map_err(|e| FsError::io(e.to_string()))?;
     crate::atomic::write_atomic_bytes(&root.join(STATE_FILE), &json)
-        .map_err(|e| FsError::io(format!("상태를 저장하지 못했어요: {e}")))
+        .map_err(|e| FsError::io(t!("Couldn't save the state: {e}", e)))
 }
 
 fn with_state<T>(root: &Path, f: impl FnOnce(&mut State) -> T) -> Result<T, FsError> {
@@ -425,11 +486,11 @@ fn with_state<T>(root: &Path, f: impl FnOnce(&mut State) -> T) -> Result<T, FsEr
 /// Writes files into a temp folder and swaps it into `<root>/<id>`.
 fn place_files(root: &Path, id: &str, files: &[(String, Vec<u8>)]) -> Result<(), FsError> {
     static PLACE_SEQ: AtomicU64 = AtomicU64::new(0);
-    std::fs::create_dir_all(root).map_err(|e| FsError::io(format!("확장 폴더를 만들지 못했어요: {e}")))?;
+    std::fs::create_dir_all(root).map_err(|e| FsError::io(t!("Couldn't create the extension folder: {e}", e)))?;
     let stamp = now_ms();
     let seq = PLACE_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = root.join(format!(".tmp-{id}-{stamp}-{seq}"));
-    let io = |e: std::io::Error| FsError::io(format!("확장을 설치하지 못했어요: {e}"));
+    let io = |e: std::io::Error| FsError::io(t!("Couldn't install the extension: {e}", e));
     let write_all = || -> Result<(), FsError> {
         for (path, bytes) in files {
             let dest = tmp.join(path);
@@ -492,7 +553,7 @@ async fn install_inner(root: PathBuf, app_version: String, url: String, id: Stri
         .extensions
         .into_iter()
         .find(|e| e.id == id)
-        .ok_or_else(|| FsError::not_found("레지스트리에서 확장을 찾을 수 없어요."))?;
+        .ok_or_else(|| FsError::not_found(t!("Extension not found in the registry.")))?;
     validate_entry(&entry)?;
     check_app_version(entry.baton.as_deref(), &app_version)?;
 
@@ -546,8 +607,8 @@ pub(crate) fn list_inner(root: &Path) -> Vec<InstalledExtension> {
                     origins: s.map(|s| s.origins.clone()).unwrap_or_default(),
                 });
             }
-            Ok(_) => eprintln!("확장 {name}: id가 폴더 이름과 달라 건너뛰어요."),
-            Err(e) => eprintln!("확장 {name}: 읽지 못해 건너뛰어요: {e}"),
+            Ok(_) => eprintln!("extension {name}: skipped, its id differs from the folder name"),
+            Err(e) => eprintln!("extension {name}: skipped, couldn't read it: {e}"),
         }
     }
     out.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
@@ -558,13 +619,37 @@ fn read_file_inner(root: &Path, id: &str, path: &str) -> Result<String, FsError>
     check_id(id)?;
     check_rel_path(path)?;
     let _installing = install_lock();
-    let base = std::fs::canonicalize(root.join(id)).map_err(|_| FsError::not_found("설치된 확장을 찾을 수 없어요."))?;
-    let full = std::fs::canonicalize(base.join(path)).map_err(|_| FsError::not_found("파일을 찾을 수 없어요."))?;
+    let base = std::fs::canonicalize(root.join(id)).map_err(|_| FsError::not_found(t!("Installed extension not found.")))?;
+    let full = std::fs::canonicalize(base.join(path)).map_err(|_| FsError::not_found(t!("File not found.")))?;
     if !full.starts_with(&base) {
-        return Err(FsError::invalid_path("확장 폴더 밖의 파일은 읽을 수 없어요."));
+        return Err(FsError::invalid_path(t!("Files outside the extension folder can't be read.")));
     }
     let bytes = read_capped(&full, MAX_FILE_BYTES as usize)?;
-    String::from_utf8(bytes).map_err(|_| FsError::io("텍스트 파일이 아니에요."))
+    String::from_utf8(bytes).map_err(|_| FsError::io(t!("Not a text file.")))
+}
+
+/// The file with the texts of an installed and enabled language pack. For the start of the app, before there is a
+/// [`Core`]: only reads. The error is for the log.
+pub fn translation_file(data_dir: &Path, id: &str, language: &str) -> Result<PathBuf, String> {
+    if !valid_id(id) {
+        return Err(format!("{id:?} is no extension id"));
+    }
+    let root = data_dir.join("extensions");
+    let _installing = install_lock();
+    if load_state(&root).get(id).is_some_and(|state| !state.enabled) {
+        return Err(format!("the extension {id} is turned off"));
+    }
+    let folder = std::fs::canonicalize(root.join(id)).map_err(|error| format!("the extension {id}: {error}"))?;
+    let manifest = read_capped(&folder.join(MANIFEST_FILE), MAX_FILE_BYTES as usize).map_err(|error| error.message)?;
+    let manifest: ExtensionManifest = serde_json::from_slice(&manifest).map_err(|error| format!("{id}/{MANIFEST_FILE}: {error}"))?;
+    let translations = if manifest.id == id { manifest.translations() } else { Vec::new() };
+    let path = translations.into_iter().find(|one| one.language == language).and_then(|one| one.path);
+    let path = path.ok_or_else(|| format!("the extension {id} has no language {language}"))?;
+    let file = std::fs::canonicalize(folder.join(&path)).map_err(|error| format!("{id}/{path}: {error}"))?;
+    if !file.starts_with(&folder) || !file.is_file() {
+        return Err(format!("{id}/{path} is no file of the extension"));
+    }
+    Ok(file)
 }
 
 fn uninstall_inner(root: &Path, id: &str) -> Result<(), FsError> {
@@ -572,7 +657,7 @@ fn uninstall_inner(root: &Path, id: &str) -> Result<(), FsError> {
     let _installing = install_lock();
     let dir = root.join(id);
     if dir.exists() {
-        std::fs::remove_dir_all(&dir).map_err(|e| FsError::io(format!("확장을 삭제하지 못했어요: {e}")))?;
+        std::fs::remove_dir_all(&dir).map_err(|e| FsError::io(t!("Couldn't delete the extension: {e}", e)))?;
     }
     dev::clear_sync_cache(root, id);
     with_state(root, |s| {
@@ -583,7 +668,7 @@ fn uninstall_inner(root: &Path, id: &str) -> Result<(), FsError> {
 fn set_granted_inner(root: &Path, id: &str, granted: Map<String, Value>) -> Result<(), FsError> {
     check_id(id)?;
     let found = with_state(root, |state| state.get_mut(id).map(|entry| entry.granted = granted))?;
-    found.ok_or_else(|| FsError::not_found("설치된 확장을 찾을 수 없어요."))
+    found.ok_or_else(|| FsError::not_found(t!("Installed extension not found.")))
 }
 
 fn set_origin_inner(root: &Path, id: &str, origin: &str, private: Option<bool>) -> Result<(), FsError> {
@@ -594,13 +679,13 @@ fn set_origin_inner(root: &Path, id: &str, origin: &str, private: Option<bool>) 
             None => entry.origins.remove(origin),
         })
     })?;
-    found.map(|_| ()).ok_or_else(|| FsError::not_found("설치된 확장을 찾을 수 없어요."))
+    found.map(|_| ()).ok_or_else(|| FsError::not_found(t!("Installed extension not found.")))
 }
 
 fn set_enabled_inner(root: &Path, id: &str, enabled: bool) -> Result<(), FsError> {
     check_id(id)?;
     if !root.join(id).is_dir() {
-        return Err(FsError::not_found("설치된 확장을 찾을 수 없어요."));
+        return Err(FsError::not_found(t!("Installed extension not found.")));
     }
     with_state(root, |s| {
         let now = now_ms();
@@ -734,6 +819,73 @@ mod tests {
     }
 
     #[test]
+    fn languages_are_read_from_the_manifest_and_the_list() {
+        let full = json!({ "language": "ko", "name": "한국어", "path": "ko.json", "offer": "쓸까요?", "accept": "네", "dismiss": "아니요" });
+        let manifest = |translations: Value| -> ExtensionManifest {
+            serde_json::from_value(json!({ "id": "x", "name": "X", "version": "1.0.0", "contributes": { "translations": translations } })).unwrap()
+        };
+        let read = manifest(json!([full.clone(), { "language": "pt-BR", "name": "Português", "path": "pt.json", "offer": "?" }])).translations();
+        assert_eq!(read[0].offer.as_ref().unwrap().accept, "네");
+        assert_eq!((read[1].language.as_str(), read[1].path.as_deref(), &read[1].offer), ("pt-BR", Some("pt.json"), &None));
+        let bad = |key: &str, value: Value| {
+            let mut one = full.clone();
+            one[key] = value;
+            one
+        };
+        for one in [
+            bad("language", json!("KO")),
+            bad("name", json!("a".repeat(201))),
+            bad("name", json!(" ")),
+            bad("path", json!("../ko.json")),
+            bad("path", Value::Null),
+            json!("ko"),
+        ] {
+            assert!(manifest(json!([one])).translations().is_empty(), "{one}");
+        }
+        assert_eq!(manifest(json!([bad("accept", json!("a".repeat(201)))])).translations()[0].offer, None);
+        assert!(manifest(json!("ko")).translations().is_empty());
+
+        let entry = |translations: Value| -> RegistryEntry {
+            serde_json::from_value(json!({ "id": "x", "name": "X", "version": "1.0.0", "files": [], "translations": translations })).unwrap()
+        };
+        let mut listed = full.clone();
+        listed.as_object_mut().unwrap().remove("path");
+        let one = entry(json!([{ "language": 3 }, listed]));
+        assert_eq!((one.translations.len(), one.translations[0].name.as_str()), (1, "한국어"));
+        assert_eq!(serde_json::to_value(&one).unwrap()["translations"], json!([listed]));
+        for bad in [Value::Null, json!("ko"), json!({}), json!([3])] {
+            assert!(entry(bad).translations.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_file_of_a_language_is_found_before_the_backend_starts() {
+        let data = temp("language");
+        let root = data.join("extensions");
+        let manifest = json!({
+            "id": "lang-ko", "name": "한국어", "version": "1.0.0",
+            "contributes": { "translations": [
+                { "language": "ko", "name": "한국어", "path": "ko.json" },
+                { "language": "ja", "name": "日本語", "path": "gone.json" }
+            ] }
+        });
+        let files = [("extension.json".to_owned(), manifest.to_string().into_bytes()), ("ko.json".to_owned(), b"{}".to_vec())];
+        assert!(translation_file(&data, "lang-ko", "ko").is_err() && !root.exists(), "it writes nothing");
+        place_files(&root, "lang-ko", &files).unwrap();
+        assert!(translation_file(&data, "lang-ko", "ko").unwrap().ends_with("lang-ko/ko.json"));
+        for (id, language) in [("lang-ko", "ja"), ("lang-ko", "de"), ("../lang-ko", "ko"), ("other", "ko")] {
+            assert!(translation_file(&data, id, language).is_err(), "{id}/{language}");
+        }
+        set_enabled_inner(&root, "lang-ko", false).unwrap();
+        assert!(translation_file(&data, "lang-ko", "ko").is_err());
+        set_enabled_inner(&root, "lang-ko", true).unwrap();
+        assert!(translation_file(&data, "lang-ko", "ko").is_ok());
+        std::fs::write(root.join("lang-ko/extension.json"), "{").unwrap();
+        assert!(translation_file(&data, "lang-ko", "ko").is_err());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
     fn version_compare() {
         assert!(needs_newer_app("0.2.6", "0.2.5"));
         assert!(!needs_newer_app("0.2.5", "0.2.5"));
@@ -743,7 +895,7 @@ mod tests {
         assert!(needs_newer_app("0.10.0", "0.9.0"));
         assert!(!needs_newer_app("garbage", "0.2.5"));
         let err = check_app_version(Some("9.0.0"), "0.2.5").unwrap_err();
-        assert_eq!(err.message, "이 확장은 Baton 9.0.0 이상이 필요해요.");
+        assert_eq!(err.message, "This extension needs Baton 9.0.0 or later.");
     }
 
     #[test]
@@ -795,6 +947,7 @@ mod tests {
             kinds: vec!["languages".into()],
             keywords: None,
             permissions: None,
+            translations: Vec::new(),
             files: files
                 .iter()
                 .map(|(p, b)| RegistryFile { path: p.to_string(), sha256: sha256_hex(b), size: b.len() as u64 })
@@ -882,7 +1035,7 @@ mod tests {
         let url = make_registry(&reg, "lang-go", "1.0.0", None, "{\"v\":1}");
         std::fs::write(reg.join("lang-go/grammars/go.json"), "{\"v\":9}").unwrap();
         let err = install_inner(root.clone(), "0.2.5".into(), url.clone(), "lang-go".into()).await.unwrap_err();
-        assert!(err.message.contains("변조"));
+        assert!(err.message.contains("tampered"));
         assert!(!root.join("lang-go").exists());
 
         // Entry validation.

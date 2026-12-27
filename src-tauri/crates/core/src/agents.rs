@@ -142,6 +142,56 @@ impl AgentDef {
     }
 }
 
+// The built-in texts that agents.json keeps. They are stored in English and translated where shown (`shown_text`).
+const CLAUDE_LOGIN_HINT: &str = mark!("Sign in to your Claude account with the sign-in button in the banner above.");
+const CLAUDE_LOGIN_NOTE: &str = mark!("Sign in to your Claude account in the browser and you're done.");
+const CLAUDE_INSTALL_NOTE: &str = mark!("All you need is Node.js. The Claude Code adapter is downloaded on first run.");
+const DSH_LOGIN_HINT: &str = mark!("Run `dsh tui` in a terminal to sign in.");
+const DSH_PERMISSION: &str = mark!("Permissions");
+const DSH_READ_ONLY: &str = mark!("Read only");
+const DSH_READ_ONLY_ABOUT: &str = mark!("Doesn't change files. Asks for approval to do more");
+const DSH_WORKSPACE_WRITE: &str = mark!("Workspace write");
+const DSH_WORKSPACE_WRITE_ABOUT: &str = mark!("Makes changes only inside the workspace. Asks for approval outside it");
+const DSH_FULL_ACCESS: &str = mark!("Full access");
+const DSH_FULL_ACCESS_ABOUT: &str = mark!("Runs everything without approval");
+const DSH_LOGIN_NOTE: &str = mark!("Sign in to your DeepSeek account on the dsh web page that opens, then press Ctrl+C in the terminal to quit.");
+const GOOGLE_LOGIN_HINT: &str = mark!("Sign in to your Google account with the sign-in button in the banner above.");
+const GOOGLE_LOGIN_NOTE: &str = mark!("Open the address shown in the terminal in your browser, sign in to your Google account, and paste the code you get into the terminal.");
+const GOOGLE_INSTALL_NOTE: &str = mark!("This is Google's official install script.");
+const CODEX_LOGIN_HINT: &str = mark!("The sign-in button opens a ChatGPT account sign-in in a terminal.");
+const CODEX_LOGIN_NOTE: &str = mark!("Sign in to your ChatGPT account in the browser and you're done.");
+const CODEX_INSTALL_NOTE: &str = mark!("All you need is Node.js. The Codex adapter is downloaded on first run.");
+
+/// Each of those texts with what earlier versions saved in its place, so that users' files are still recognised.
+const STORED_TEXTS: &[(&str, &str)] = &[
+    (CLAUDE_LOGIN_HINT, "상단 배너의 로그인 버튼으로 Claude 계정에 로그인하세요."),
+    (CLAUDE_LOGIN_NOTE, "브라우저에서 Claude 계정으로 로그인하면 끝나요."),
+    (CLAUDE_INSTALL_NOTE, "Node.js만 있으면 돼요. Claude Code 어댑터는 처음 실행할 때 자동으로 받아요."),
+    (DSH_LOGIN_HINT, "터미널에서 `dsh tui`를 실행해 로그인하세요."),
+    (DSH_PERMISSION, "권한"),
+    (DSH_READ_ONLY, "읽기 전용"),
+    (DSH_READ_ONLY_ABOUT, "파일을 수정하지 않아요. 그 이상은 승인을 요청해요"),
+    (DSH_WORKSPACE_WRITE, "워크스페이스 쓰기"),
+    (DSH_WORKSPACE_WRITE_ABOUT, "워크스페이스 안에서만 수정해요. 그 밖은 승인을 요청해요"),
+    (DSH_FULL_ACCESS, "전체 권한"),
+    (DSH_FULL_ACCESS_ABOUT, "승인 없이 모든 작업을 실행해요"),
+    (DSH_LOGIN_NOTE, "열린 dsh 웹 화면에서 DeepSeek 계정으로 로그인한 뒤, 터미널에서 Ctrl+C로 종료하세요."),
+    (GOOGLE_LOGIN_HINT, "상단 배너의 로그인 버튼으로 Google 계정에 로그인하세요."),
+    (GOOGLE_LOGIN_NOTE, "터미널에 나온 주소를 브라우저에서 열어 Google 계정으로 로그인하고, 받은 코드를 터미널에 붙여 넣으세요."),
+    (GOOGLE_INSTALL_NOTE, "Google 공식 설치 스크립트예요."),
+    (CODEX_LOGIN_HINT, "로그인 버튼을 누르면 터미널에서 ChatGPT 계정 로그인이 열려요."),
+    (CODEX_LOGIN_NOTE, "브라우저에서 ChatGPT 계정으로 로그인하면 끝나요."),
+    (CODEX_INSTALL_NOTE, "Node.js만 있으면 돼요. Codex 어댑터는 처음 실행할 때 자동으로 받아요."),
+];
+
+/// A built-in text of agents.json in the user's language; what the user wrote stays as it is.
+pub(crate) fn shown_text(stored: &str) -> String {
+    match STORED_TEXTS.iter().find(|(english, korean)| stored == *english || stored == *korean) {
+        Some((english, _)) => baton_i18n::text(english).to_owned(),
+        None => stored.to_owned(),
+    }
+}
+
 pub fn default_agents() -> Vec<AgentDef> {
     vec![
         AgentDef {
@@ -151,7 +201,7 @@ pub fn default_agents() -> Vec<AgentDef> {
             command: "npx".into(),
             args: vec!["-y".into(), "@agentclientprotocol/claude-agent-acp@0.117.1".into()],
             env: HashMap::new(),
-            login_hint: "상단 배너의 로그인 버튼으로 Claude 계정에 로그인하세요.".into(),
+            login_hint: CLAUDE_LOGIN_HINT.into(),
             default_config: HashMap::new(),
             process_per_workspace: false,
             launch_options: Vec::new(),
@@ -164,13 +214,13 @@ pub fn default_agents() -> Vec<AgentDef> {
                 "login".into(),
                 "--claudeai".into(),
             ],
-            login_note: "브라우저에서 Claude 계정으로 로그인하면 끝나요.".into(),
+            login_note: CLAUDE_LOGIN_NOTE.into(),
             // `opus` is Claude Code's alias for the newest Opus, so it follows upgrades.
             lead_config: HashMap::from([("model".into(), json!("opus"))]),
             usage_args: Vec::new(),
             usage_app_server: Vec::new(),
             use_system_cli: true,
-            install: via_npx("Node.js만 있으면 돼요. Claude Code 어댑터는 처음 실행할 때 자동으로 받아요."),
+            install: via_npx(CLAUDE_INSTALL_NOTE),
         },
         AgentDef {
             id: "dsh".into(),
@@ -179,7 +229,7 @@ pub fn default_agents() -> Vec<AgentDef> {
             command: "dsh".into(),
             args: vec!["--profile".into(), "acp".into()],
             env: HashMap::new(),
-            login_hint: "터미널에서 `dsh tui`를 실행해 로그인하세요.".into(),
+            login_hint: DSH_LOGIN_HINT.into(),
             // The shipped route needs DEEPSEEK_API_KEY; the account route uses the dsh login.
             default_config: HashMap::from([("model".into(), json!(r#"["deepseek-account","deepseek-flash"]"#))]),
             // dsh's permission preset comes from DSH_PERMISSION_MODE at startup
@@ -187,32 +237,32 @@ pub fn default_agents() -> Vec<AgentDef> {
             process_per_workspace: false,
             launch_options: vec![LaunchOption {
                 id: "permission".into(),
-                name: "권한".into(),
+                name: DSH_PERMISSION.into(),
                 category: Some("mode".into()),
                 env: "DSH_PERMISSION_MODE".into(),
                 default: "workspace-write".into(),
                 choices: vec![
                     LaunchChoice {
                         value: "read-only".into(),
-                        name: "읽기 전용".into(),
-                        description: "파일을 수정하지 않아요. 그 이상은 승인을 요청해요".into(),
+                        name: DSH_READ_ONLY.into(),
+                        description: DSH_READ_ONLY_ABOUT.into(),
                     },
                     LaunchChoice {
                         value: "workspace-write".into(),
-                        name: "워크스페이스 쓰기".into(),
-                        description: "워크스페이스 안에서만 수정해요. 그 밖은 승인을 요청해요".into(),
+                        name: DSH_WORKSPACE_WRITE.into(),
+                        description: DSH_WORKSPACE_WRITE_ABOUT.into(),
                     },
                     LaunchChoice {
                         value: "danger-full-access".into(),
-                        name: "전체 권한".into(),
-                        description: "승인 없이 모든 작업을 실행해요".into(),
+                        name: DSH_FULL_ACCESS.into(),
+                        description: DSH_FULL_ACCESS_ABOUT.into(),
                     },
                 ],
             }],
             // dsh signs in through its web UI; DSH_HOME holds that account.
             profile_env: Some("DSH_HOME".into()),
             login_args: vec!["web".into()],
-            login_note: "열린 dsh 웹 화면에서 DeepSeek 계정으로 로그인한 뒤, 터미널에서 Ctrl+C로 종료하세요.".into(),
+            login_note: DSH_LOGIN_NOTE.into(),
             lead_config: HashMap::from([("model".into(), json!(r#"["deepseek-account","deepseek-v4-pro"]"#))]),
             usage_args: Vec::new(),
             usage_app_server: Vec::new(),
@@ -234,7 +284,7 @@ pub fn default_agents() -> Vec<AgentDef> {
             // a lead gets, and keeps one session's hang from blocking others.
             args: vec!["acp".into(), "--process-per-session".into()],
             env: HashMap::new(),
-            login_hint: "상단 배너의 로그인 버튼으로 Google 계정에 로그인하세요.".into(),
+            login_hint: GOOGLE_LOGIN_HINT.into(),
             // The account decides which models exist; start on its default.
             default_config: HashMap::new(),
             // agy expects the project folder as its working directory.
@@ -243,7 +293,7 @@ pub fn default_agents() -> Vec<AgentDef> {
             // The login lives in the OS keychain, shared by every agy process.
             profile_env: None,
             login_args: vec!["acp".into(), "--login".into()],
-            login_note: "터미널에 나온 주소를 브라우저에서 열어 Google 계정으로 로그인하고, 받은 코드를 터미널에 붙여 넣으세요.".into(),
+            login_note: GOOGLE_LOGIN_NOTE.into(),
             lead_config: HashMap::new(),
             usage_args: ["-p", "/usage", "--output-format", "json", "--print-timeout", "30s"].map(String::from).to_vec(),
             usage_app_server: Vec::new(),
@@ -258,7 +308,7 @@ pub fn default_agents() -> Vec<AgentDef> {
                 ),
                 requires: Vec::new(),
                 url: "https://antigravity.google/docs/getting-started?tab=cli".into(),
-                note: "Google 공식 설치 스크립트예요.".into(),
+                note: GOOGLE_INSTALL_NOTE.into(),
             }),
         },
         AgentDef {
@@ -268,7 +318,7 @@ pub fn default_agents() -> Vec<AgentDef> {
             command: "npx".into(),
             args: vec!["-y".into(), "@agentclientprotocol/codex-acp@2.14.0".into()],
             env: HashMap::new(),
-            login_hint: "로그인 버튼을 누르면 터미널에서 ChatGPT 계정 로그인이 열려요.".into(),
+            login_hint: CODEX_LOGIN_HINT.into(),
             default_config: HashMap::new(),
             process_per_workspace: false,
             launch_options: Vec::new(),
@@ -277,13 +327,13 @@ pub fn default_agents() -> Vec<AgentDef> {
             // The adapter has no login of its own; the Codex CLI's login writes
             // the auth.json it reads. 0.176 is the version this adapter bundles.
             login_args: vec!["-y".into(), "@openai/codex@0.176.1".into(), "login".into()],
-            login_note: "브라우저에서 ChatGPT 계정으로 로그인하면 끝나요.".into(),
+            login_note: CODEX_LOGIN_NOTE.into(),
             lead_config: HashMap::new(),
             usage_args: Vec::new(),
             // The adapter keeps Codex's limits to itself; ask the same Codex version directly.
             usage_app_server: vec!["-y".into(), "@openai/codex@0.176.1".into(), "app-server".into()],
             use_system_cli: true,
-            install: via_npx("Node.js만 있으면 돼요. Codex 어댑터는 처음 실행할 때 자동으로 받아요."),
+            install: via_npx(CODEX_INSTALL_NOTE),
         },
     ]
 }
@@ -410,7 +460,7 @@ pub fn set_use_system_cli(config_dir: &Path, agent_id: &str, enabled: bool) -> R
     let path = config_path(config_dir);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut agents: Vec<AgentDef> = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let agent = agents.iter_mut().find(|a| a.id == agent_id).ok_or_else(|| "알 수 없는 에이전트예요.".to_string())?;
+    let agent = agents.iter_mut().find(|a| a.id == agent_id).ok_or_else(|| t!("Unknown agent.").to_string())?;
     agent.use_system_cli = enabled;
     let out = serde_json::to_string_pretty(&agents).map_err(|e| e.to_string())?;
     crate::atomic::write_atomic_bytes(&path, out.as_bytes()).map_err(|e| e.to_string())
@@ -451,8 +501,8 @@ fn find_pin_def(config_dir: &Path, agent_id: &str) -> Result<(String, String), S
     let path = config_path(config_dir);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let agents: Vec<AgentDef> = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let agent = agents.iter().find(|a| a.id == agent_id).ok_or_else(|| "알 수 없는 에이전트예요.".to_string())?;
-    adapter_pin(agent).ok_or_else(|| "이 에이전트는 연결 패키지를 쓰지 않아요.".to_string())
+    let agent = agents.iter().find(|a| a.id == agent_id).ok_or_else(|| t!("Unknown agent.").to_string())?;
+    adapter_pin(agent).ok_or_else(|| t!("This agent doesn't use an adapter package.").to_string())
 }
 
 /// Package and version pinned for `agent_id` in agents.json; None when it has no pin.
@@ -489,12 +539,12 @@ fn repin(list: &mut [String], package: &str, version: &str) {
 /// Pin the agent's adapter package to `version` in agents.json (atomic write).
 /// Takes effect for new processes after Baton restarts.
 pub fn adapter_update(config_dir: &Path, agent_id: &str, version: &str) -> Result<(), String> {
-    parse_semver(version).ok_or_else(|| "버전 형식이 올바르지 않아요.".to_string())?;
+    parse_semver(version).ok_or_else(|| t!("The version isn't valid.").to_string())?;
     let path = config_path(config_dir);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut agents: Vec<AgentDef> = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let agent = agents.iter_mut().find(|a| a.id == agent_id).ok_or_else(|| "알 수 없는 에이전트예요.".to_string())?;
-    let (package, _) = adapter_pin(agent).ok_or_else(|| "이 에이전트는 연결 패키지를 쓰지 않아요.".to_string())?;
+    let agent = agents.iter_mut().find(|a| a.id == agent_id).ok_or_else(|| t!("Unknown agent.").to_string())?;
+    let (package, _) = adapter_pin(agent).ok_or_else(|| t!("This agent doesn't use an adapter package.").to_string())?;
     repin(&mut agent.args, &package, version);
     repin(&mut agent.login_args, &package, version);
     repin(&mut agent.usage_args, &package, version);
@@ -542,6 +592,15 @@ pub fn command_exists(command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_texts_are_recognised_in_either_language() {
+        for (english, korean) in STORED_TEXTS {
+            assert_eq!(shown_text(korean), *english);
+            assert_eq!(shown_text(english), *english);
+        }
+        assert_eq!(shown_text("my own note"), "my own note");
+    }
 
     fn dsh() -> AgentDef {
         default_agents().into_iter().find(|a| a.id == "dsh").unwrap()

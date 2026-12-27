@@ -24,18 +24,18 @@ fn failure(message: String) -> Told {
 /// A message as text alone.
 pub(super) fn with_files(text: &str, attachments: &[Attachment]) -> String {
     let paths: Vec<_> = attachments.iter().map(|a| a.path.as_str()).collect();
-    if paths.is_empty() { text.to_owned() } else { format!("{text}\n(첨부: {})", paths.join(", ")) }
+    if paths.is_empty() { text.to_owned() } else { t!("{text}\n(Attached: {files})", text, files = paths.join(", ")) }
 }
 
 fn merge_notice(report: MergeReport) -> Told {
     let left = match report.remaining_files.len() {
-        n if n > 0 && report.worktree_kept => format!(" · {n}개는 남겨 뒀어요"),
+        n if n > 0 && report.worktree_kept => tn!(n, " · {n} file left unmerged", " · {n} files left unmerged"),
         _ => String::new(),
     };
     Some(if report.conflicts.is_empty() {
-        (format!("{}개 파일을 워크스페이스에 병합했어요{left}", report.merged_files.len()), NoticeTone::Info)
+        (tn!(report.merged_files.len(), "Merged {n} file into the workspace{left}", "Merged {n} files into the workspace{left}", left), NoticeTone::Info)
     } else {
-        (format!("병합했지만 충돌이 있어요: {}{left}", report.conflicts.join(", ")), NoticeTone::Error)
+        (t!("Merged with conflicts: {files}{left}", files = report.conflicts.join(", "), left), NoticeTone::Error)
     })
 }
 
@@ -43,8 +43,8 @@ fn merge_notice(report: MergeReport) -> Told {
 fn imported(mut team: Team, existing: &[Team]) -> Team {
     let taken = |name: &str| existing.iter().any(|t| t.name.trim() == name.trim());
     if taken(&team.name) {
-        let copies = (2..).map(|n| format!("{} (가져옴 {n})", team.name));
-        let mut names = std::iter::once(format!("{} (가져옴)", team.name)).chain(copies);
+        let copies = (2..).map(|n| t!("{name} (imported {n})", name = team.name, n));
+        let mut names = std::iter::once(t!("{name} (imported)", name = team.name)).chain(copies);
         team.name = names.find(|name| !taken(name)).unwrap_or_default();
     }
     let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_millis();
@@ -138,8 +138,8 @@ impl Store {
                     Ok(reply) => {
                         let name = this.state.teams.iter().find(|t| Some(&t.id) == team.as_ref()).map(|t| t.name.as_str());
                         let note = match &team {
-                            Some(_) => format!("에이전트 모드로 전환했어요 · 팀: {}", name.unwrap_or("자동")),
-                            None => "채팅 모드로 전환했어요".into(),
+                            Some(_) => t!("Switched to agent mode · Team: {team}", team = name.unwrap_or(t!("Auto"))),
+                            None => t!("Switched to chat mode").into(),
                         };
                         let lead = team.map(|team_id| Lead { team_id });
                         let config_options = Opened::parse(reply).config_options;
@@ -258,11 +258,11 @@ impl Store {
     pub(super) fn archive(&mut self, key: &str, error: Option<&str>, cx: &mut Context<Self>) {
         let mut changes = self.state.apply(Action::Archived { key: key.into() });
         let mut lines = Vec::new();
-        lines.extend(error.map(|error| format!("이 작업의 세션을 이어 붙이지 못해 기록만 볼 수 있어요. ({error})")));
+        lines.extend(error.map(|error| t!("Couldn't resume this task's session, so you can only read its history. ({error})", error)));
         // Written while the chat waited for its agent.
         let (unsent, unqueued) = self.take_queued(key);
         changes.merge(unqueued);
-        lines.extend(unsent.into_iter().map(|(text, files)| format!("보내지 못한 메시지: {}", with_files(&text, &files))));
+        lines.extend(unsent.into_iter().map(|(text, files)| t!("Unsent message: {message}", message = with_files(&text, &files))));
         if !lines.is_empty() {
             let (text, tone) = (lines.join("\n"), NoticeTone::Info);
             changes.merge(self.state.apply(Action::Notice { key: key.into(), text, tone }));
@@ -377,17 +377,17 @@ impl Store {
 
     /// Adds the teams of a `.baton-team.json` file; tells what was added, or what went wrong.
     pub fn import_teams(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Task<Result<String, String>> {
-        let Some(api) = &self.api else { return Task::ready(Err("여기서는 팀을 가져올 수 없어요.".into())) };
+        let Some(api) = &self.api else { return Task::ready(Err(t!("Teams can't be imported here.").into())) };
         let reply = api.read_team_file(&path.to_string_lossy());
         cx.spawn(async move |this, cx| {
             let teams = reply.await.map_err(|error| error.message)?;
             let added = this.update(cx, |this, cx| this.add_teams(teams, cx));
-            added.unwrap_or_else(|_| Err("앱이 종료되고 있어요.".into()))
+            added.unwrap_or_else(|_| Err(t!("The app is quitting.").into()))
         })
     }
 
     fn add_teams(&mut self, teams: Vec<Team>, cx: &mut Context<Self>) -> Result<String, String> {
-        let Some(api) = self.api.clone() else { return Err("앱이 종료되고 있어요.".into()) };
+        let Some(api) = self.api.clone() else { return Err(t!("The app is quitting.").into()) };
         let (count, mut existing) = (teams.len(), api.list_teams());
         let mut saved = Ok(());
         for team in teams {
@@ -400,7 +400,7 @@ impl Store {
         }
         // Some may have been saved before one failed.
         self.apply(Action::Teams { teams: api.list_teams() }, cx);
-        saved.map(|()| format!("팀 {count}개를 가져왔어요")).map_err(|error| error.message)
+        saved.map(|()| tn!(count, "Imported {n} team", "Imported {n} teams")).map_err(|error| error.message)
     }
 
     // Work left in worktrees that were cleaned up. `None` without a backend.

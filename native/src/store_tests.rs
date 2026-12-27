@@ -472,7 +472,7 @@ fn a_new_session_takes_over_when_resuming_fails(cx: &mut TestAppContext) {
     assert_eq!(
         items(&store, new, cx)[2..],
         [
-            "notice: 이전 세션을 이어 붙이지 못해 새 세션으로 이어가요. 에이전트는 위 대화를 기억하지 못해요. (없는 세션)",
+            "notice: Couldn't resume the previous session, so this continues in a new one. The agent doesn't remember the messages above. (없는 세션)",
             "user: 먼저 써 둔 말",
         ]
     );
@@ -591,7 +591,7 @@ fn a_task_chat_is_resumed_or_becomes_a_record(cx: &mut TestAppContext) {
         let s = s.state.session(&kept).unwrap();
         assert!(s.archived && s.attach_error.is_none() && s.queued.is_empty());
     });
-    assert!(notices(&store, &kept, cx)[0].ends_with("(없는 세션)\n보내지 못한 메시지: 못 간 말"));
+    assert!(notices(&store, &kept, cx)[0].ends_with("(없는 세션)\nUnsent message: 못 간 말"));
 }
 
 #[gpui::test]
@@ -653,7 +653,7 @@ fn a_running_chat_switches_mode_and_team(cx: &mut TestAppContext) {
         api.calls.borrow()[2..],
         ["switch 1 Some(\"mine\")", "prompt 1 \"둘\" []", "team 1 other", "switch 1 None", "switch 1 None"]
     );
-    assert_eq!(notices(&store, &key, cx), ["에이전트 모드로 전환했어요 · 팀: 내 팀", "안 돼요", "채팅 모드로 전환했어요"]);
+    assert_eq!(notices(&store, &key, cx), ["Switched to agent mode · Team: 내 팀", "안 돼요", "Switched to chat mode"]);
 }
 
 #[gpui::test]
@@ -712,7 +712,7 @@ fn messages_in_a_task_chat_wait_for_the_task_and_reach_its_lead(cx: &mut TestApp
     store.update(cx, |store, cx| store.send(&chat, "이것도".into(), vec![file], cx));
     assert!(api.calls.borrow().is_empty());
     receive(&store, "task-update", task("done"), cx);
-    let sent = ["prompt t1 \"이것도\" [\"/a.png\"]", "note t \"이것도\\n(첨부: /a.png)\""];
+    let sent = ["prompt t1 \"이것도\" [\"/a.png\"]", "note t \"이것도\\n(Attached: /a.png)\""];
     assert_eq!(*api.calls.borrow(), sent);
 
     // The user's own turn goes on, whatever happens to the task.
@@ -775,7 +775,7 @@ fn merging_tells_the_result_and_runs_once(cx: &mut TestAppContext) {
     assert_eq!(*api.calls.borrow(), ["merge t Some([\"a\"])", "merge t None", "reassign t"]);
     assert_eq!(
         notices(&store, &lead, cx),
-        ["1개 파일을 워크스페이스에 병합했어요 · 2개는 남겨 뒀어요", "병합했지만 충돌이 있어요: b, c", "넘길 수 있는 다른 팀원이 없어요."]
+        ["Merged 1 file into the workspace · 2 files left unmerged", "Merged with conflicts: b, c", "넘길 수 있는 다른 팀원이 없어요."]
     );
 }
 
@@ -857,10 +857,10 @@ async fn imported_teams_become_the_users_own(cx: &mut TestAppContext) {
     api.team_file.borrow_mut().extend([first, team("mine", "새 팀")]);
     let store = open(&api, None, cx);
     let done = store.update(cx, |store, cx| store.import_teams("/x.baton-team.json".into(), cx));
-    assert_eq!(done.await.as_deref(), Ok("팀 2개를 가져왔어요"));
+    assert_eq!(done.await.as_deref(), Ok("Imported 2 teams"));
     read(&store, cx, |s| {
         let teams = &s.state.teams;
-        assert_eq!(teams.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["내 팀", "내 팀 (가져옴)", "새 팀"]);
+        assert_eq!(teams.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["내 팀", "내 팀 (imported)", "새 팀"]);
         assert!(teams[1].id != "mine" && teams[2].id != "mine" && teams[1].id != teams[2].id && !teams[1].builtin);
         let fixed: Vec<_> = teams[1].members.iter().map(|m| (m.profile_id.as_str(), m.fallback.as_deref())).collect();
         assert_eq!(fixed, [("default", Some("b")), ("default", None)]);
@@ -874,7 +874,7 @@ fn a_missing_folder_is_reported_instead_of_starting_an_agent(cx: &mut TestAppCon
     let store = open(&api, None, cx);
     store.update(cx, |store, cx| store.activate(key.clone(), cx));
     let error = read(&store, cx, |s| s.state.session(&key).unwrap().attach_error.clone());
-    assert_eq!(error.as_deref(), Some("작업 폴더를 찾을 수 없어요: /없는/폴더"));
+    assert_eq!(error.as_deref(), Some("Couldn't find the folder: /없는/폴더"));
     store.update(cx, |store, cx| store.open_workspace("/없는/폴더/".into(), cx));
     cx.run_until_parked();
     // The model went back to a folder that exists; the user insists.
@@ -882,7 +882,7 @@ fn a_missing_folder_is_reported_instead_of_starting_an_agent(cx: &mut TestAppCon
     store.update(cx, |store, cx| store.new_chat(None, cx));
     read(&store, cx, |s| {
         assert_eq!(s.state.workspaces.last().unwrap(), "/없는/폴더");
-        assert_eq!(s.state.auth_prompt.as_ref().unwrap().message, "작업 폴더를 찾을 수 없어요: /없는/폴더");
+        assert_eq!(s.state.auth_prompt.as_ref().unwrap().message, "Couldn't find the folder: /없는/폴더");
     });
     assert!(api.calls.borrow().is_empty());
 }
@@ -923,7 +923,7 @@ fn a_new_chat_that_fails_asks_to_log_in(cx: &mut TestAppContext) {
     cx.run_until_parked();
     read(&store, cx, |s| {
         let prompt = s.state.auth_prompt.as_ref().unwrap();
-        assert_eq!((prompt.message.as_str(), prompt.methods.len(), prompt.profile_id.as_str()), ("로그인이 필요해요.", 1, "default"));
+        assert_eq!((prompt.message.as_str(), prompt.methods.len(), prompt.profile_id.as_str()), ("Sign in to continue.", 1, "default"));
         assert_eq!(s.connecting, None);
     });
     store.update(cx, |store, cx| store.dismiss_auth(cx));
@@ -947,7 +947,7 @@ fn messages_sent_while_busy_go_out_together_after_the_turn(cx: &mut TestAppConte
     store.update(cx, |store, cx| store.cancel(&key, cx));
     finish(&api, Ok(json!({ "stopReason": "cancelled" })), cx);
     assert_eq!(api.calls.borrow()[1..], ["prompt 1 \"하나\" []", "cancel 1", "prompt 1 \"둘\\n\\n넷\" []"]);
-    assert_eq!(items(&store, &key, cx), ["user: 하나", "notice: 중단됨", "user: 둘\n\n넷"]);
+    assert_eq!(items(&store, &key, cx), ["user: 하나", "notice: Stopped", "user: 둘\n\n넷"]);
     read(&store, cx, |s| assert!(s.state.session(&key).unwrap().busy && s.state.session(&key).unwrap().queued.is_empty()));
     finish(&api, end_turn(), cx);
     assert!(!read(&store, cx, |s| s.state.session(&key).unwrap().busy));
@@ -969,7 +969,7 @@ fn the_end_of_a_turn_leaves_its_numbers_and_notices(cx: &mut TestAppContext) {
     finish(&api, Err(HubError { auth_required: true, ..hub_error("로그인이 풀렸어요") }), cx);
     assert_eq!(
         items(&store, &key, cx),
-        ["user: 하나", "notice: 에이전트가 요청을 거절했어요", "user: 둘", "notice: 로그인이 풀렸어요"]
+        ["user: 하나", "notice: The agent refused the request", "user: 둘", "notice: 로그인이 풀렸어요"]
     );
     assert!(read(&store, cx, |s| s.state.auth_prompt.is_some()));
 }
@@ -1100,7 +1100,7 @@ fn questions_and_permissions_are_answered(cx: &mut TestAppContext) {
         api.calls.borrow()[1..],
         ["permission p Some(\"allow\")", "question a accept", "question b accept", "prompt 1 \"> 무슨 색?\\n\\n빨강\" []"]
     );
-    assert_eq!(items(&store, &key, cx), ["notice: 답변했어요: 파랑", "user: > 무슨 색?\n\n빨강"]);
+    assert_eq!(items(&store, &key, cx), ["notice: Answered: 파랑", "user: > 무슨 색?\n\n빨강"]);
     assert!(read(&store, cx, |s| s.state.permissions.is_empty() && s.state.elicitations.is_empty()));
 }
 

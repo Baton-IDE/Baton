@@ -1,4 +1,4 @@
-//! "대화 이전하기": after a project folder moved (OS reinstall, restored files),
+//! "Move chats": after a project folder moved (OS reinstall, restored files),
 //! rewrite its old path to the new one so Baton chats show up and the agents
 //! can resume their own sessions.
 //!
@@ -248,10 +248,10 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
     let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     name.push(".baton-tmp");
     let tmp = path.with_file_name(name);
-    std::fs::write(&tmp, bytes).map_err(|e| io_err("파일을 쓰지 못했어요", &tmp, e))?;
+    std::fs::write(&tmp, bytes).map_err(|e| io_err(t!("Couldn't write the file"), &tmp, e))?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        io_err("파일을 바꾸지 못했어요", path, e)
+        io_err(t!("Couldn't replace the file"), path, e)
     })
 }
 
@@ -317,9 +317,9 @@ fn mirror_path(backup: &Path, abs: &Path) -> PathBuf {
 fn backup_file(backup: &Path, src: &Path) -> Result<(), FsError> {
     let dst = mirror_path(backup, src);
     if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| io_err("백업 폴더를 만들지 못했어요", parent, e))?;
+        std::fs::create_dir_all(parent).map_err(|e| io_err(t!("Couldn't create the backup folder"), parent, e))?;
     }
-    std::fs::copy(src, &dst).map_err(|e| io_err("백업하지 못했어요", src, e))?;
+    std::fs::copy(src, &dst).map_err(|e| io_err(t!("Couldn't back up"), src, e))?;
     Ok(())
 }
 
@@ -594,9 +594,9 @@ pub fn orphans(roots: &Roots) -> Vec<Orphan> {
 fn move_tree(src: &Path, dst: &Path, moved: &mut Vec<PathBuf>) -> Result<(), FsError> {
     if !dst.exists() {
         if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| io_err("폴더를 만들지 못했어요", parent, e))?;
+            std::fs::create_dir_all(parent).map_err(|e| io_err(t!("Couldn't create the folder"), parent, e))?;
         }
-        std::fs::rename(src, dst).map_err(|e| io_err("폴더를 옮기지 못했어요", src, e))?;
+        std::fs::rename(src, dst).map_err(|e| io_err(t!("Couldn't move the folder"), src, e))?;
         if dst.is_file() {
             moved.push(dst.to_path_buf());
         } else {
@@ -624,13 +624,13 @@ struct FolderMove {
 pub fn apply(roots: &Roots, old: &str, new: &str, workspace: Option<&str>, now_ms: u128) -> Result<Summary, FsError> {
     let (old, new) = (old.trim(), new.trim());
     if old.is_empty() {
-        return Err(FsError::invalid_path("예전 경로가 비어 있어요."));
+        return Err(FsError::invalid_path(t!("The old path is empty.")));
     }
     if !Path::new(new).is_dir() {
-        return Err(FsError::not_found("새 폴더를 찾을 수 없어요. 폴더가 있는지 확인해 주세요."));
+        return Err(FsError::not_found(t!("New folder not found. Check that it exists.")));
     }
     if normalize_path(old) == normalize_path(new) {
-        return Err(FsError::invalid_path("예전 경로와 새 경로가 같아요."));
+        return Err(FsError::invalid_path(t!("The old and new paths are the same.")));
     }
     let mut notes = Vec::new();
 
@@ -651,7 +651,7 @@ pub fn apply(roots: &Roots, old: &str, new: &str, workspace: Option<&str>, now_m
             continue;
         }
         if !verified {
-            let msg = format!("{}: Claude 폴더 이름 규칙을 확인하지 못해 폴더 이름은 그대로 두고 내용만 고쳤어요.", root.dir.display());
+            let msg = t!("{folder}: Couldn't confirm how Claude names its folders, so only the contents were updated and the folder names were left as they were.", folder = root.dir.display());
             eprintln!("migrate: {msg}");
             notes.push(msg);
         }
@@ -739,7 +739,7 @@ pub fn apply(roots: &Roots, old: &str, new: &str, workspace: Option<&str>, now_m
 // -------------------------------------------------------------------- commands
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, FsError> + Send + 'static) -> Result<T, FsError> {
-    tokio::task::spawn_blocking(f).await.map_err(|e| FsError::io(format!("작업이 중단됐어요: {e}")))?
+    tokio::task::spawn_blocking(f).await.map_err(|e| FsError::io(t!("The operation was interrupted: {e}", e)))?
 }
 
 fn detect_roots(core: &Core) -> Roots {

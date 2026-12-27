@@ -37,7 +37,7 @@ impl Admin {
         self.handle.spawn(async move {
             let _ = tx.try_send(work(core).await);
         });
-        async move { rx.recv().await.unwrap_or_else(|_| Err(stopped(SHUTDOWN_MESSAGE.into()))) }
+        async move { rx.recv().await.unwrap_or_else(|_| Err(stopped(baton_i18n::text(SHUTDOWN_MESSAGE).into()))) }
     }
 
     /// Like [`Self::run`], for work that blocks (disk, processes): on the backend's blocking threads.
@@ -52,6 +52,6 @@ impl Admin {
         self.handle.spawn_blocking(move || {
             let _ = tx.try_send(work(&core));
         });
-        async move { rx.recv().await.unwrap_or_else(|_| Err(stopped(SHUTDOWN_MESSAGE.into()))) }
+        async move { rx.recv().await.unwrap_or_else(|_| Err(stopped(baton_i18n::text(SHUTDOWN_MESSAGE).into()))) }
     }
 }

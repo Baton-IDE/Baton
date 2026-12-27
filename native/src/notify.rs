@@ -20,9 +20,10 @@ use crate::{
 
 pub const PREF_KEY: &str = "notifications";
 pub const COALESCE_DELAY: Duration = Duration::from_millis(1500);
-pub const LEAD_LIMIT_NOTICE: &str = "총괄이 사용 한도에 걸렸어요 · 다른 에이전트로 넘길 수 있어요";
+pub const LEAD_LIMIT_NOTICE: &str = mark!("The lead hit its usage limit · you can hand over to another agent");
 
-const PLACEHOLDER_TITLES: &[&str] = &["", "새 대화", "대화"];
+/// Titles that only stand for "not named yet". The Korean ones are in chats saved by older versions.
+const PLACEHOLDER_TITLES: &[&str] = &["", "New chat", "Chat", "새 대화", "대화"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticeKind {
@@ -97,7 +98,7 @@ pub fn truncate(text: &str, max: usize) -> String {
 /// The conversation's title, or the agent's name while it has no real title yet.
 pub fn notice_title(session_title: Option<&str>, agent_name: Option<&str>) -> String {
     let title = session_title.map(str::trim).unwrap_or("");
-    if !PLACEHOLDER_TITLES.contains(&title) {
+    if !PLACEHOLDER_TITLES.contains(&title) && title != t!("New chat") && title != t!("Chat") {
         return title.to_owned();
     }
     let agent = agent_name.map(str::trim).unwrap_or("");
@@ -122,14 +123,14 @@ pub enum TurnOutcome {
 pub fn turn_notice(outcome: &TurnOutcome, user_cancelled: bool) -> Option<String> {
     match outcome {
         TurnOutcome::Error(err) => {
-            let text = if err.is_empty() { "오류가 났어요" } else { err.as_str() };
+            let text = if err.is_empty() { t!("Something went wrong") } else { err.as_str() };
             Some(truncate(text, 120))
         }
         TurnOutcome::StopReason(reason) => match reason.as_str() {
-            "end_turn" => Some("응답이 끝났어요".to_owned()),
-            "cancelled" => (!user_cancelled).then(|| "응답이 중단됐어요".to_owned()),
-            "refusal" => Some("에이전트가 요청을 거절했어요".to_owned()),
-            other => Some(format!("응답이 멈췄어요 · {other}")),
+            "end_turn" => Some(t!("Response finished").to_owned()),
+            "cancelled" => (!user_cancelled).then(|| t!("Response interrupted").to_owned()),
+            "refusal" => Some(t!("The agent refused the request").to_owned()),
+            other => Some(t!("Response stopped · {other}", other)),
         },
     }
 }
@@ -137,18 +138,18 @@ pub fn turn_notice(outcome: &TurnOutcome, user_cancelled: bool) -> Option<String
 pub fn permission_notice(request: &PermissionRequest) -> String {
     let tool = request.tool_call.as_ref().and_then(|t| t.title.as_deref()).map(str::trim).unwrap_or("");
     if tool.is_empty() {
-        "권한 확인이 필요해요".to_owned()
+        t!("Permission needed").to_owned()
     } else {
-        format!("권한 확인이 필요해요: {}", truncate(tool, 80))
+        t!("Permission needed: {tool}", tool = truncate(tool, 80))
     }
 }
 
 pub fn question_notice(question: &str) -> String {
     let summary = truncate(question, 80);
     if summary.is_empty() {
-        "질문이 있어요".to_owned()
+        t!("The agent has a question").to_owned()
     } else {
-        format!("질문이 있어요: {summary}")
+        t!("The agent has a question: {summary}", summary)
     }
 }
 
@@ -161,8 +162,12 @@ pub fn task_transition_notice(prev: Option<&TaskInfo>, next: &TaskInfo) -> Optio
     if !is_ended(next.status) || prev.map(|p| p.status) == Some(next.status) {
         return None;
     }
-    let verb = if next.status == TaskStatus::Done { "끝났어요" } else { "실패했어요" };
-    Some(format!("{} · {} {verb}", next.member_name, next.title))
+    let (member, title) = (&next.member_name, &next.title);
+    Some(if next.status == TaskStatus::Done {
+        t!("{member} · {title} finished", member, title)
+    } else {
+        t!("{member} · {title} failed", member, title)
+    })
 }
 
 /// Fires once, when a running task becomes stalled (silent for minutes).
@@ -170,7 +175,7 @@ pub fn task_stalled_notice(prev: Option<&TaskInfo>, next: &TaskInfo) -> Option<S
     if next.status != TaskStatus::Running || next.stalled_since.is_none() || prev.is_some_and(|p| p.stalled_since.is_some()) {
         return None;
     }
-    Some(format!("{} · {}: 응답이 없어요", next.member_name, next.title))
+    Some(t!("{member} · {title}: not responding", member = next.member_name, title = next.title))
 }
 
 /// Fires when a usage limit moved the task to another member.
@@ -179,7 +184,7 @@ pub fn reassign_notice(prev: Option<&TaskInfo>, next: &TaskInfo) -> Option<Strin
     if next.reassigned.len() <= before {
         return None;
     }
-    Some(format!("{}: 사용 한도로 {}에게 넘겼어요", next.title, next.member_name))
+    Some(t!("{title}: handed over to {member} because of a usage limit", title = next.title, member = next.member_name))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,7 +208,7 @@ pub fn summarize(notices: &[Notice]) -> Option<Notice> {
     Some(Notice {
         kind: first.kind,
         key: first.key.clone(),
-        title: format!("{} 외 {}건", first.title, notices.len() - 1),
+        title: tn!(notices.len() - 1, "{title} and {n} more", "{title} and {n} more", title = first.title),
         body: lines.join("\n"),
     })
 }
@@ -388,19 +393,19 @@ mod tests {
 
     #[test]
     fn turn_notice_cases() {
-        assert_eq!(turn_notice(&TurnOutcome::StopReason("end_turn".into()), false).as_deref(), Some("응답이 끝났어요"));
+        assert_eq!(turn_notice(&TurnOutcome::StopReason("end_turn".into()), false).as_deref(), Some("Response finished"));
         assert_eq!(turn_notice(&TurnOutcome::StopReason("cancelled".into()), true), None);
-        assert_eq!(turn_notice(&TurnOutcome::StopReason("cancelled".into()), false).as_deref(), Some("응답이 중단됐어요"));
+        assert_eq!(turn_notice(&TurnOutcome::StopReason("cancelled".into()), false).as_deref(), Some("Response interrupted"));
         assert_eq!(
             turn_notice(&TurnOutcome::StopReason("refusal".into()), false).as_deref(),
-            Some("에이전트가 요청을 거절했어요")
+            Some("The agent refused the request")
         );
         assert_eq!(
             turn_notice(&TurnOutcome::StopReason("max_tokens".into()), false).as_deref(),
-            Some("응답이 멈췄어요 · max_tokens")
+            Some("Response stopped · max_tokens")
         );
         assert_eq!(turn_notice(&TurnOutcome::Error("연결이 끊겼어요".into()), false).as_deref(), Some("연결이 끊겼어요"));
-        assert_eq!(turn_notice(&TurnOutcome::Error(String::new()), false).as_deref(), Some("오류가 났어요"));
+        assert_eq!(turn_notice(&TurnOutcome::Error(String::new()), false).as_deref(), Some("Something went wrong"));
         let long = turn_notice(&TurnOutcome::Error("가".repeat(300)), false).unwrap();
         assert_eq!(long.chars().count(), 120);
         assert!(long.ends_with('…'));
@@ -437,11 +442,11 @@ mod tests {
             tool_call: Some(PermissionToolCall { title: Some("rm -rf build".into()), ..PermissionToolCall::default() }),
             options: Vec::new(),
         };
-        assert_eq!(permission_notice(&with_tool), "권한 확인이 필요해요: rm -rf build");
+        assert_eq!(permission_notice(&with_tool), "Permission needed: rm -rf build");
         let no_tool = PermissionRequest { tool_call: None, ..with_tool };
-        assert_eq!(permission_notice(&no_tool), "권한 확인이 필요해요");
-        assert_eq!(question_notice("어떤 DB를 쓸까요?"), "질문이 있어요: 어떤 DB를 쓸까요?");
-        assert_eq!(question_notice("   "), "질문이 있어요");
+        assert_eq!(permission_notice(&no_tool), "Permission needed");
+        assert_eq!(question_notice("어떤 DB를 쓸까요?"), "The agent has a question: 어떤 DB를 쓸까요?");
+        assert_eq!(question_notice("   "), "The agent has a question");
     }
 
     #[test]
@@ -450,8 +455,8 @@ mod tests {
         let done = TaskInfo { status: TaskStatus::Done, ..running.clone() };
         let failed = TaskInfo { status: TaskStatus::Failed, ..running.clone() };
         let cancelled = TaskInfo { status: TaskStatus::Cancelled, ..running.clone() };
-        assert_eq!(task_transition_notice(Some(&running), &done).as_deref(), Some("코덱스 · 로그인 화면 고치기 끝났어요"));
-        assert_eq!(task_transition_notice(Some(&running), &failed).as_deref(), Some("코덱스 · 로그인 화면 고치기 실패했어요"));
+        assert_eq!(task_transition_notice(Some(&running), &done).as_deref(), Some("코덱스 · 로그인 화면 고치기 finished"));
+        assert_eq!(task_transition_notice(Some(&running), &failed).as_deref(), Some("코덱스 · 로그인 화면 고치기 failed"));
         assert_eq!(task_transition_notice(Some(&done), &done), None);
         assert_eq!(task_transition_notice(None, &running), None);
         assert_eq!(task_transition_notice(Some(&running), &cancelled), None);
@@ -463,7 +468,7 @@ mod tests {
         let running = task();
         let stalled = TaskInfo { stalled_since: Some(5), ..running.clone() };
         let failed_stalled = TaskInfo { status: TaskStatus::Failed, stalled_since: Some(5), ..running.clone() };
-        assert_eq!(task_stalled_notice(Some(&running), &stalled).as_deref(), Some("코덱스 · 로그인 화면 고치기: 응답이 없어요"));
+        assert_eq!(task_stalled_notice(Some(&running), &stalled).as_deref(), Some("코덱스 · 로그인 화면 고치기: not responding"));
         assert_eq!(task_stalled_notice(Some(&stalled), &stalled), None);
         assert_eq!(task_stalled_notice(None, &running), None);
         assert_eq!(task_stalled_notice(None, &failed_stalled), None);
@@ -478,7 +483,7 @@ mod tests {
             ..running.clone()
         };
         let done_moved = TaskInfo { status: TaskStatus::Done, ..moved.clone() };
-        assert_eq!(reassign_notice(Some(&running), &moved).as_deref(), Some("로그인 화면 고치기: 사용 한도로 제미나이에게 넘겼어요"));
+        assert_eq!(reassign_notice(Some(&running), &moved).as_deref(), Some("로그인 화면 고치기: handed over to 제미나이 because of a usage limit"));
         assert_eq!(reassign_notice(Some(&moved), &done_moved), None);
     }
 
@@ -503,7 +508,7 @@ mod tests {
         assert_eq!(summarize(std::slice::from_ref(&one)), Some(one));
         let many = summarize(&[n("A", "a"), n("B", "b"), n("C", "c"), n("D", "d")]).unwrap();
         assert_eq!(many.key, "k:A");
-        assert_eq!(many.title, "A 외 3건");
+        assert_eq!(many.title, "A and 3 more");
         assert_eq!(many.body, "a\nb\nc\n…");
     }
 
@@ -531,7 +536,7 @@ mod tests {
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].tag.as_ref(), "claude:s1");
         assert_eq!(shown[0].title.as_ref(), "버그 수정");
-        assert_eq!(shown[0].body.as_ref(), "권한 확인이 필요해요: cargo test");
+        assert_eq!(shown[0].body.as_ref(), "Permission needed: cargo test");
 
         let elicitation = ElicitationRequest {
             key: "e1".into(),
@@ -547,7 +552,7 @@ mod tests {
         wait_batch(cx);
         let shown = cx.shown_system_notifications();
         assert_eq!(shown.len(), 2);
-        assert_eq!(shown[1].body.as_ref(), "질문이 있어요: 어떤 방식으로 할까요?");
+        assert_eq!(shown[1].body.as_ref(), "The agent has a question: 어떤 방식으로 할까요?");
     }
 
     #[gpui::test]
@@ -559,7 +564,7 @@ mod tests {
         finish(&h.api, end_turn(), cx);
         wait_batch(cx);
         assert_eq!(cx.shown_system_notifications().len(), 1);
-        assert_eq!(cx.shown_system_notifications()[0].body.as_ref(), "응답이 끝났어요");
+        assert_eq!(cx.shown_system_notifications()[0].body.as_ref(), "Response finished");
 
         // User-initiated stop produces no notification.
         send(&h.store, &key, "다시", cx);
@@ -573,7 +578,7 @@ mod tests {
         finish(&h.api, Ok(json!({ "stopReason": "cancelled" })), cx);
         wait_batch(cx);
         assert_eq!(cx.shown_system_notifications().len(), 2);
-        assert_eq!(cx.shown_system_notifications()[1].body.as_ref(), "응답이 중단됐어요");
+        assert_eq!(cx.shown_system_notifications()[1].body.as_ref(), "Response interrupted");
     }
 
     #[gpui::test]
@@ -587,7 +592,7 @@ mod tests {
         let shown = cx.shown_system_notifications();
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].title.as_ref(), "리드 대화");
-        assert_eq!(shown[0].body.as_ref(), "코덱스 · 로그인 화면 고치기 실패했어요");
+        assert_eq!(shown[0].body.as_ref(), "코덱스 · 로그인 화면 고치기 failed");
 
         // Stalled and reassignment notices.
         deliver(
@@ -601,7 +606,7 @@ mod tests {
             cx,
         );
         wait_batch(cx);
-        assert_eq!(cx.shown_system_notifications()[1].body.as_ref(), "코덱스 · 로그인 화면 고치기: 응답이 없어요");
+        assert_eq!(cx.shown_system_notifications()[1].body.as_ref(), "코덱스 · 로그인 화면 고치기: not responding");
 
         deliver(
             &h.store,
@@ -615,7 +620,7 @@ mod tests {
             cx,
         );
         wait_batch(cx);
-        assert_eq!(cx.shown_system_notifications()[2].body.as_ref(), "로그인 화면 고치기: 사용 한도로 제미나이에게 넘겼어요");
+        assert_eq!(cx.shown_system_notifications()[2].body.as_ref(), "로그인 화면 고치기: handed over to 제미나이 because of a usage limit");
 
         // Lead turn hitting usage limit sends LEAD_LIMIT_NOTICE instead of the raw error.
         h.api.opens.borrow().last().unwrap().give(opened("s1"));
@@ -698,10 +703,10 @@ mod tests {
         let shown = cx.shown_system_notifications();
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].tag.as_ref(), "claude:s1");
-        assert_eq!(shown[0].title.as_ref(), "첫 대화 외 1건");
+        assert_eq!(shown[0].title.as_ref(), "첫 대화 and 1 more");
         assert_eq!(
             shown[0].body.as_ref(),
-            "권한 확인이 필요해요: ls\n코덱스 · 로그인 화면 고치기 끝났어요"
+            "Permission needed: ls\n코덱스 · 로그인 화면 고치기 finished"
         );
 
         // Master switch off blocks everything.

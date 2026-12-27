@@ -77,112 +77,112 @@ impl MenuState {
 
 fn recent_menu(recent: &[RecentFolder]) -> MenuItem {
     if recent.is_empty() {
-        return MenuItem::submenu(Menu::new("최근 폴더 열기").disabled(true));
+        return MenuItem::submenu(Menu::new(t!("Open recent")).disabled(true));
     }
     let mut items: Vec<MenuItem> = recent
         .iter()
         .map(|folder| MenuItem::action(folder.label.clone(), OpenRecentFolder { path: folder.path.clone() }))
         .collect();
     items.push(MenuItem::separator());
-    items.push(MenuItem::action("최근 기록 지우기", ClearRecentFolders));
-    MenuItem::submenu(Menu::new("최근 폴더 열기").items(items))
+    items.push(MenuItem::action(t!("Clear recent folders"), ClearRecentFolders));
+    MenuItem::submenu(Menu::new(t!("Open recent")).items(items))
 }
 
 fn app_menu() -> Menu {
     Menu::new(APP_NAME).items([
-        MenuItem::action(format!("{APP_NAME} 정보"), OpenAbout),
-        MenuItem::action("업데이트 확인…", CheckUpdate),
+        MenuItem::action(t!("About {app}", app = APP_NAME), OpenAbout),
+        MenuItem::action(t!("Check for updates…"), CheckUpdate),
         MenuItem::separator(),
-        MenuItem::action("설정…", OpenSettings),
-        MenuItem::action("기존 Baton에서 가져오기…", OpenImport),
+        MenuItem::action(t!("Settings…"), OpenSettings),
+        MenuItem::action(t!("Import from the previous Baton…"), OpenImport),
         MenuItem::separator(),
-        MenuItem::action("종료", Quit),
+        MenuItem::action(t!("Quit"), Quit),
     ])
 }
 
 fn file_menu(macos: bool, state: &MenuState) -> Menu {
     let mut items = vec![
-        MenuItem::action("새 대화", NewChat),
-        MenuItem::action("폴더 열기…", OpenFolder),
+        MenuItem::action(t!("New chat"), NewChat),
+        MenuItem::action(t!("Open folder…"), OpenFolder),
         recent_menu(&state.recent),
-        MenuItem::action("저장", code_view::Save),
-        MenuItem::action("탭 닫기", CloseTab),
+        MenuItem::action(t!("Save"), code_view::Save),
+        MenuItem::action(t!("Close tab"), CloseTab),
     ];
     if !macos {
         items.extend([
             MenuItem::separator(),
-            MenuItem::action("설정…", OpenSettings),
-            MenuItem::action("기존 Baton에서 가져오기…", OpenImport),
+            MenuItem::action(t!("Settings…"), OpenSettings),
+            MenuItem::action(t!("Import from the previous Baton…"), OpenImport),
             MenuItem::separator(),
-            MenuItem::action("종료", Quit),
+            MenuItem::action(t!("Quit"), Quit),
         ]);
     }
-    Menu::new("파일").items(items)
+    Menu::new(t!("File")).items(items)
 }
 
 fn edit_menu() -> Menu {
-    Menu::new("편집").items([
-        MenuItem::os_action("실행 취소", input::Undo, OsAction::Undo),
-        MenuItem::os_action("다시 실행", input::Redo, OsAction::Redo),
+    Menu::new(t!("Edit")).items([
+        MenuItem::os_action(t!("Undo"), input::Undo, OsAction::Undo),
+        MenuItem::os_action(t!("Redo"), input::Redo, OsAction::Redo),
         MenuItem::separator(),
-        MenuItem::os_action("잘라내기", input::Cut, OsAction::Cut),
-        MenuItem::os_action("복사", input::Copy, OsAction::Copy),
-        MenuItem::os_action("붙여넣기", input::Paste, OsAction::Paste),
+        MenuItem::os_action(t!("Cut"), input::Cut, OsAction::Cut),
+        MenuItem::os_action(t!("Copy"), input::Copy, OsAction::Copy),
+        MenuItem::os_action(t!("Paste"), input::Paste, OsAction::Paste),
         MenuItem::separator(),
-        MenuItem::os_action("모두 선택", input::SelectAll, OsAction::SelectAll),
+        MenuItem::os_action(t!("Select all"), input::SelectAll, OsAction::SelectAll),
         MenuItem::separator(),
-        MenuItem::action("파일에서 찾기", ShowSearch),
+        MenuItem::action(t!("Find in files"), ShowSearch),
     ])
 }
 
 fn view_menu(state: &MenuState) -> Menu {
     let no_folder = !state.has_folder;
-    Menu::new("보기").items([
-        MenuItem::action("명령 팔레트…", OpenCommands),
+    Menu::new(t!("View")).items([
+        MenuItem::action(t!("Command palette…"), OpenCommands),
         MenuItem::separator(),
-        MenuItem::action("익스플로러", ShowFiles).disabled(no_folder),
-        MenuItem::action("찾기", ShowSearch).disabled(no_folder),
-        MenuItem::action("깃", ShowGit).disabled(no_folder),
-        MenuItem::action("확장", ShowExtensions),
+        MenuItem::action(t!("Explorer"), ShowFiles).disabled(no_folder),
+        MenuItem::action(t!("Search"), ShowSearch).disabled(no_folder),
+        MenuItem::action(t!("Git"), ShowGit).disabled(no_folder),
+        MenuItem::action(t!("Extensions"), ShowExtensions),
         MenuItem::separator(),
-        MenuItem::action("사이드바 토글", ToggleSide).disabled(no_folder),
-        MenuItem::action("하단 패널 토글", TogglePanel).disabled(no_folder),
+        MenuItem::action(t!("Toggle side bar"), ToggleSide).disabled(no_folder),
+        MenuItem::action(t!("Toggle bottom panel"), TogglePanel).disabled(no_folder),
         MenuItem::separator(),
-        MenuItem::action("테마 고르기…", OpenAppearance),
+        MenuItem::action(t!("Choose theme…"), OpenAppearance),
     ])
 }
 
 fn go_menu(state: &MenuState) -> Menu {
-    Menu::new("이동").items([
-        MenuItem::action("뒤로", GoBack).disabled(!state.can_back),
-        MenuItem::action("앞으로", GoForward).disabled(!state.can_forward),
+    Menu::new(t!("Go")).items([
+        MenuItem::action(t!("Back"), GoBack).disabled(!state.can_back),
+        MenuItem::action(t!("Forward"), GoForward).disabled(!state.can_forward),
         MenuItem::separator(),
-        MenuItem::action("파일과 대화 찾기…", QuickOpen).disabled(!state.has_folder),
-        MenuItem::action("지난 대화 검색…", SearchChats),
+        MenuItem::action(t!("Search files and chats…"), QuickOpen).disabled(!state.has_folder),
+        MenuItem::action(t!("Search past chats…"), SearchChats),
     ])
 }
 
 fn terminal_menu(state: &MenuState) -> Menu {
-    Menu::new("터미널").items([
-        MenuItem::action("터미널 열기", OpenTerminal).disabled(!state.has_folder),
+    Menu::new(t!("Terminal")).items([
+        MenuItem::action(t!("Open terminal"), OpenTerminal).disabled(!state.has_folder),
         MenuItem::separator(),
-        MenuItem::action("실행", code_view::Run).disabled(!state.has_folder),
-        MenuItem::action("실행 명령 관리…", ManageRunCommands).disabled(!state.has_folder),
+        MenuItem::action(t!("Run"), code_view::Run).disabled(!state.has_folder),
+        MenuItem::action(t!("Manage run commands…"), ManageRunCommands).disabled(!state.has_folder),
     ])
 }
 
 fn help_menu(macos: bool) -> Menu {
     let items = if macos {
-        vec![MenuItem::action("GitHub 페이지", OpenGitHub)]
+        vec![MenuItem::action(t!("GitHub page"), OpenGitHub)]
     } else {
         vec![
-            MenuItem::action("업데이트 확인…", CheckUpdate),
-            MenuItem::action("GitHub 페이지", OpenGitHub),
+            MenuItem::action(t!("Check for updates…"), CheckUpdate),
+            MenuItem::action(t!("GitHub page"), OpenGitHub),
             MenuItem::separator(),
-            MenuItem::action("정보", OpenAbout),
+            MenuItem::action(t!("About"), OpenAbout),
         ]
     };
-    Menu::new("도움말").items(items)
+    Menu::new(t!("Help")).items(items)
 }
 
 /// Builds the application menus once for both `cx.set_menus` and the in-window menu bar.
@@ -451,7 +451,7 @@ impl Render for MenuBar {
             .id("menu-bar")
             .debug_selector(|| "menu-bar".into())
             .role(Role::MenuBar)
-            .aria_label("메뉴 모음")
+            .aria_label(t!("Menu bar"))
             .key_context(MENU_BAR_CONTEXT)
             .on_action(cx.listener(|this, _: &MenuLeft, window, cx| this.on_move(-1, window, cx)))
             .on_action(cx.listener(|this, _: &MenuRight, window, cx| this.on_move(1, window, cx)))
@@ -511,63 +511,63 @@ mod tests {
         };
 
         let mac = build_menus(true, &state);
-        assert_eq!(top_names(&mac), [APP_NAME, "파일", "편집", "보기", "이동", "터미널", "도움말"]);
+        assert_eq!(top_names(&mac), [APP_NAME, "File", "Edit", "View", "Go", "Terminal", "Help"]);
         assert_eq!(
             item_names(find_menu(&mac, APP_NAME)),
             [
-                Some(format!("{APP_NAME} 정보").as_str()),
-                Some("업데이트 확인…"),
+                Some(format!("About {APP_NAME}").as_str()),
+                Some("Check for updates…"),
                 None,
-                Some("설정…"),
-                Some("기존 Baton에서 가져오기…"),
+                Some("Settings…"),
+                Some("Import from the previous Baton…"),
                 None,
-                Some("종료"),
+                Some("Quit"),
             ]
         );
         assert_eq!(
-            item_names(find_menu(&mac, "파일")),
-            [Some("새 대화"), Some("폴더 열기…"), Some("최근 폴더 열기"), Some("저장"), Some("탭 닫기")]
+            item_names(find_menu(&mac, "File")),
+            [Some("New chat"), Some("Open folder…"), Some("Open recent"), Some("Save"), Some("Close tab")]
         );
-        assert_eq!(item_names(find_menu(&mac, "도움말")), [Some("GitHub 페이지")]);
+        assert_eq!(item_names(find_menu(&mac, "Help")), [Some("GitHub page")]);
 
         let other = build_menus(false, &state);
-        assert_eq!(top_names(&other), ["파일", "편집", "보기", "이동", "터미널", "도움말"]);
+        assert_eq!(top_names(&other), ["File", "Edit", "View", "Go", "Terminal", "Help"]);
         assert_eq!(
-            item_names(find_menu(&other, "파일")),
+            item_names(find_menu(&other, "File")),
             [
-                Some("새 대화"),
-                Some("폴더 열기…"),
-                Some("최근 폴더 열기"),
-                Some("저장"),
-                Some("탭 닫기"),
+                Some("New chat"),
+                Some("Open folder…"),
+                Some("Open recent"),
+                Some("Save"),
+                Some("Close tab"),
                 None,
-                Some("설정…"),
-                Some("기존 Baton에서 가져오기…"),
+                Some("Settings…"),
+                Some("Import from the previous Baton…"),
                 None,
-                Some("종료"),
+                Some("Quit"),
             ]
         );
         assert_eq!(
-            item_names(find_menu(&other, "도움말")),
-            [Some("업데이트 확인…"), Some("GitHub 페이지"), None, Some("정보")]
+            item_names(find_menu(&other, "Help")),
+            [Some("Check for updates…"), Some("GitHub page"), None, Some("About")]
         );
     }
 
     #[test]
     fn recent_and_folder_dependent_items_follow_state() {
         let empty = build_menus(false, &MenuState::default());
-        let file = find_menu(&empty, "파일");
+        let file = find_menu(&empty, "File");
         let recent = file.items.iter().find_map(|item| match item {
-            MenuItem::Submenu(sub) if sub.name.as_ref() == "최근 폴더 열기" => Some(sub),
+            MenuItem::Submenu(sub) if sub.name.as_ref() == "Open recent" => Some(sub),
             _ => None,
         });
         let recent = recent.expect("recent submenu");
         assert!(recent.disabled && recent.items.is_empty());
         // The palette needs no folder; the explorer after it does.
-        assert!(!find_menu(&empty, "보기").items[0].is_disabled());
-        assert!(find_menu(&empty, "보기").items[2].is_disabled());
-        assert!(find_menu(&empty, "이동").items[0].is_disabled());
-        assert!(find_menu(&empty, "터미널").items[0].is_disabled());
+        assert!(!find_menu(&empty, "View").items[0].is_disabled());
+        assert!(find_menu(&empty, "View").items[2].is_disabled());
+        assert!(find_menu(&empty, "Go").items[0].is_disabled());
+        assert!(find_menu(&empty, "Terminal").items[0].is_disabled());
 
         let populated = build_menus(
             false,
@@ -581,17 +581,17 @@ mod tests {
                 can_forward: false,
             },
         );
-        let file = find_menu(&populated, "파일");
+        let file = find_menu(&populated, "File");
         let recent = file.items.iter().find_map(|item| match item {
-            MenuItem::Submenu(sub) if sub.name.as_ref() == "최근 폴더 열기" => Some(sub),
+            MenuItem::Submenu(sub) if sub.name.as_ref() == "Open recent" => Some(sub),
             _ => None,
         });
         let recent = recent.expect("recent submenu");
         assert!(!recent.disabled);
-        assert_eq!(item_names(recent), [Some("one"), Some("two"), None, Some("최근 기록 지우기")]);
-        assert!(!find_menu(&populated, "보기").items[2].is_disabled());
-        assert!(!find_menu(&populated, "이동").items[0].is_disabled());
-        assert!(find_menu(&populated, "이동").items[1].is_disabled());
-        assert!(!find_menu(&populated, "터미널").items[0].is_disabled());
+        assert_eq!(item_names(recent), [Some("one"), Some("two"), None, Some("Clear recent folders")]);
+        assert!(!find_menu(&populated, "View").items[2].is_disabled());
+        assert!(!find_menu(&populated, "Go").items[0].is_disabled());
+        assert!(find_menu(&populated, "Go").items[1].is_disabled());
+        assert!(!find_menu(&populated, "Terminal").items[0].is_disabled());
     }
 }

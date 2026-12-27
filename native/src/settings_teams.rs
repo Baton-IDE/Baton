@@ -44,7 +44,7 @@ pub trait TeamsApi {
 /// The model's teams are the backend's, field for field.
 fn convert<T: DeserializeOwned>(value: impl Serialize) -> Result<T, String> {
     let value = serde_json::to_value(value).and_then(serde_json::from_value);
-    value.map_err(|error| format!("백엔드의 응답을 읽지 못했어요: {error}"))
+    value.map_err(|error| t!("Couldn't read the backend's response: {error}", error))
 }
 
 impl TeamsApi for Admin {
@@ -103,7 +103,7 @@ struct Editor {
     /// As it was opened.
     original: Team,
     name: Entity<InputState>,
-    /// The team's 팀 사용 수칙.
+    /// The team rules.
     rules: Entity<InputState>,
     /// The role input of each member, in their order.
     roles: Vec<(Entity<InputState>, Subscription)>,
@@ -198,7 +198,7 @@ impl TeamsPanel {
             return None;
         }
         if self.api.is_none() {
-            self.error = Some("여기서는 팀을 바꿀 수 없어요.".into());
+            self.error = Some(t!("Teams can't be changed here.").into());
             cx.notify();
         }
         self.api.clone()
@@ -270,7 +270,7 @@ impl TeamsPanel {
                 .confirm()
                 .ok_text(ok)
                 .ok_variant(ButtonVariant::Danger)
-                .cancel_text("취소")
+                .cancel_text(t!("Cancel"))
                 .on_ok(move |_, window, cx| {
                     this.update(cx, |this, cx| then(this, window, cx));
                     true
@@ -287,13 +287,13 @@ impl TeamsPanel {
         if !self.unsaved() {
             return true;
         }
-        let message = "저장하지 않은 변경 사항이 있어요. 버리고 설정을 닫을까요?".to_owned();
+        let message = t!("You have unsaved changes. Discard them and close Settings?").to_owned();
         let discard = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             this.show(View::List, window, cx);
             // The question itself closes first.
             window.defer(cx, |window, cx| window.close_dialog(cx));
         };
-        self.ask("변경 사항 버리기", message, "버리기", discard, window, cx);
+        self.ask(t!("Discard changes"), message, t!("Discard"), discard, window, cx);
         false
     }
 
@@ -303,9 +303,9 @@ impl TeamsPanel {
             return;
         }
         if self.unsaved() {
-            let message = "저장하지 않은 변경 사항이 있어요. 버리고 팀 목록으로 돌아갈까요?".to_owned();
+            let message = t!("You have unsaved changes. Discard them and go back to the team list?").to_owned();
             let discard = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| this.show(View::List, window, cx);
-            self.ask("변경 사항 버리기", message, "버리기", discard, window, cx);
+            self.ask(t!("Discard changes"), message, t!("Discard"), discard, window, cx);
         } else {
             self.show(View::List, window, cx);
         }
@@ -322,13 +322,13 @@ impl TeamsPanel {
     // ---- the list ----
 
     fn delete(&mut self, team: &Team, window: &mut Window, cx: &mut Context<Self>) {
-        let (id, message) = (team.id.clone(), format!("'{}' 팀을 삭제할까요?", team.name));
+        let (id, message) = (team.id.clone(), t!("Delete the team “{name}”?", name = team.name));
         let delete = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
             let Some(api) = this.api(cx) else { return };
             this.notice = None;
             this.run(api.delete(&id), true, |_, _, _, _| {}, window, cx);
         };
-        self.ask("팀 삭제", message, "삭제", delete, window, cx);
+        self.ask(t!("Delete team"), message, t!("Delete"), delete, window, cx);
     }
 
     // ---- the editor ----
@@ -339,7 +339,7 @@ impl TeamsPanel {
     }
 
     fn role(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> (Entity<InputState>, Subscription) {
-        let input = Self::input(text, "역할: 이 멤버에게 맡길 일 (예: 테스트 작성, 반복 작업)", window, cx);
+        let input = Self::input(text, t!("Role: what to give this member (e.g. writing tests, repetitive work)"), window, cx);
         let typed = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
             let View::Edit(editor) = &mut this.view else { return };
             let at = editor.roles.iter().position(|(role, _)| *role == input);
@@ -356,7 +356,7 @@ impl TeamsPanel {
         let text = text.to_owned();
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("예: Gemini를 먼저 쓰고, Opus는 어려운 작업에만 써 주세요")
+                .placeholder(t!("e.g. Use Gemini first, and Opus only for hard tasks"))
                 .default_value(text)
         });
         let typed = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
@@ -373,7 +373,7 @@ impl TeamsPanel {
         if team.builtin {
             return;
         }
-        let name = Self::input(&team.name, "예: 빠르게", window, cx);
+        let name = Self::input(&team.name, t!("e.g. Fast"), window, cx);
         let typed = cx.subscribe(&name, |this, input, event: &InputEvent, cx| {
             if let (InputEvent::Change, View::Edit(editor)) = (event, &mut this.view) {
                 editor.team.name = input.read(cx).value().to_string();
@@ -459,14 +459,14 @@ impl TeamsPanel {
         let work = async move {
             let path = match picked.await {
                 Ok(Ok(Some(path))) => path,
-                Ok(Err(error)) => return Err(format!("파일 선택 창을 열 수 없어요: {error}")),
+                Ok(Err(error)) => return Err(t!("Couldn't open the file picker: {error}", error)),
                 _ => return Ok(false),
             };
             api.export(ids, path.to_string_lossy().into_owned()).await.map(|()| true)
         };
         let done = move |this: &mut Self, saved, window: &mut Window, cx: &mut Context<Self>| {
             if saved {
-                this.notice = Some(format!("{count}개 팀을 내보냈어요.").into());
+                this.notice = Some(tn!(count, "Exported {n} team.", "Exported {n} teams.").into());
                 this.show(View::List, window, cx);
             }
         };
@@ -480,12 +480,12 @@ impl TeamsPanel {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("팀 파일 선택".into()),
+            prompt: Some(t!("Choose a team file").into()),
         });
         let work = async move {
             let path = match picked.await {
                 Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
-                Ok(Err(error)) => return Err(format!("파일 선택 창을 열 수 없어요: {error}")),
+                Ok(Err(error)) => return Err(t!("Couldn't open the file picker: {error}", error)),
                 Err(_) => None,
             };
             let Some(path) = path else { return Ok(None) };
@@ -519,7 +519,7 @@ impl TeamsPanel {
             Ok(())
         };
         let done = move |this: &mut Self, (), window: &mut Window, cx: &mut Context<Self>| {
-            this.notice = Some(format!("{count}개 팀을 가져왔어요.").into());
+            this.notice = Some(tn!(count, "Imported {n} team.", "Imported {n} teams.").into());
             this.show(View::List, window, cx);
         };
         self.run(work, true, done, window, cx);
@@ -553,7 +553,7 @@ impl TeamsPanel {
             .items_center()
             .gap(px(8.))
             .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name.to_owned()))
-            .when(builtin, |line| line.child(div().flex_none().text_size(text(12.)).text_color(t.muted).child("기본 제공")))
+            .when(builtin, |line| line.child(div().flex_none().text_size(text(12.)).text_color(t.muted).child(t!("Built-in"))))
             .child(div().flex_none().text_size(text(12.5)).text_color(t.muted).child(extra))
     }
 
@@ -567,7 +567,7 @@ impl TeamsPanel {
             .justify_between()
             .gap(px(12.))
             .child(div().flex_1().min_w_0().child(settings::note(
-                "총괄이 일을 맡길 수 있는 멤버 명단이에요. 에이전트 모드의 입력창에서 팀을 고를 수 있어요.",
+                t!("The members a lead can give tasks to. In agent mode, choose a team in the message box."),
                 cx,
             )))
             .child(
@@ -575,13 +575,13 @@ impl TeamsPanel {
                     .flex()
                     .flex_none()
                     .gap(px(6.))
-                    .child(self.button("team-export", cx, Self::start_export).small().icon(IconName::Upload).label("내보내기"))
-                    .child(self.button("team-import", cx, Self::start_import).small().icon(IconName::Download).label("가져오기"))
+                    .child(self.button("team-export", cx, Self::start_export).small().icon(IconName::Upload).label(t!("Export")))
+                    .child(self.button("team-import", cx, Self::start_import).small().icon(IconName::Download).label(t!("Import")))
                     .child(
                         self.button("team-new", cx, |this, window, cx| this.edit(team_edit::new_team(new_team_id()), window, cx))
                             .small()
                             .icon(IconName::Plus)
-                            .label("새 팀"),
+                            .label(t!("New team")),
                     ),
             );
         let rows = teams.into_iter().enumerate().map(|(i, team)| {
@@ -601,14 +601,14 @@ impl TeamsPanel {
             let row = settings::list_row(cx).py(px(10.)).gap(px(6.)).child(text);
             if team.builtin {
                 let copy = self.button(format!("team-copy-{i}"), cx, copy);
-                return row.child(copy.small().icon(IconName::Copy).label("복제해서 새 팀으로")).into_any_element();
+                return row.child(copy.small().icon(IconName::Copy).label(t!("Duplicate as new team"))).into_any_element();
             }
             let (edited, deleted) = (team.clone(), team);
             let edit = self.button(format!("team-edit-{i}"), cx, move |this, window, cx| this.edit(edited.clone(), window, cx));
             let delete = self.button(format!("team-delete-{i}"), cx, move |this, window, cx| this.delete(&deleted, window, cx));
-            row.child(edit.ghost().small().icon(IconName::Pencil).tooltip("편집"))
-                .child(self.button(format!("team-copy-{i}"), cx, copy).ghost().small().icon(IconName::Copy).tooltip("복제"))
-                .child(delete.ghost().small().icon(IconName::Trash).tooltip("삭제"))
+            row.child(edit.ghost().small().icon(IconName::Pencil).tooltip(t!("Edit")))
+                .child(self.button(format!("team-copy-{i}"), cx, copy).ghost().small().icon(IconName::Copy).tooltip(t!("Duplicate")))
+                .child(delete.ghost().small().icon(IconName::Trash).tooltip(t!("Delete")))
                 .into_any_element()
         });
         let rows: Vec<_> = rows.collect();
@@ -620,15 +620,15 @@ impl TeamsPanel {
         parts
     }
 
-    /// "← 팀 목록"
+    /// "← All teams"
     fn back_link(&self, cx: &mut Context<Self>) -> AnyElement {
-        let back = self.button("team-back", cx, Self::back).ghost().small().icon(IconName::ArrowLeft).label("팀 목록");
+        let back = self.button("team-back", cx, Self::back).ghost().small().icon(IconName::ArrowLeft).label(t!("All teams"));
         div().flex().child(back).into_any_element()
     }
 
     /// Cancel and the main action, at the right.
     fn actions(&self, main: Button, cx: &mut Context<Self>) -> AnyElement {
-        let cancel = self.button("team-cancel", cx, Self::back).label("취소");
+        let cancel = self.button("team-cancel", cx, Self::back).label(t!("Cancel"));
         div().flex().justify_end().gap(px(8.)).mt(px(8.)).child(cancel).child(main.primary()).into_any_element()
     }
 
@@ -676,7 +676,7 @@ impl TeamsPanel {
 
         let listed = known_agents.iter().filter(|a| a.installed || a.id == member.agent_id);
         let agents = listed.map(|a| {
-            let name = if a.installed { a.name.clone() } else { format!("{} (설치 안 됨)", a.name) };
+            let name = if a.installed { a.name.clone() } else { t!("{name} (not installed)", name = a.name) };
             choice(a.id.clone(), name)
         });
         let agents = Select { id: id("agent"), choices: agents.collect(), value: member.agent_id.clone() };
@@ -684,14 +684,14 @@ impl TeamsPanel {
         let own = profiles.iter().filter(|p| p.agent_id == member.agent_id);
         let own: Vec<_> = own.map(|p| choice(p.id.clone(), p.name.clone())).collect();
         let accounts = (agent.is_some_and(|a| a.multi_account) && !own.is_empty()).then(|| {
-            let choices = std::iter::once(choice(DEFAULT_PROFILE, "기본 계정")).chain(own).collect();
+            let choices = std::iter::once(choice(DEFAULT_PROFILE, t!("Default account"))).chain(own).collect();
             Select { id: id("account"), choices, value: member.profile_id.clone() }
         });
 
         // A select over one of the agent's options; the empty choice keeps the agent's default.
         let option = |field: &str, label: &str, option: Option<&ConfigOption>| {
             option.map(|option| {
-                let default = choice("", format!("{label}: 기본값"));
+                let default = choice("", t!("{label}: default", label));
                 let choices = std::iter::once(default).chain(team_edit::choices(Some(option))).collect();
                 let value = member.config.get(&option.id).and_then(Value::as_str).unwrap_or_default();
                 (option.id.clone(), Select { id: id(field), choices, value: value.to_owned() })
@@ -701,10 +701,10 @@ impl TeamsPanel {
         let launch = agent.and_then(|a| a.launch_options.iter().find(|o| o.category.as_deref() == Some("mode")));
         let mode = if launch.is_none() { team_edit::mode_option(options) } else { None };
         let configs = [
-            option("model", "모델", team_edit::model_option(options)),
-            option("effort", "추론 강도", team_edit::effort_option(options)),
+            option("model", t!("Model"), team_edit::model_option(options)),
+            option("effort", t!("Reasoning effort"), team_edit::effort_option(options)),
         ];
-        let mode = option("permission", "권한", mode);
+        let mode = option("permission", t!("Permissions"), mode);
 
         let mut selects = vec![self.select(agents, move |team, v| team_edit::set_agent(&mut team.members[at], v), cx)];
         if let Some(accounts) = accounts {
@@ -726,13 +726,13 @@ impl TeamsPanel {
         }
         let others = editor.team.members.iter().enumerate().filter(|(n, _)| *n != at);
         let others: Vec<_> =
-            others.map(|(_, o)| choice(o.id.clone(), format!("대체 멤버: {}", team_edit::describe(o, &known).0))).collect();
+            others.map(|(_, o)| choice(o.id.clone(), t!("Fallback: {member}", member = team_edit::describe(o, &known).0))).collect();
         if !others.is_empty() {
             let value = member.fallback.clone().filter(|to| others.iter().any(|o| &o.value == to)).unwrap_or_default();
-            let choices = std::iter::once(choice("", "대체 멤버: 자동")).chain(others).collect();
+            let choices = std::iter::once(choice("", t!("Fallback: auto"))).chain(others).collect();
             let pick = move |team: &mut Team, v: &str| team.members[at].fallback = (!v.is_empty()).then(|| v.into());
             let fallback = self.select(Select { id: id("fallback"), choices, value }, pick, cx);
-            let tip = "이 멤버가 사용 한도에 걸리면 작업을 넘겨받을 멤버예요";
+            let tip = t!("Takes over the task if this member hits a usage limit");
             selects
                 .push(div().id(("member-fallback", at)).tooltip(crate::shell_menu::tip(tip)).child(fallback).into_any_element());
         }
@@ -740,7 +740,7 @@ impl TeamsPanel {
         let remove = self.button(id("remove"), cx, move |this, window, cx| this.remove_member(at, window, cx));
         let hint = options.is_none().then(|| {
             let name = agent.map_or(&member.agent_id, |a| &a.name);
-            settings::note(format!("{name}로 대화를 한 번 시작하면 모델과 권한 목록이 보여요."), cx)
+            settings::note(t!("Start a chat with {name} once to see its models and permission modes.", name), cx)
         });
         div()
             .flex()
@@ -756,7 +756,7 @@ impl TeamsPanel {
                     .items_start()
                     .gap(px(6.))
                     .child(div().flex().flex_1().min_w_0().flex_wrap().gap(px(6.)).children(selects))
-                    .child(remove.ghost().small().icon(IconName::Trash).tooltip("멤버 삭제")),
+                    .child(remove.ghost().small().icon(IconName::Trash).tooltip(t!("Remove member"))),
             )
             .children(hint)
             .child(div().debug_selector(move || format!("member-{at}-role")).child(Input::new(&editor.roles[at].0).small()))
@@ -772,14 +772,14 @@ impl TeamsPanel {
         let isolation = Select {
             id: "team-isolation".into(),
             choices: vec![
-                choice("worktree", "작업별 분리 후 병합 (git worktree)"),
-                choice("shared", "같은 폴더에서 한 번에 하나"),
+                choice("worktree", t!("Separate per task, then merge (git worktree)")),
+                choice("shared", t!("Same folder, one at a time")),
             ],
             value: if team.isolation == "shared" { "shared" } else { "worktree" }.into(),
         };
         let parallel = Select {
             id: "team-parallel".into(),
-            choices: (1..=5).map(|n| choice(n.to_string(), format!("{n}개"))).collect(),
+            choices: (1..=5).map(|n| choice(n.to_string(), tc!("parallel tasks", "{n}", n))).collect(),
             value: team.max_parallel.to_string(),
         };
         let fields = div()
@@ -787,28 +787,28 @@ impl TeamsPanel {
             .items_end()
             .gap(px(12.))
             .child(
-                field("팀 이름")
+                field(t!("Team name"))
                     .flex_1()
                     .min_w_0()
                     .child(div().debug_selector(|| "team-name".into()).child(Input::new(&editor.name).small())),
             )
-            .child(field("파일 수정 작업").child(self.select(isolation, |team, v| team.isolation = v.into(), cx)))
-            .child(field("동시 작업").child(self.select(
+            .child(field(t!("Tasks that edit files")).child(self.select(isolation, |team, v| team.isolation = v.into(), cx)))
+            .child(field(t!("Parallel tasks")).child(self.select(
                 parallel,
                 |team, v| team.max_parallel = v.parse().unwrap_or(team.max_parallel),
                 cx,
             )));
-        let rules = field("팀 사용 수칙 (선택)")
+        let rules = field(t!("Team rules (optional)"))
             .child(div().debug_selector(|| "team-rules".into()).child(Input::new(&editor.rules).small()))
-            .child(settings::note("총괄이 일을 맡길 멤버를 고를 때 따라요. 다음 메시지부터 적용돼요.", cx));
+            .child(settings::note(t!("The lead follows these when choosing a member. Applies from the next message."), cx));
         let members: Vec<_> = (0..team.members.len()).map(|at| self.member(at, editor, cx)).collect();
-        let add = self.button("member-add", cx, Self::add_member).small().icon(IconName::Plus).label("멤버 추가");
-        let save = self.button("team-save", cx, Self::save).label("저장").disabled(self.busy);
+        let add = self.button("member-add", cx, Self::add_member).small().icon(IconName::Plus).label(t!("Add member"));
+        let save = self.button("team-save", cx, Self::save).label(t!("Save")).disabled(self.busy);
         let mut parts = vec![
             self.back_link(cx),
             fields.into_any_element(),
             rules.into_any_element(),
-            settings::note("멤버", cx).mt(px(4.)).into_any_element(),
+            settings::note(t!("Members"), cx).mt(px(4.)).into_any_element(),
             div().flex().flex_col().gap(px(8.)).children(members).into_any_element(),
             div().flex().child(add).into_any_element(),
         ];
@@ -829,15 +829,15 @@ impl TeamsPanel {
                     .checked(picks.contains(&team.id))
                     .accessibility_label(team.name.clone())
                     .on_change(cx.listener(move |this, on: &bool, _, cx| this.pick_export(&id, *on, cx)));
-                let members = format!("멤버 {}명", team.members.len());
+                let members = tn!(team.members.len(), "{n} member", "{n} members");
                 settings::list_row(cx).child(check).child(Self::name_line(&team.name, team.builtin, members, cx))
             })
             .collect();
-        let export = self.button("export-run", cx, Self::export).label("내보내기").disabled(self.busy || picks.is_empty());
+        let export = self.button("export-run", cx, Self::export).label(t!("Export")).disabled(self.busy || picks.is_empty());
         let mut parts = vec![
             self.back_link(cx),
-            settings::note("내보낼 팀", cx).into_any_element(),
-            settings::note("고른 팀을 팀 파일 하나로 저장해요. 기본 제공 팀도 함께 저장할 수 있어요.", cx).into_any_element(),
+            settings::note(t!("Teams to export"), cx).into_any_element(),
+            settings::note(t!("Saves the chosen teams to one team file. Built-in teams can be included."), cx).into_any_element(),
             div().flex().flex_col().children(rows).into_any_element(),
         ];
         parts.extend(self.error_line(cx).map(IntoElement::into_any_element));
@@ -853,8 +853,8 @@ impl TeamsPanel {
             .zip(choices)
             .enumerate()
             .map(|(i, (item, &chosen))| {
-                let members = format!("멤버 {}명", item.team.members.len());
-                let conflict = item.conflict.as_ref().map(|(_, name)| small(format!("같은 이름의 팀 '{name}'이 있어요.")));
+                let members = tn!(item.team.members.len(), "{n} member", "{n} members");
+                let conflict = item.conflict.as_ref().map(|(_, name)| small(t!("A team named “{name}” already exists.", name)));
                 let issues = item
                     .issues
                     .iter()
@@ -874,11 +874,11 @@ impl TeamsPanel {
             })
             .collect();
         let count = items.len();
-        let import = self.button("import-run", cx, Self::import).label(format!("{count}개 가져오기")).disabled(self.busy);
-        let found = format!("{file} 파일에서 팀 {count}개를 찾았어요. 가져오기 전에 확인해 주세요.");
+        let import = self.button("import-run", cx, Self::import).label(tn!(count, "Import {n} team", "Import {n} teams")).disabled(self.busy);
+        let found = tn!(count, "Found {n} team in {file}. Check it before importing.", "Found {n} teams in {file}. Check them before importing.", file);
         let mut parts = vec![
             self.back_link(cx),
-            settings::note("가져올 팀", cx).into_any_element(),
+            settings::note(t!("Teams to import"), cx).into_any_element(),
             settings::note(found, cx).into_any_element(),
             div().flex().flex_col().children(rows).into_any_element(),
         ];
@@ -895,7 +895,7 @@ impl TeamsPanel {
             .outline()
             .small()
             .label(chosen.label())
-            .accessibility_label(format!("같은 이름의 팀 처리: {}", chosen.label()))
+            .accessibility_label(t!("Team with the same name: {choice}", choice = chosen.label()))
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
                 for choice in [ImportChoice::Copy, ImportChoice::Overwrite] {

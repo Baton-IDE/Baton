@@ -196,10 +196,10 @@ pub struct SearchPanel {
 impl SearchPanel {
     pub fn new(code: Entity<Code>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut input = |placeholder: &'static str| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let query = input("검색");
-        let replace = input("바꿀 내용");
-        let include = input("예: src/**, *.ts");
-        let exclude = input("예: dist, *.test.ts");
+        let query = input(tc!("search box", "Search"));
+        let replace = input(tc!("replace with", "Replace"));
+        let include = input(t!("e.g. src/**, *.ts"));
+        let exclude = input(t!("e.g. dist, *.test.ts"));
         let mut subscriptions = vec![
             cx.observe_in(&code, window, |this, _, window, cx| this.sync_folder(window, cx)),
             cx.observe_global::<FileIcons>(|_, cx| cx.notify()),
@@ -495,12 +495,9 @@ impl SearchPanel {
                     Err(err) => toast::push(window, Notification::error(err.message), cx),
                     Ok(preview) if preview.files == 0 || preview.matches == 0 => {
                         let note = if preview.skipped_dirty > 0 {
-                            Notification::warning(format!(
-                                "바꿀 항목이 없어요. 저장하지 않은 파일 {}개는 건너뛰었어요.",
-                                preview.skipped_dirty
-                            ))
+                            Notification::warning(tn!(preview.skipped_dirty, "Nothing to replace. Skipped {n} unsaved file.", "Nothing to replace. Skipped {n} unsaved files."))
                         } else {
-                            Notification::info("바꿀 항목이 없어요.")
+                            Notification::info(t!("Nothing to replace."))
                         };
                         toast::push(window, note, cx);
                     }
@@ -528,12 +525,12 @@ impl SearchPanel {
                     (panel.clone(), folder.clone(), request.clone(), replacement.clone());
                 dialog
                     .centered()
-                    .title("모두 바꾸기")
+                    .title(t!("Replace all"))
                     .description(description.clone())
                     .confirm()
-                    .ok_text("바꾸기")
+                    .ok_text(t!("Replace"))
                     .ok_variant(ButtonVariant::Primary)
-                    .cancel_text("취소")
+                    .cancel_text(t!("Cancel"))
                     .on_ok(move |_, window, cx| {
                         let _ = panel.update(cx, |this, cx| {
                             this.run_replace_all(folder.clone(), request.clone(), replacement.clone(), window, cx);
@@ -849,15 +846,15 @@ impl SearchPanel {
             button
         };
         let request = &data.request;
-        let case = toggle("search-case", IconName::CaseSensitive, "대소문자 구분", request.case_sensitive)
+        let case = toggle("search-case", IconName::CaseSensitive, t!("Match case"), request.case_sensitive)
             .on_click(cx.listener(|this, _, _, cx| this.toggle(|r| r.case_sensitive = !r.case_sensitive, cx)));
-        let word = toggle("search-word", IconName::WholeWord, "단어 단위", request.whole_word)
+        let word = toggle("search-word", IconName::WholeWord, t!("Match whole word"), request.whole_word)
             .on_click(cx.listener(|this, _, _, cx| this.toggle(|r| r.whole_word = !r.whole_word, cx)));
-        let regex = toggle("search-regex", IconName::Regex, "정규식", request.regex)
+        let regex = toggle("search-regex", IconName::Regex, t!("Use regular expression"), request.regex)
             .on_click(cx.listener(|this, _, _, cx| this.toggle(|r| r.regex = !r.regex, cx)));
 
         let filtered = !request.include.trim().is_empty() || !request.exclude.trim().is_empty();
-        let name = if data.globs { "파일 조건 숨기기" } else { "파일 조건 보기" };
+        let name = if data.globs { t!("Hide file filters") } else { t!("Show file filters") };
         let color = if filtered { t.accent } else if data.globs { t.text } else { t.muted };
         let mut more = Trigger::new("search-globs")
             .justify_center()
@@ -877,7 +874,7 @@ impl SearchPanel {
         }));
 
         let chevron_icon = if self.replace_open { IconName::ChevronDown } else { IconName::ChevronRight };
-        let chevron_name = if self.replace_open { "바꾸기 숨기기" } else { "바꾸기 보기" };
+        let chevron_name = if self.replace_open { t!("Hide replace") } else { t!("Show replace") };
         let mut chevron = Trigger::new("search-replace-toggle")
             .justify_center()
             .w(px(18.))
@@ -939,7 +936,7 @@ impl SearchPanel {
                 .size(px(22.))
                 .rounded(px(5.))
                 .text_color(t.muted)
-                .named("모두 바꾸기")
+                .named(t!("Replace all"))
                 .child(Icon::new(IconName::ReplaceAll).size(px(15.)));
             if can_replace_all {
                 replace_all.hovered = Some((t.hover.into(), t.text.into()));
@@ -974,8 +971,8 @@ impl SearchPanel {
                 .gap(px(5.))
                 // As wide as the query's box, not under the "…" button.
                 .mr(px(26.))
-                .child(glob("포함할 파일", &self.include))
-                .child(glob("제외할 파일", &self.exclude))
+                .child(glob(t!("Files to include"), &self.include))
+                .child(glob(t!("Files to exclude"), &self.exclude))
         });
         let fields = div()
             .flex()
@@ -1014,7 +1011,7 @@ impl SearchPanel {
             .text_size(text(11.5))
             .text_color(t.accent)
             .child(Icon::new(IconName::Undo2).size(px(12.)))
-            .child("방금 바꾼 내용 되돌리기");
+            .child(t!("Undo last replace"));
         if enabled {
             button.hovered = Some((t.accent_soft.into(), t.accent.into()));
             button = button
@@ -1037,7 +1034,7 @@ impl SearchPanel {
         let loading = self.loading(data);
         let (text, color, invalid) = match &data.reply {
             _ if data.request.query.is_empty() => return None,
-            _ if loading => ("찾는 중...".into(), t.muted, false),
+            _ if loading => (t!("Searching…").into(), t.muted, false),
             Some(Ok(result)) => (summary(result).into(), t.muted, false),
             Some(Err(error)) => (SharedString::from(error.message.clone()), t.danger, error.kind == "invalid_query"),
             None => return None,
@@ -1047,9 +1044,9 @@ impl SearchPanel {
         let button = data.result().filter(|result| !loading && !result.files.is_empty()).map(|_| {
             let all = data.all_collapsed();
             let (icon, name) = if all {
-                (IconName::ChevronsUpDown, "모두 펼치기")
+                (IconName::ChevronsUpDown, t!("Expand all"))
             } else {
-                (IconName::ChevronsDownUp, "모두 접기")
+                (IconName::ChevronsDownUp, t!("Collapse all"))
             };
             let mut button = Trigger::new("search-collapse")
                 .justify_center()
@@ -1129,7 +1126,7 @@ impl SearchPanel {
                     let btn = row_button(
                         SharedString::from(format!("search-replace-file-{at}")),
                         IconName::ReplaceAll,
-                        "이 파일에서 모두 바꾸기",
+                        t!("Replace all in this file"),
                         enabled,
                         t,
                     )
@@ -1149,15 +1146,15 @@ impl SearchPanel {
                     let abs = join_native_path(&folder, &path);
                     let (code, path, abs_text) = (code.clone(), path.clone(), abs.display().to_string());
                     menu.min_w(px(210.))
-                        .item(menu_item("파일 열기", "", false, false).on_click(move |_, _, cx| {
+                        .item(menu_item(t!("Open file"), "", false, false).on_click(move |_, _, cx| {
                             code.update(cx, |code, cx| code.open(Doc::file(path.clone()), None, cx));
                         }))
                         .separator()
-                        .item(menu_item("경로 복사", "", false, false).on_click(move |_, _, cx| {
+                        .item(menu_item(t!("Copy path"), "", false, false).on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(abs_text.clone()));
                         }))
                         .separator()
-                        .item(menu_item("채팅에 첨부", "", false, false).on_click(move |_, _, cx| {
+                        .item(menu_item(t!("Attach to chat"), "", false, false).on_click(move |_, _, cx| {
                             attach_to_chat(vec![abs.clone()], cx);
                         }))
                 })
@@ -1180,7 +1177,7 @@ impl SearchPanel {
                     let btn = row_button(
                         SharedString::from(format!("search-replace-line-{at}")),
                         IconName::Replace,
-                        "이 항목 바꾸기",
+                        t!("Replace this match"),
                         enabled,
                         t,
                     )
@@ -1439,9 +1436,13 @@ fn single_match_target(found: &LineMatch) -> Option<SingleMatchTarget> {
 }
 
 fn confirm_replace_message(preview: &ReplacePreviewCount, undo_budget_bytes: u64) -> String {
-    let mut msg = format!("파일 {}개에서 {}곳을 바꿀까요?", preview.files, preview.matches);
+    let mut msg = t!(
+        "Replace {matches} in {files}?",
+        matches = tn!(preview.matches, "{n} match", "{n} matches"),
+        files = tn!(preview.files, "{n} file", "{n} files")
+    );
     if preview.undo_bytes > undo_budget_bytes {
-        msg.push_str("\n바꿀 내용이 커서 실행 후 되돌릴 수 없어요.");
+        msg.push_str(t!("\nThis is too large to undo afterwards."));
     }
     msg
 }
@@ -1449,15 +1450,19 @@ fn confirm_replace_message(preview: &ReplacePreviewCount, undo_budget_bytes: u64
 fn replace_toast_text(result: &ReplaceResult) -> String {
     let mut parts = Vec::new();
     if result.files_changed > 0 {
-        parts.push(format!("파일 {}개에서 {}곳을 바꿨어요.", result.files_changed, result.replacements));
+        parts.push(t!(
+            "Replaced {matches} in {files}.",
+            matches = tn!(result.replacements, "{n} match", "{n} matches"),
+            files = tn!(result.files_changed, "{n} file", "{n} files")
+        ));
     } else if result.skipped_dirty == 0 && result.failed_files.is_empty() {
-        parts.push("바꿀 항목이 없어요.".into());
+        parts.push(t!("Nothing to replace.").into());
     }
     if result.skipped_dirty > 0 {
-        parts.push(format!("저장하지 않은 파일 {}개는 건너뛰었어요.", result.skipped_dirty));
+        parts.push(tn!(result.skipped_dirty, "Skipped {n} unsaved file.", "Skipped {n} unsaved files."));
     }
     if !result.failed_files.is_empty() {
-        parts.push(format!("파일 {}개는 바꾸지 못했어요.", result.failed_files.len()));
+        parts.push(tn!(result.failed_files.len(), "Couldn't replace in {n} file.", "Couldn't replace in {n} files."));
     }
     parts.join(" ")
 }
@@ -1478,18 +1483,18 @@ fn replace_toast(result: &ReplaceResult) -> Notification {
 fn undo_toast_text(result: &UndoResult) -> String {
     let mut parts = Vec::new();
     if !result.restored.is_empty() {
-        parts.push(format!("파일 {}개를 되돌렸어요.", result.restored.len()));
+        parts.push(tn!(result.restored.len(), "Restored {n} file.", "Restored {n} files."));
     } else if result.skipped_dirty == 0 && result.skipped_changed == 0 && result.failed_files.is_empty() {
-        parts.push("되돌릴 파일이 없어요.".into());
+        parts.push(t!("No files to restore.").into());
     }
     if result.skipped_dirty > 0 {
-        parts.push(format!("저장하지 않은 파일 {}개는 건너뛰었어요.", result.skipped_dirty));
+        parts.push(tn!(result.skipped_dirty, "Skipped {n} unsaved file.", "Skipped {n} unsaved files."));
     }
     if result.skipped_changed > 0 {
-        parts.push(format!("바뀐 파일 {}개는 건너뛰었어요.", result.skipped_changed));
+        parts.push(tn!(result.skipped_changed, "Skipped {n} file that changed since.", "Skipped {n} files that changed since."));
     }
     if !result.failed_files.is_empty() {
-        parts.push(format!("파일 {}개는 되돌리지 못했어요.", result.failed_files.len()));
+        parts.push(tn!(result.failed_files.len(), "Couldn't restore {n} file.", "Couldn't restore {n} files."));
     }
     parts.join(" ")
 }
@@ -1553,14 +1558,18 @@ fn shown_bytes(text: &str, shown: &str) -> usize {
 /// `summaryText` of `searchHelpers.ts`.
 fn summary(result: &SearchResult) -> String {
     if result.truncated {
-        return "결과가 많아 일부만 보여요".into();
+        return t!("Too many results; showing some").into();
     }
     let matches = result.files.iter().flat_map(|file| &file.matches);
     let count: usize = matches.map(|found| found.ranges.len()).sum();
     if count == 0 {
-        return "결과가 없어요".into();
+        return t!("No results").into();
     }
-    format!("파일 {}개에서 {count}개 찾음", result.files.len())
+    t!(
+        "{results} in {files}",
+        results = tn!(count, "{n} result", "{n} results"),
+        files = tn!(result.files.len(), "{n} file", "{n} files")
+    )
 }
 
 /// The byte offset of a UTF-16 offset in `text`; one inside a surrogate pair goes to the start of
@@ -1630,7 +1639,7 @@ impl Render for SearchPanel {
             .text_color(t.text)
             .text_size(text(12.5));
         let Some(data) = self.current() else {
-            return panel.child(note("열린 폴더가 없어요.", t.muted));
+            return panel.child(note(t!("No folder is open."), t.muted));
         };
         let form = self.form(data, cx);
         let summary = self.summary_line(data, cx);
@@ -1688,9 +1697,9 @@ mod tests {
             ..Default::default()
         };
         let two = vec![found("aa", 1, &[[0, 1], [1, 2]])];
-        assert_eq!(summary(&result(false, two.clone())), "파일 1개에서 2개 찾음");
-        assert_eq!(summary(&result(true, two)), "결과가 많아 일부만 보여요");
-        assert_eq!(summary(&SearchResult::default()), "결과가 없어요");
+        assert_eq!(summary(&result(false, two.clone())), "2 results in 1 file");
+        assert_eq!(summary(&result(true, two)), "Too many results; showing some");
+        assert_eq!(summary(&SearchResult::default()), "No results");
 
         assert_eq!(shown_bytes("abc", "abc"), 3);
         assert_eq!(shown_bytes("abcdef", "abc…"), 3);
@@ -1784,9 +1793,9 @@ mod tests {
     #[test]
     fn confirm_and_toast_messages_format_counts_and_warnings() {
         let preview = ReplacePreviewCount { files: 3, matches: 12, skipped_dirty: 0, undo_bytes: 100 };
-        assert_eq!(confirm_replace_message(&preview, UNDO_BUDGET_BYTES as u64), "파일 3개에서 12곳을 바꿀까요?");
+        assert_eq!(confirm_replace_message(&preview, UNDO_BUDGET_BYTES as u64), "Replace 12 matches in 3 files?");
         let big = ReplacePreviewCount { undo_bytes: UNDO_BUDGET_BYTES as u64 + 1, ..preview };
-        assert!(confirm_replace_message(&big, UNDO_BUDGET_BYTES as u64).contains("되돌릴 수 없어요"));
+        assert!(confirm_replace_message(&big, UNDO_BUDGET_BYTES as u64).contains("too large to undo"));
 
         let res = ReplaceResult {
             files_changed: 3,
@@ -1797,7 +1806,7 @@ mod tests {
         };
         assert_eq!(
             replace_toast_text(&res),
-            "파일 3개에서 12곳을 바꿨어요. 저장하지 않은 파일 1개는 건너뛰었어요. 파일 1개는 바꾸지 못했어요."
+            "Replaced 12 matches in 3 files. Skipped 1 unsaved file. Couldn't replace in 1 file."
         );
 
         let undo = UndoResult {
@@ -1808,7 +1817,7 @@ mod tests {
         };
         assert_eq!(
             undo_toast_text(&undo),
-            "파일 1개를 되돌렸어요. 저장하지 않은 파일 1개는 건너뛰었어요. 바뀐 파일 2개는 건너뛰었어요."
+            "Restored 1 file. Skipped 1 unsaved file. Skipped 2 files that changed since."
         );
     }
 

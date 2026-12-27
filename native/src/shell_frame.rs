@@ -27,6 +27,7 @@ use crate::{
     extensions_store::ExtensionsStore,
     history::History,
     import_offer::ImportOffer,
+    language_offer::LanguageOffer,
     panes::{DragLimits, GroupId, Item, Kind, Layout, Node, Sizes, SplitPath, Zone},
     recent_folders,
     shell_saved::{Saved, SavedExtTab, Writer},
@@ -208,6 +209,8 @@ pub struct Frame {
     pub updates: Entity<Updates>,
     /// Chats of the open folder that are still only in the other app. Looks for them once `move_in` is done.
     pub import_offer: Entity<ImportOffer>,
+    /// The language pack for the system's language. Looks for one once `language_offer::start` says so.
+    pub language_offer: Entity<LanguageOffer>,
     /// What the settings change with. `None` in the demo and in tests.
     pub admin: Option<Admin>,
     /// Whether the bottom panel is shown.
@@ -356,6 +359,7 @@ impl Frame {
         }
         let mut this = Self {
             import_offer: cx.new(|cx| ImportOffer::new(store.clone(), cx)),
+            language_offer: cx.new(|cx| LanguageOffer::new(extensions.clone(), cx)),
             store,
             tabs: Tabs::new(saved.tabs, saved.last_shown),
             terminals: cx.new(|_| Terminals::default()),
@@ -1637,7 +1641,7 @@ impl Frame {
             let _ = this.update(cx, |this, cx| {
                 if !exists {
                     recent_folders::remove(&path, cx);
-                    cx.emit(Problem(format!("폴더를 찾을 수 없어요: {path}")));
+                    cx.emit(Problem(t!("Folder not found: {path}", path)));
                     return;
                 }
                 let existing = this
@@ -1672,13 +1676,13 @@ impl Frame {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("폴더 열기".into()),
+            prompt: Some(t!("Open folder").into()),
         });
         cx.spawn(async move |this, cx| {
             let paths = match picked.await {
                 Ok(Ok(paths)) => paths.unwrap_or_default(),
                 Ok(Err(error)) => {
-                    let problem = Problem(format!("폴더 선택 창을 열 수 없어요: {error}"));
+                    let problem = Problem(t!("Couldn't open the folder picker: {error}", error));
                     let _ = this.update(cx, |_, cx| cx.emit(problem));
                     return;
                 }
@@ -1688,7 +1692,7 @@ impl Frame {
                 for path in paths {
                     match path.into_os_string().into_string() {
                         Ok(path) => this.store.update(cx, |store, cx| store.open_workspace(path, cx)),
-                        Err(_) => cx.emit(Problem("폴더 이름에 읽을 수 없는 글자가 있어서 열 수 없어요.".into())),
+                        Err(_) => cx.emit(Problem(t!("Couldn't open the folder: its name has characters that can't be read.").into())),
                     }
                 }
             });

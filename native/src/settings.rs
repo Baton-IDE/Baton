@@ -76,15 +76,15 @@ impl SettingsTab {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Accounts => "계정",
-            Self::Teams => "팀",
-            Self::Agents => "에이전트",
+            Self::Accounts => t!("Accounts"),
+            Self::Teams => t!("Teams"),
+            Self::Agents => t!("Agents"),
             Self::Mcp => "MCP",
-            Self::Extensions => "확장",
-            Self::Look => "화면",
-            Self::Notify => "알림",
-            Self::Move => "대화 이전",
-            Self::About => "정보",
+            Self::Extensions => t!("Extensions"),
+            Self::Look => t!("Appearance"),
+            Self::Notify => t!("Notifications"),
+            Self::Move => t!("Move chats"),
+            Self::About => t!("About"),
         }
     }
 }
@@ -110,7 +110,7 @@ pub fn open(frame: &Entity<Frame>, tab: SettingsTab, window: &mut Window, cx: &m
         let closing = view.clone();
         dialog
             .w(WIDTH)
-            .title("설정")
+            .title(t!("Settings"))
             .child(view.clone())
             // Enter does nothing by itself: by default it would close the dialog.
             .on_ok(|_, _, _| false)
@@ -182,7 +182,11 @@ impl Settings {
                 .detach();
                 extensions.into()
             }
-            SettingsTab::Look => cx.new(|cx| LookPanel::new(window, cx)).into(),
+            SettingsTab::Look => {
+                let look = cx.new(|cx| LookPanel::new(frame, window, cx));
+                cx.subscribe_in(&look, window, |this, _, _: &OpenExtensionsView, window, cx| this.open_extensions(window, cx)).detach();
+                look.into()
+            }
             SettingsTab::Notify => cx.new(|cx| NotifyPanel::new(window, cx)).into(),
             SettingsTab::Move => cx.new(|cx| MovePanel::new(frame, admin.map(|a| a as _), window, cx)).into(),
             SettingsTab::About => cx.new(|cx| About::new(window, cx)).into(),
@@ -226,7 +230,7 @@ impl Render for Settings {
             .gap(px(14.))
             .text_size(text(14.))
             .text_color(t.text)
-            .child(div().flex().flex_wrap().gap_x(px(20.)).border_b_1().border_color(t.border).children(tabs))
+            .child(div().flex().flex_wrap().gap_x(px(12.)).border_b_1().border_color(t.border).children(tabs))
             .child(body)
     }
 }

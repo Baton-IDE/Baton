@@ -21,7 +21,7 @@ use crate::{
     theme,
 };
 
-const USAGE: &str = "사용법: baton-native --session <file.json> [--file <소스 파일>] [--bench | --bench-type | --bench-scroll]";
+const USAGE: &str = "Usage: baton-native --session <file.json> [--file <source file>] [--bench | --bench-type | --bench-scroll]";
 
 actions!(baton_native, [Quit]);
 
@@ -48,7 +48,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Option<Args> {
 }
 
 fn read(path: &PathBuf) -> String {
-    std::fs::read_to_string(path).unwrap_or_else(|error| fail(&format!("{}을(를) 읽을 수 없어요: {error}", path.display())))
+    std::fs::read_to_string(path).unwrap_or_else(|error| fail(&format!("Couldn't read {}: {error}", path.display())))
 }
 
 fn fail(message: &str) -> ! {
@@ -101,14 +101,15 @@ impl Render for Workspace {
 
 pub fn run() {
     let launched = Instant::now();
+    crate::language::install();
     let args = parse_args(std::env::args().skip(1)).unwrap_or_else(|| fail(USAGE));
     let session = Session::from_saved_str(&read(&args.session))
-        .unwrap_or_else(|error| fail(&format!("대화 파일을 해석할 수 없어요: {error}")));
+        .unwrap_or_else(|error| fail(&format!("Couldn't parse the chat file: {error}")));
     let source = args.file.as_ref().map(read).unwrap_or_default();
 
     gpui_platform::application().with_assets(crate::shell_menu::ShellAssets).run(move |cx: &mut App| {
         gpui_component::init(cx);
-        crate::korean::install();
+        crate::component_texts::install();
         theme::register_fonts(cx);
         // For the appearance and the themes chosen in the app, which the first frame has.
         if let Ok(dirs) = Backend::default_dirs() {
@@ -117,7 +118,7 @@ pub fn run() {
         cx.on_action(|_: &Quit, cx| cx.quit());
         let quit = if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" };
         cx.bind_keys([KeyBinding::new(quit, Quit, None)]);
-        cx.set_menus(vec![Menu::new(APP_NAME).items([MenuItem::action("종료", Quit)])]);
+        cx.set_menus(vec![Menu::new(APP_NAME).items([MenuItem::action(t!("Quit"), Quit)])]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
 
         let options = WindowOptions {
@@ -150,14 +151,14 @@ pub fn run() {
             let workspace = cx.new(|_| Workspace {
                 chat,
                 editor,
-                file_name: file_name.unwrap_or_else(|| "열린 파일이 없어요".into()).into(),
+                file_name: file_name.unwrap_or_else(|| t!("No file open").into()).into(),
                 bench,
             });
             cx.new(|cx| Root::new(workspace, window, cx))
         });
         cx.spawn(async move |_| {
             if let Err(error) = opened.await {
-                fail(&format!("창을 열 수 없어요: {error}"));
+                fail(&format!("Couldn't open the window: {error}"));
             }
         })
         .detach();

@@ -131,7 +131,7 @@ impl About {
         // A broken file is caught by the tests; the dialog then has an empty list.
         let data = load(LICENSES).unwrap_or(Data { rows: Vec::new(), texts: Vec::new() });
         let shown = (0..data.rows.len()).collect();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("이름이나 라이선스로 찾기"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search by name or license")));
         let subscription = cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.shown = matching(&this.rows, &search.read(cx).value());
@@ -196,7 +196,7 @@ impl About {
         .track_scroll(&self.scroll)
         .size_full();
         let body = div().h(height).map(|body| match self.shown.is_empty() {
-            true => body.px(px(8.)).text_color(tokens(cx).muted).child("찾는 항목이 없어요."),
+            true => body.px(px(8.)).text_color(tokens(cx).muted).child(t!("No matches.")),
             false => body.child(list),
         });
         div().flex().flex_col().gap(px(6.)).child(Input::new(&self.search).focus_bordered(false)).child(body)
@@ -205,7 +205,7 @@ impl About {
     /// One licence text with the way back to the list; as tall as the list and its search.
     fn text(&self, at: usize, height: Pixels, cx: &mut Context<Self>) -> Div {
         let (t, row) = (tokens(cx), &self.rows[at]);
-        let back = Button::new("license-back").ghost().label("← 목록").on_click(cx.listener(|this, _, _, cx| {
+        let back = Button::new("license-back").ghost().label(t!("← Back")).on_click(cx.listener(|this, _, _, cx| {
             this.reading = None;
             this.open_text = SharedString::default();
             cx.notify();
@@ -214,7 +214,7 @@ impl About {
             div().flex_none().debug_selector(|| "license-link".into()).child(
                 Button::new("license-url")
                     .link()
-                    .label("웹사이트 열기")
+                    .label(t!("Open website"))
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             )
         });
@@ -273,17 +273,13 @@ impl Render for About {
                             .items_start()
                             .min_w_0()
                             .gap(px(2.))
-                            .child(div().text_color(t.muted).child(concat!(
-                                "버전 ",
-                                env!("CARGO_PKG_VERSION"),
-                                " · 여러 코딩 에이전트를 한곳에서"
-                            )))
+                            .child(div().text_color(t.muted).child(t!("Version {version} · Your coding agents in one place", version = env!("CARGO_PKG_VERSION"))))
                             .child(repo),
                     )
                     .child(
                         Button::new("check-update")
                             .small()
-                            .label("업데이트 확인")
+                            .label(t!("Check for updates"))
                             .on_click(|_, window, cx| window.dispatch_action(Box::new(CheckUpdate), cx)),
                     ),
             )
@@ -292,8 +288,8 @@ impl Render for About {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("오픈소스 라이선스"))
-                    .child(div().text_color(t.muted).child("Baton은 아래 오픈소스 소프트웨어와 폰트를 사용해요.")),
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(t!("Open source licenses")))
+                    .child(div().text_color(t.muted).child(t!("Baton uses the open source software and fonts below."))),
             )
             .child(match self.reading {
                 Some(at) => self.text(at, height, cx),

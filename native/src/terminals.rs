@@ -55,11 +55,11 @@ pub struct Terminal {
     /// Changes with every start, so late events of an earlier shell find nobody.
     id: String,
     pub cwd: String,
-    /// Of the default label, "터미널 n".
+    /// Of the default label, "Terminal n".
     pub number: u32,
     /// Given by the user.
     pub name: Option<String>,
-    /// The default label of a login or run tab, such as "Codex 로그인" or "cargo run".
+    /// The default label of a login or run tab, such as "Sign in: Codex" or "cargo run".
     pub title: Option<String>,
     pub status: Status,
     /// What this tab runs: interactive shell, agent login, or user run command.
@@ -101,6 +101,11 @@ pub struct Terminals {
 
 impl EventEmitter<TerminalsEvent> for Terminals {}
 
+/// A line of our own below the output, dimmed and in brackets.
+fn note_line(text: &str) -> String {
+    format!("\r\n\x1b[2m[{text}]\x1b[0m\r\n")
+}
+
 impl Terminal {
     pub fn is_login(&self) -> bool {
         matches!(self.kind, TermKind::Login(_))
@@ -120,9 +125,9 @@ impl Terminal {
     pub fn label(&self) -> String {
         match (&self.name, &self.kind) {
             (Some(name), _) => name.clone(),
-            (None, TermKind::Login(_)) => self.title.clone().unwrap_or_else(|| "로그인".into()),
-            (None, TermKind::Run(_)) => self.title.clone().unwrap_or_else(|| "실행".into()),
-            (None, TermKind::Shell) => format!("터미널 {}", self.number),
+            (None, TermKind::Login(_)) => self.title.clone().unwrap_or_else(|| t!("Sign in").into()),
+            (None, TermKind::Run(_)) => self.title.clone().unwrap_or_else(|| t!("Run").into()),
+            (None, TermKind::Shell) => t!("Terminal {number}", number = self.number),
         }
     }
 
@@ -200,7 +205,9 @@ impl Terminal {
                     Err(error) => {
                         let _ = this.owner.update(cx, |owner, _| owner.by_id.remove(&id));
                         this.waiting.clear();
-                        this.note(&format!("\r\n\x1b[31m터미널을 열지 못했어요: {error}\x1b[0m\r\n\x1b[2m[Enter를 누르면 다시 시도해요.]\x1b[0m\r\n"));
+                        let failed = t!("Couldn't open the terminal: {error}", error);
+                        let again = t!("Press Enter to try again.");
+                        this.note(&format!("\r\n\x1b[31m{failed}\x1b[0m\r\n\x1b[2m[{again}]\x1b[0m\r\n"));
                         this.set_status(Status::Ended, cx);
                     }
                 }
@@ -214,7 +221,7 @@ impl Terminal {
         .detach();
     }
 
-    /// Forgets the lines above the cursor's ("지우기").
+    /// Forgets the lines above the cursor's ("Clear").
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.emulator.clear();
         cx.notify();
@@ -248,15 +255,9 @@ impl Terminal {
 
     fn ended(&mut self, code: u32, cx: &mut Context<Self>) {
         let message = match &self.kind {
-            TermKind::Login(_) => {
-                format!("\r\n\x1b[2m[로그인 명령이 끝났어요 (코드 {code}). Enter를 누르면 다시 실행해요.]\x1b[0m\r\n")
-            }
-            TermKind::Run(_) => {
-                format!("\r\n\x1b[2m[실행이 끝났어요 (코드 {code}). Enter를 누르면 다시 실행해요.]\x1b[0m\r\n")
-            }
-            TermKind::Shell => {
-                format!("\r\n\x1b[2m[셸이 종료됐어요 (코드 {code}). Enter를 누르면 다시 시작해요.]\x1b[0m\r\n")
-            }
+            TermKind::Login(_) => note_line(&t!("The sign-in command ended (exit code {code}). Press Enter to run it again.", code)),
+            TermKind::Run(_) => note_line(&t!("Finished (exit code {code}). Press Enter to run again.", code)),
+            TermKind::Shell => note_line(&t!("The shell exited (exit code {code}). Press Enter to restart it.", code)),
         };
         self.note(&message);
         self.waiting.clear();
@@ -408,7 +409,7 @@ impl Terminals {
             api.close(&old_id);
         }
         tab.update(cx, |tab, cx| {
-            tab.note("\r\n\x1b[2m[실행을 중지했어요. Enter를 누르면 다시 실행해요.]\x1b[0m\r\n");
+            tab.note(&note_line(t!("Stopped. Press Enter to run again.")));
             tab.waiting.clear();
             tab.status = Status::Ended;
             cx.notify();
@@ -881,7 +882,7 @@ pub mod tests {
         assert_eq!(fake.take(), ["close /f#2"]);
         assert_eq!(status(&tab, cx), Status::Ended);
         assert!(!terminals.read_with(cx, |t, cx| t.is_run_active("/f", "saved:1", cx)));
-        assert!(screen(&tab, cx).contains("실행을 중지했어요"));
+        assert!(screen(&tab, cx).contains("Stopped"));
 
         // Enter in an ended run tab clears output and reruns with a new id.
         send(&tab, "\r", cx);
@@ -890,6 +891,6 @@ pub mod tests {
         cx.run_until_parked();
         receive(&terminals, vec![exit(fake.id(2), 0, false)], cx);
         assert_eq!(status(&tab, cx), Status::Ended);
-        assert!(screen(&tab, cx).contains("[실행이 끝났어요 (코드 0). Enter를 누르면 다시 실행해요.]"));
+        assert!(screen(&tab, cx).contains("[Finished (exit code 0). Press Enter to run again.]"));
     }
 }

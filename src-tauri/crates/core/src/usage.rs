@@ -82,7 +82,7 @@ pub fn read_codex_app_server(mut cmd: Command, version: &str) -> Result<Value, S
     let wait_for = |id: i64| -> Result<Value, String> {
         loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
-            let msg = rx.recv_timeout(left).map_err(|_| "Codex가 응답하지 않았어요".to_string())?;
+            let msg = rx.recv_timeout(left).map_err(|_| t!("Codex didn't respond").to_string())?;
             if msg.get("id").and_then(Value::as_i64) == Some(id) && msg.get("method").is_none() {
                 return match msg.get("error") {
                     Some(e) => Err(e.get("message").and_then(Value::as_str).unwrap_or("error").to_string()),
@@ -111,7 +111,7 @@ pub fn read_codex_app_server(mut cmd: Command, version: &str) -> Result<Value, S
     drop(stdin);
     let _ = child.kill();
     let _ = child.wait();
-    normalize_codex(&result?).ok_or_else(|| "한도 정보가 없어요".to_string())
+    normalize_codex(&result?).ok_or_else(|| t!("No usage limit information").to_string())
 }
 
 /// `account/rateLimits/read` → the shared shape. Each limit (keyed by id) has

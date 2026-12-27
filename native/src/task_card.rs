@@ -61,7 +61,7 @@ pub struct TaskCard {
     lead_key: String,
     ids: Vec<String>,
     reviews: HashMap<String, Review>,
-    /// "더 기다리기" hides a task's stall warning until its `stalled_since` changes.
+    /// "Keep waiting" hides a task's stall warning until its `stalled_since` changes.
     waited: HashMap<String, u64>,
     /// The permission requests and questions of the tasks' chats, by chat key.
     requests: HashMap<String, (Entity<PendingCards>, Subscription)>,
@@ -199,18 +199,18 @@ impl TaskCard {
     /// Discarding throws the work away for good, so it asks first.
     fn confirm_discard(&mut self, task_id: String, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (store, lead) = (self.store.clone(), self.lead_key.clone());
-        let message = format!("‘{title}’ 작업의 남은 변경을 버릴까요? 버리면 되돌릴 수 없어요.");
+        let message = t!("Discard the remaining changes of “{title}”? This can't be undone.", title);
         window.defer(cx, move |window, cx| {
             window.open_alert_dialog(cx, move |dialog, _, _| {
                 let (store, lead, id) = (store.clone(), lead.clone(), task_id.clone());
                 dialog
                     .centered()
-                    .title("변경 버리기")
+                    .title(t!("Discard changes"))
                     .description(message.clone())
                     .confirm()
-                    .ok_text("버리기")
+                    .ok_text(t!("Discard"))
                     .ok_variant(ButtonVariant::Danger)
-                    .cancel_text("취소")
+                    .cancel_text(t!("Cancel"))
                     .on_ok(move |_, _, cx| {
                         store.update(cx, |store, cx| {
                             // The lead may have gone back to work while the dialog was open.
@@ -262,7 +262,7 @@ impl TaskCard {
         let requests = key.as_deref().map(|key| Requests::of(state, key)).unwrap_or_default();
         let blocked = requests.permission || requests.question;
         let (label, tone) = if requests.question && !requests.permission {
-            ("질문 있음", TaskTone::Wait)
+            (t!("Asking"), TaskTone::Wait)
         } else {
             task_badge(task, requests.permission)
         };
@@ -294,7 +294,7 @@ impl TaskCard {
                 Some(error) => hinted("sub", member, error.clone()).into_any_element(),
                 None => sub(member).into_any_element(),
             })
-            .children(task.continued_from.is_some().then(|| sub("이전 작업에 이어서 진행".into())))
+            .children(task.continued_from.is_some().then(|| sub(t!("Continues an earlier task").into())))
             .children(reassigned.map(|line| hinted("moved", line.clone(), line).text_color(t.warn)))
             .children(usage.map(|(line, exact)| hinted("usage", line, exact).text_size(text(11.5))));
 
@@ -368,7 +368,7 @@ impl TaskCard {
                 .font_family(cx.theme().mono_font_family.clone())
                 .text_color(t.danger)
                 .tooltip(tip(task.conflicts.join("\n")))
-                .child(format!("충돌: {}", task.conflicts.join(", ")));
+                .child(t!("Conflicts: {files}", files = task.conflicts.join(", ")));
             merge_box(&t).border_color(t.danger).bg(t.danger_soft).child(line)
         });
         let stalled = (!blocked && self.waited.get(id) != Some(&task.stalled_since.unwrap_or(0)))
@@ -399,14 +399,14 @@ impl TaskCard {
                 Button::new(SharedString::from(format!("reassign-{id}")))
                     .primary()
                     .xsmall()
-                    .label("다른 팀원에게 넘기기")
+                    .label(t!("Hand to another member"))
                     .disabled(working)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.update(cx, |store, cx| store.reassign_task(&this.lead_key, &moved, cx));
                     })),
             )
             .child(
-                Button::new(SharedString::from(format!("wait-{id}"))).xsmall().label("더 기다리기").on_click(
+                Button::new(SharedString::from(format!("wait-{id}"))).xsmall().label(t!("Keep waiting")).on_click(
                     cx.listener(move |this, _, _, cx| {
                         this.waited.insert(kept.clone(), since);
                         this.resized(cx);
@@ -428,7 +428,7 @@ impl TaskCard {
                 .xsmall()
                 .label(label)
                 .disabled(locked)
-                .when(lead_busy, |b| b.tooltip("총괄이 작업 중이라 끝난 뒤에 고를 수 있어요"))
+                .when(lead_busy, |b| b.tooltip(t!("You can choose after the lead finishes")))
         };
 
         let toggled = id.clone();
@@ -442,9 +442,9 @@ impl TaskCard {
             .cursor_pointer()
             .font_weight(FontWeight::SEMIBOLD)
             .hover(|s| s.bg(t.surface_3))
-            .tooltip(tip(if open { "변경 목록 닫기" } else { "바뀐 파일을 하나씩 보고 골라서 병합해요" }))
+            .tooltip(tip(if open { t!("Hide changes") } else { t!("Review changed files and choose which to merge") }))
             .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(13.)))
-            .child("변경 보기")
+            .child(t!("View changes"))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_review(&toggled, cx)));
 
         let more = task.changes.len().checked_sub(3).filter(|&n| n > 0);
@@ -457,11 +457,11 @@ impl TaskCard {
             .font_family(cx.theme().mono_font_family.clone())
             .text_color(t.text_2)
             .tooltip(tip(task.changes.join("\n")))
-            .child(format!("{shown}{}", more.map(|n| format!(" 외 {n}개")).unwrap_or_default()));
+            .child(format!("{shown}{}", more.map(|n| t!(" +{n} more", n)).unwrap_or_default()));
 
         let some = review.zip(list).map(|(review, list)| selected_files(list, &review.unchecked)).map(|files| {
             let task_id = id.clone();
-            action("merge-some", format!("선택한 파일 병합 ({})", files.len()))
+            action("merge-some", t!("Merge selected ({count})", count = files.len()))
                 .disabled(locked || files.is_empty())
                 .on_click(cx.listener(move |this, _, _, cx| this.merge(&task_id, Some(files.clone()), cx)))
         });
@@ -472,11 +472,11 @@ impl TaskCard {
             .child(summary)
             .children(some)
             .child(
-                action("merge", "병합".into())
+                action("merge", t!("Merge").into())
                     .primary()
                     .on_click(cx.listener(move |this, _, _, cx| this.merge(&all, None, cx))),
             )
-            .child(action("discard", "버리기".into()).on_click(cx.listener(move |this, _, window, cx| {
+            .child(action("discard", t!("Discard").into()).on_click(cx.listener(move |this, _, window, cx| {
                 this.confirm_discard(gone.clone(), &title, window, cx);
             })));
 
@@ -499,16 +499,16 @@ impl TaskCard {
             let check = Checkbox::new(name.clone())
                 .checked(!review.unchecked.contains(path))
                 .disabled(locked)
-                .accessibility_label(format!("{path} 병합에 포함"))
+                .accessibility_label(t!("Include {path} in the merge", path))
                 .on_change(cx.listener(move |this, _, _, cx| this.toggle_file(&id, &toggled, cx)));
             let (meaning, colour) = match letter {
-                'A' => ("추가됨", t.ok),
-                'C' => ("복사됨", t.ok),
-                'R' => ("이름 바뀜", t.ok),
-                '?' => ("추적하지 않음", t.ok),
-                'D' => ("삭제됨", t.danger),
-                'U' => ("충돌", t.danger),
-                _ => ("수정됨", t.warn),
+                'A' => (t!("Added"), t.ok),
+                'C' => (t!("Copied"), t.ok),
+                'R' => (t!("Renamed"), t.ok),
+                '?' => (t!("Untracked"), t.ok),
+                'D' => (t!("Deleted"), t.danger),
+                'U' => (t!("Conflict"), t.danger),
+                _ => (t!("Modified"), t.warn),
             };
             let letter_box = div()
                 .id(SharedString::from(format!("{name}-letter")))
@@ -526,7 +526,7 @@ impl TaskCard {
                 .min_w_0()
                 .truncate()
                 .when(letter == 'D', |d| d.line_through())
-                .tooltip(tip(format!("{path} · 눌러서 변경 보기")))
+                .tooltip(tip(t!("{path} · Click to view changes", path)))
                 .when_some(diff, |d, diff| {
                     d.cursor_pointer()
                         .hover(|s| s.underline())
@@ -560,13 +560,13 @@ impl TaskCard {
             .border_1()
             .border_color(t.border)
             .text_size(text(12.))
-            .when(review.loading && list.is_none(), |d| d.child(spinning("변경 목록을 불러오는 중…")))
+            .when(review.loading && list.is_none(), |d| d.child(spinning(t!("Loading changes…"))))
             .children(review.error.clone().map(|error| note().text_color(t.danger).child(error)))
             .when(list.is_some_and(|l| l.files.is_empty()) && !review.loading, |d| {
-                d.child(note().child("남은 변경이 없어요"))
+                d.child(note().child(t!("No changes left")))
             })
             .children(list.into_iter().flat_map(|l| &l.files).map(|f| file(&f.status, &f.path)))
-            .when(review.loading && list.is_some(), |d| d.child(spinning("새로 고치는 중…")))
+            .when(review.loading && list.is_some(), |d| d.child(spinning(t!("Refreshing…"))))
     }
 }
 
@@ -590,9 +590,9 @@ impl Render for TaskCard {
             .border_color(t.border)
             .text_size(text(13.))
             .text_color(t.text_2)
-            .child(div().font_weight(FontWeight::BOLD).text_color(t.text).child("작업 분배"))
-            .child(format!("총괄이 {}개 작업을 맡겼어요", tasks.len()))
-            .child(div().ml_auto().text_color(t.muted).child(format!("{done} / {} 완료", tasks.len())));
+            .child(div().font_weight(FontWeight::BOLD).text_color(t.text).child(t!("Delegation")))
+            .child(tn!(tasks.len(), "The lead handed out {n} task", "The lead handed out {n} tasks"))
+            .child(div().ml_auto().text_color(t.muted).child(t!("{done} / {total} done", done, total = tasks.len())));
         let blocks = tasks.iter().enumerate().map(|(ix, task)| {
             let block = self.render_task(task, state, lead_busy, &names, cx);
             block.when(ix > 0, |d| d.border_t_1().border_color(t.border))

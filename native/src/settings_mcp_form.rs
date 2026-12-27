@@ -43,9 +43,9 @@ struct Pair {
 
 impl Pair {
     fn new(headers: bool, pair: McpEnvVar, window: &mut Window, cx: &mut Context<McpPanel>) -> Self {
-        let hint = if headers { "헤더 이름 (예: Authorization)" } else { "변수 이름" };
+        let hint = if headers { t!("Header name (e.g. Authorization)") } else { t!("Variable name") };
         let name = cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(pair.name));
-        let value = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("값").default_value(pair.value));
+        let value = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t!("Value")).default_value(pair.value));
         let changes = [&name, &value].map(|input| on_edit(input, |errors| errors.pairs = None, window, cx));
         Self { name, value, shown: false, _changes: changes }
     }
@@ -98,8 +98,8 @@ impl Form {
             let changes = on_edit(&input, clear, window, cx);
             (input, changes)
         };
-        let (name, name_changes) = field("예: filesystem", draft.name, |errors| errors.name = None);
-        let (command, command_changes) = field("예: npx", draft.command, |errors| errors.command = None);
+        let (name, name_changes) = field(t!("e.g. filesystem"), draft.name, |errors| errors.name = None);
+        let (command, command_changes) = field(t!("e.g. npx"), draft.command, |errors| errors.command = None);
         let (url, url_changes) = field("https://example.com/mcp", draft.url, |errors| errors.url = None);
         let args = cx.new(|cx| {
             let hint = "-y\n@modelcontextprotocol/server-filesystem\n/path/to/dir";
@@ -215,7 +215,7 @@ impl McpPanel {
             Some(old) => *old = server,
             None => next.push(server),
         }
-        self.save(next, "MCP 서버를 저장하지 못했어요", window, cx);
+        self.save(next, t!("Couldn't save the MCP server"), window, cx);
     }
 
     fn check_draft(&mut self, cx: &mut Context<Self>) {
@@ -319,7 +319,7 @@ impl McpPanel {
         let View::Import(Importer { preview: Some(Ok(found)), reading: None, .. }) = &self.view else { return };
         if !found.servers.is_empty() {
             let next = self.servers.iter().chain(&found.servers).cloned().collect();
-            self.save(next, "MCP 서버를 가져오지 못했어요", window, cx);
+            self.save(next, t!("Couldn't import the MCP servers"), window, cx);
         }
     }
 
@@ -330,14 +330,14 @@ impl McpPanel {
         let back = button("mcp-back".into())
             .ghost()
             .icon(Icon::new(IconName::ArrowLeft))
-            .label("MCP 서버 목록")
+            .label(t!("All MCP servers"))
             .disabled(self.saving)
             .on_click(cx.listener(|this, _, window, cx| this.show_list(window, cx)));
         div().child(div().flex().child(back)).child(settings::heading(text, cx).mt(px(8.)))
     }
 
     fn cancel(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let cancel = button("mcp-cancel".into()).label("취소").disabled(self.saving);
+        let cancel = button("mcp-cancel".into()).label(t!("Cancel")).disabled(self.saving);
         cancel.on_click(cx.listener(|this, _, window, cx| this.show_list(window, cx)))
     }
 
@@ -347,36 +347,36 @@ impl McpPanel {
         let first = div()
             .flex()
             .gap(px(10.))
-            .child(field("이름", input(&form.name, "이름"), form.errors.name, "mcp-error-name", cx).flex_1().min_w_0())
-            .child(field("전송 방식", div().flex().child(kinds), None, "", cx).flex_none());
+            .child(field(t!("Name"), input(&form.name, t!("Name")), form.errors.name, "mcp-error-name", cx).flex_1().min_w_0())
+            .child(field(t!("Transport"), div().flex().child(kinds), None, "", cx).flex_none());
         let checking = form.checking.is_some();
         let check = button("mcp-check-draft".into())
             .icon(Icon::new(IconName::Plug))
             .loading(checking)
-            .label(if checking { "확인 중…" } else { "저장 전 연결 확인" })
+            .label(if checking { t!("Checking…") } else { t!("Check before saving") })
             .disabled(checking || self.saving || self.api.is_none())
             .on_click(cx.listener(|this, _, _, cx| this.check_draft(cx)));
         let save = button("mcp-save".into())
             .primary()
-            .label(if self.saving { "저장 중…" } else { "저장" })
+            .label(if self.saving { t!("Saving…") } else { t!("Save") })
             .disabled(self.saving)
             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
-        let title = if form.editing.is_none() { "MCP 서버 추가" } else { "MCP 서버 편집" };
+        let title = if form.editing.is_none() { t!("Add MCP server") } else { t!("Edit MCP server") };
         let page = div().debug_selector(|| "mcp-form".into()).child(self.head(title, cx)).child(first);
         let page = if form.http {
-            let hint = "https:// 주소를 입력해 주세요. localhost는 http://도 사용할 수 있어요.";
+            let hint = t!("Enter an https:// address. localhost can also use http://.");
             let url = div().child(input(&form.url, "URL").font_family(MONO_FONT)).child(settings::note(hint, cx).mt(px(4.)));
             page.child(field("URL", url, form.errors.url, "mcp-error-url", cx))
         } else {
-            let args = Textarea::new(&form.args).small().font_family(MONO_FONT).aria_label("인자 (한 줄에 하나씩)");
-            let command = input(&form.command, "명령").font_family(MONO_FONT);
-            page.child(field("명령", command, form.errors.command, "mcp-error-command", cx))
-                .child(field("인자 (한 줄에 하나씩)", args, None, "", cx))
+            let args = Textarea::new(&form.args).small().font_family(MONO_FONT).aria_label(t!("Arguments (one per line)"));
+            let command = input(&form.command, t!("Command")).font_family(MONO_FONT);
+            page.child(field(t!("Command"), command, form.errors.command, "mcp-error-command", cx))
+                .child(field(t!("Arguments (one per line)"), args, None, "", cx))
         };
         page.child(self.render_pairs(form, cx))
             .child(
                 div().my(px(10.)).flex().debug_selector(|| "mcp-form-enabled".into()).child(
-                    Checkbox::new("mcp-form-enabled").text_size(text(12.5)).checked(form.enabled).label("이 서버 사용").on_change(
+                    Checkbox::new("mcp-form-enabled").text_size(text(12.5)).checked(form.enabled).label(t!("Enable this server")).on_change(
                         cx.listener(|this, on: &bool, _, cx| {
                             if let Some(form) = this.form() {
                                 form.enabled = *on;
@@ -402,10 +402,14 @@ impl McpPanel {
     }
 
     fn render_pairs(&self, form: &Form, cx: &Context<Self>) -> Div {
-        let (label, add) = if form.http { ("헤더", "헤더 추가") } else { ("환경 변수", "환경 변수 추가") };
+        let (label, add) = if form.http {
+            (t!("Headers"), t!("Add header"))
+        } else {
+            (t!("Environment variables"), t!("Add variable"))
+        };
         let pairs = if form.http { &form.headers } else { &form.env };
         let rows = pairs.iter().enumerate().map(|(at, pair)| {
-            let (icon, tip) = if pair.shown { (IconName::EyeOff, "값 숨기기") } else { (IconName::Eye, "값 보기") };
+            let (icon, tip) = if pair.shown { (IconName::EyeOff, t!("Hide value")) } else { (IconName::Eye, t!("Show value")) };
             let input = |state, what: &str| {
                 Input::new(state).small().font_family(MONO_FONT).aria_label(format!("{label} {what} {}", at + 1))
             };
@@ -413,8 +417,8 @@ impl McpPanel {
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(div().w(px(180.)).flex_none().child(input(&pair.name, "이름")))
-                .child(div().flex_1().min_w_0().child(input(&pair.value, "값")))
+                .child(div().w(px(180.)).flex_none().child(input(&pair.name, t!("Name"))))
+                .child(div().flex_1().min_w_0().child(input(&pair.value, t!("Value"))))
                 .child(
                     button(format!("mcp-pair-show-{at}"))
                         .ghost()
@@ -427,8 +431,8 @@ impl McpPanel {
                     button(format!("mcp-pair-remove-{at}"))
                         .ghost()
                         .icon(Icon::new(IconName::Close))
-                        .tooltip("삭제")
-                        .accessibility_label(format!("{label} {} 삭제", at + 1))
+                        .tooltip(t!("Delete"))
+                        .accessibility_label(t!("{label}: remove row {row}", label, row = at + 1))
                         .on_click(cx.listener(move |this, _, window, cx| this.remove_pair(at, window, cx))),
                 )
         });
@@ -450,9 +454,9 @@ impl McpPanel {
         let t = tokens(cx);
         let text = import.input.read(cx).value();
         let blank = text.trim().is_empty();
-        let kind = if import.format.resolve(&text) == Format::Json { "MCP 설정 (JSON)" } else { "MCP 설정 (TOML)" };
-        let formats = [(Format::Auto, "자동"), (Format::Json, "JSON"), (Format::Toml, "TOML")];
-        let intro = "Claude·Cursor 형식의 JSON, VS Code의 servers JSON, Codex의 TOML([mcp_servers.이름])을 붙여 넣어 주세요. 형식은 자동으로 알아봐요.";
+        let kind = if import.format.resolve(&text) == Format::Json { t!("MCP config (JSON)") } else { t!("MCP config (TOML)") };
+        let formats = [(Format::Auto, t!("Auto")), (Format::Json, "JSON"), (Format::Toml, "TOML")];
+        let intro = t!("Paste JSON in the Claude or Cursor format, VS Code's servers JSON, or Codex TOML ([mcp_servers.name]). The format is detected automatically.");
         let found = import.preview.as_ref().and_then(|preview| preview.as_ref().ok()).map_or(0, |found| found.servers.len());
         let example = |name: &'static str, text: &'static str| {
             let code = div().px(px(10.)).py(px(8.)).rounded(px(8.)).bg(t.code_bg).font_family(MONO_FONT).text_size(crate::theme::text(12.));
@@ -461,7 +465,7 @@ impl McpPanel {
         let examples = button("mcp-examples".into())
             .ghost()
             .icon(Icon::new(if import.examples { IconName::ChevronDown } else { IconName::ChevronRight }))
-            .label("입력 예시 보기")
+            .label(t!("Show examples"))
             .aria_expanded(import.examples)
             .on_click(cx.listener(|this, _, _, cx| {
                 if let View::Import(import) = &mut this.view {
@@ -472,15 +476,15 @@ impl McpPanel {
         let add = button("mcp-import-add".into())
             .primary()
             .label(match found {
-                _ if self.saving => "가져오는 중…".to_owned(),
-                0 => "가져오기".to_owned(),
-                found => format!("{found}개 추가"),
+                _ if self.saving => t!("Importing…").to_owned(),
+                0 => t!("Import").to_owned(),
+                found => tn!(found, "Add {n} server", "Add {n} servers"),
             })
             .disabled(self.saving || import.reading.is_some() || found == 0)
             .on_click(cx.listener(|this, _, window, cx| this.add_imported(window, cx)));
         div()
             .debug_selector(|| "mcp-import-page".into())
-            .child(self.head("JSON·TOML로 가져오기", cx))
+            .child(self.head(t!("Import JSON or TOML"), cx))
             .child(settings::note(intro, cx).mb(px(10.)))
             .child(div().flex().mb(px(10.)).child(segments("mcp-format", &formats, import.format, Self::set_format, cx)))
             .child(field(kind, Textarea::new(&import.input).small().font_family(MONO_FONT).aria_label(kind), None, "", cx))
@@ -507,12 +511,12 @@ fn field(label: &'static str, input: impl IntoElement, error: Option<&'static st
 fn preview(preview: Option<&Result<Import, String>>, cx: &App) -> Div {
     let page = div().mt(px(10.));
     let found = match preview {
-        None => return page.child(settings::note("확인하는 중이에요…", cx)),
+        None => return page.child(settings::note(t!("Reading…"), cx)),
         Some(Err(error)) => return page.child(failure(error, cx).debug_selector(|| "mcp-import-error".into())),
         Some(Ok(found)) => found,
     };
     if found.servers.is_empty() && found.skipped.is_empty() {
-        return page.child(settings::note("가져올 서버가 없어요.", cx).debug_selector(|| "mcp-import-none".into()));
+        return page.child(settings::note(t!("No servers to import."), cx).debug_selector(|| "mcp-import-none".into()));
     }
     let servers = found.servers.iter().map(|server| {
         let selector = format!("mcp-found-{}", server.name);
@@ -525,9 +529,9 @@ fn preview(preview: Option<&Result<Import, String>>, cx: &App) -> Div {
         let text = div().flex_1().min_w_0().child(name).child(settings::note(reason.clone(), cx));
         settings::list_row(cx).debug_selector(move || selector.clone()).opacity(0.8).child(text)
     });
-    let count = |label: &str, n: usize| (n > 0).then(|| settings::note(format!("{label} ({n}개)"), cx).mt(px(8.)));
-    page.children(count("추가할 서버", found.servers.len()))
+    let count = |label: &str, n: usize| (n > 0).then(|| settings::note(t!("{label} ({n})", label, n), cx).mt(px(8.)));
+    page.children(count(t!("Servers to add"), found.servers.len()))
         .children(servers)
-        .children(count("건너뛴 항목", found.skipped.len()))
+        .children(count(t!("Skipped"), found.skipped.len()))
         .children(skipped)
 }

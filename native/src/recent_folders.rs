@@ -1,4 +1,4 @@
-//! "최근 폴더 열기": the recently used folders, most recent first. Port of `src/recentFolders.ts`.
+//! "Open recent folder": the recently used folders, most recent first. Port of `src/recentFolders.ts`.
 
 use gpui::App;
 use serde_json::{Value, json};
@@ -8,7 +8,7 @@ use crate::prefs::Prefs;
 pub const PREF_KEY: &str = "recentFolders";
 pub const MAX_RECENT_FOLDERS: usize = 10;
 
-/// An entry of "최근 폴더 열기".
+/// An entry of "Open recent folder".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecentFolder {
     pub path: String,

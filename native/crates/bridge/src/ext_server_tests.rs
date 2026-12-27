@@ -343,8 +343,8 @@ async fn the_script_answers_what_is_no_file() {
 
     // What it leaves to us.
     for (method, accept, status, body) in [
-        ("GET", "Accept: a/b, Text/HTML;q=1\r\n", 200, "app"), ("HEAD", "Accept: text/html\r\n", 200, ""), ("GET", "Accept: */*\r\n", 404, "찾을 수 없어요."),
-        ("GET", "", 404, "찾을 수 없어요."), ("DELETE", "Accept: text/html\r\n", 404, "찾을 수 없어요."),
+        ("GET", "Accept: a/b, Text/HTML;q=1\r\n", 200, "app"), ("HEAD", "Accept: text/html\r\n", 200, ""), ("GET", "Accept: */*\r\n", 404, "Not found."),
+        ("GET", "", 404, "Not found."), ("DELETE", "Accept: text/html\r\n", 404, "Not found."),
     ] {
         let client = tokio::spawn(raw(port, request(port, method, "/route", accept)));
         let asked = demo.asked().await;
@@ -367,11 +367,11 @@ async fn failed_and_invalid_answers_tell_the_client_nothing() {
     let mut failed = None;
     for (response, error) in [
         (json!("error"), None), (ok("status", json!(101)), Some("status")), (ok("status", json!(600)), Some("status")), (ok("status", json!("200")), Some("status")),
-        (ok("statusText", json!("a\r\nb: c")), Some("statusText")), (ok("headers", json!([["a b", "c"]])), Some("이름")),
-        (ok("headers", json!([["a", "b\r\nc: d"]])), Some("값")), (ok("headers", json!([["a"]])), Some("형식")), (ok("headers", json!("a")), Some("형식")),
-        (ok("headers", json!(many)), Some("200개")), (ok("headers", json!([["a", "x".repeat(65536)]])), Some("64 KB")),
-        (ok("body", json!({ "text": "x".repeat(MAX_BODY_BYTES + 1) })), Some("5 MB")), (ok("body", json!({ "base64": "!" })), Some("형식")),
-        (ok("body", json!({ "base64": STANDARD.encode(vec![0; MAX_BODY_BYTES + 1]) })), Some("5 MB")), (ok("body", json!("text")), Some("형식")),
+        (ok("statusText", json!("a\r\nb: c")), Some("statusText")), (ok("headers", json!([["a b", "c"]])), Some("header name")),
+        (ok("headers", json!([["a", "b\r\nc: d"]])), Some("header value")), (ok("headers", json!([["a"]])), Some("isn't valid")), (ok("headers", json!("a")), Some("isn't valid")),
+        (ok("headers", json!(many)), Some("200 headers")), (ok("headers", json!([["a", "x".repeat(65536)]])), Some("64 KB")),
+        (ok("body", json!({ "text": "x".repeat(MAX_BODY_BYTES + 1) })), Some("5 MB")), (ok("body", json!({ "base64": "!" })), Some("isn't valid")),
+        (ok("body", json!({ "base64": STANDARD.encode(vec![0; MAX_BODY_BYTES + 1]) })), Some("5 MB")), (ok("body", json!("text")), Some("isn't valid")),
     ] {
         let client = tokio::spawn(get(port, "/", ""));
         let asked = demo.asked().await;
@@ -476,7 +476,7 @@ async fn a_port_in_use_is_waited_for_a_moment() {
         let taken = TcpListener::bind(address).await.unwrap();
         let port = taken.local_addr().unwrap().port();
         let error = demo.open(json!(port), json!(null), true).await.unwrap_err();
-        assert!(error.contains(&port.to_string()) && error.contains("이미"), "{error}");
+        assert!(error.contains(&port.to_string()) && error.contains("already"), "{error}");
         assert_eq!(demo.servers.servers.len(), 1);
     }
 
@@ -503,7 +503,7 @@ async fn what_a_server_is_started_with_is_checked() {
     for port in [json!(0), json!(80), json!(1023), json!(65536), json!("3000"), json!(-1), json!(3000.5)] {
         assert!(demo.open(port.clone(), json!(null), true).await.unwrap_err().contains("1024"), "{port}");
     }
-    assert!(demo.open(json!(null), json!(null), false).await.unwrap_err().contains("files와 fetch"));
+    assert!(demo.open(json!(null), json!(null), false).await.unwrap_err().contains("files or fetch"));
     let mut bad = vec!["..", "../x", "/", "/etc", "a//b", "a\\b", "C:", ".git", "x/.env", "dist/"];
     if cfg!(unix) {
         bad.push("out");
@@ -517,9 +517,9 @@ async fn what_a_server_is_started_with_is_checked() {
 
     let start = |id: u64| json!({ "id": id, "port": null, "files": null, "fetch": true });
     let mut without = Demo::new(json!({ "server": true }), Some(&temp));
-    assert!(without.open(json!(null), dir(""), true).await.unwrap_err().starts_with("files.read 권한"));
+    assert!(without.open(json!(null), dir(""), true).await.unwrap_err().starts_with("The files.read permission"));
     let mut without = Demo::new(all_files(), None);
-    assert!(without.open(json!(null), dir(""), true).await.unwrap_err().contains("열린 폴더가 없어요"));
+    assert!(without.open(json!(null), dir(""), true).await.unwrap_err().contains("No folder is open"));
 
     // A folder that is made later is found then. Four at most, those being opened too.
     let later = demo.open(json!(null), dir("later"), false).await.unwrap();
@@ -531,11 +531,11 @@ async fn what_a_server_is_started_with_is_checked() {
         let tx = tx.clone();
         demo.servers.start(&start(id), None, move |id, result| drop(tx.send((id, result)))).unwrap();
     }
-    assert!(demo.servers.start(&start(103), None, |_, _| panic!("already failed")).unwrap_err().contains("4개"));
+    assert!(demo.servers.start(&start(103), None, |_, _| panic!("already failed")).unwrap_err().contains("4 servers"));
 
     // One closed too early only ends with an error, and its number stays used.
     assert!(!demo.servers.close(Some(100)) && !demo.servers.close(None));
-    assert!(demo.servers.start(&start(100), None, |_, _| panic!("already failed")).unwrap_err().contains("번호"));
+    assert!(demo.servers.start(&start(100), None, |_, _| panic!("already failed")).unwrap_err().contains("number"));
     let mut ports = vec![later];
     for _ in 0..3 {
         let (id, result) = soon(rx.recv()).await.unwrap();

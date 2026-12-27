@@ -44,9 +44,9 @@ impl Section {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Installed => "설치됨",
-            Self::Recommended => "추천",
-            Self::Browse => "둘러보기",
+            Self::Installed => t!("Installed"),
+            Self::Recommended => t!("Recommended"),
+            Self::Browse => t!("Browse"),
         }
     }
 }
@@ -62,15 +62,15 @@ pub fn head_buttons(frame: &Entity<Frame>, cx: &App) -> Div {
         .flex_none()
         .gap(px(2.))
         .child(
-            button("extensions-load", IconName::Plus, "폴더에서 확장 불러오기")
+            button("extensions-load", IconName::Plus, t!("Load extension from folder"))
                 .on_click(move |_, window, cx| extension_dev::pick_and_load(&loading, window, cx)),
         )
         .child(
-            button("extensions-refresh", IconName::RefreshCw, "새로고침")
+            button("extensions-refresh", IconName::RefreshCw, t!("Refresh"))
                 .on_click(move |_, _, cx| store.update(cx, |store, cx| store.refresh(cx))),
         )
         .child(
-            button("extensions-settings", IconName::Settings, "확장 설정")
+            button("extensions-settings", IconName::Settings, t!("Extension settings"))
                 .on_click(move |_, window, cx| settings::open(&frame, SettingsTab::Extensions, window, cx)),
         )
 }
@@ -86,6 +86,8 @@ pub fn tile(one: &Extension, side: f32, cx: &App) -> Div {
         (IconName::Palette, t.brand)
     } else if one.file_icons {
         (IconName::Files, t.ok)
+    } else if one.translations {
+        (IconName::Languages, t.accent)
     } else {
         (IconName::Braces, t.accent)
     };
@@ -113,7 +115,7 @@ pub fn dev_pill(cx: &App) -> Div {
         .text_size(text(10.5))
         .line_height(text(16.))
         .font_weight(FontWeight::MEDIUM)
-        .child("개발 중")
+        .child(t!("Dev"))
 }
 
 /// What is being done, in the place of the buttons.
@@ -133,8 +135,8 @@ pub fn progress(busy: Busy, cx: &App) -> Div {
 /// A button that installs, or installs the newer version.
 pub fn install_button(store: &Entity<ExtensionsStore>, prefix: &str, one: &Extension, cx: &App) -> Button {
     let (action, label) = match one.installed() {
-        true => ("update", "업데이트"),
-        false => ("install", "설치"),
+        true => ("update", t!("Update")),
+        false => ("install", t!("Install")),
     };
     let name = format!("{prefix}{action}-{}", one.id);
     let (selector, store, id) = (name.clone(), store.clone(), one.id.clone());
@@ -153,8 +155,8 @@ pub fn problem(store: &Entity<ExtensionsStore>, prefix: &str, id: &str, cx: &App
     let t = tokens(cx);
     let state = store.read(cx);
     let (words, color, action, label) = match state.failure(id) {
-        Some(failure) => (failure.text.clone(), t.danger, "retry", failure.retry.as_ref().map(|_| "다시 시도")),
-        None => (state.blocked(id)?.to_owned(), t.warn, "recheck", Some("다시 확인")),
+        Some(failure) => (failure.text.clone(), t.danger, "retry", failure.retry.as_ref().map(|_| t!("Try again"))),
+        None => (state.blocked(id)?.to_owned(), t.warn, "recheck", Some(t!("Check again"))),
     };
     let button = label.map(|label| {
         let name = format!("{prefix}{action}-{id}");
@@ -179,10 +181,10 @@ pub fn problem(store: &Entity<ExtensionsStore>, prefix: &str, id: &str, cx: &App
 }
 
 /// Said of an installed extension that requests more than it was allowed.
-pub const NOT_ALLOWED: &str = "허락하지 않은 권한이 있어요";
+pub const NOT_ALLOWED: &str = mark!("Some permissions aren't allowed");
 
 /// Removes an extension that is being made; its folder stays.
-pub const UNLIST: &str = "목록에서 빼기";
+pub const UNLIST: &str = mark!("Remove from list");
 
 /// The gear of an installed extension.
 fn manage(store: &Entity<ExtensionsStore>, one: &Extension, cx: &App) -> impl IntoElement + use<> {
@@ -196,7 +198,7 @@ fn manage(store: &Entity<ExtensionsStore>, one: &Extension, cx: &App) -> impl In
         .cursor_pointer();
     button.hovered = Some((t.surface_3.into(), t.text.into()));
     button
-        .named(format!("{} 관리", one.name))
+        .named(t!("Manage {name}", name = one.name))
         .tab_index(0)
         .child(Icon::new(IconName::Settings).size(px(13.)))
         .dropdown_menu(move |menu, _, cx| manage_menu(menu, &store, &id, enabled, cx))
@@ -213,24 +215,24 @@ fn manage_menu(menu: PopupMenu, store: &Entity<ExtensionsStore>, id: &str, enabl
         let (store, id) = (store.clone(), id.to_owned());
         PopupMenuItem::new(label).on_click(move |_, window, cx| store.update(cx, |store, cx| run(store, &id, window, cx)))
     };
-    let toggle = if enabled { "사용 안 함" } else { "사용" };
+    let toggle = if enabled { t!("Disable") } else { t!("Enable") };
     let mut menu = menu.min_w(px(160.)).item(item(toggle, Box::new(|store, id, _, cx| store.toggle(id, cx))));
     if dev {
-        menu = menu.item(item("다시 불러오기", Box::new(|store, id, _, cx| store.reload_dev(id, cx))));
+        menu = menu.item(item(t!("Reload"), Box::new(|store, id, _, cx| store.reload_dev(id, cx))));
     }
     if !installable.is_empty() {
         let run = move |store: &mut ExtensionsStore, id: &str, window: &mut Window, cx: &mut Context<ExtensionsStore>| {
             store.download(id, installable.clone(), window, cx)
         };
-        menu = menu.item(item("언어 서버 설치", Box::new(run)));
+        menu = menu.item(item(t!("Install language server"), Box::new(run)));
     }
     if !removable.is_empty() {
         let run = move |store: &mut ExtensionsStore, id: &str, _: &mut Window, cx: &mut Context<ExtensionsStore>| {
             store.remove_servers(id, removable.clone(), cx)
         };
-        menu = menu.item(item("언어 서버 삭제", Box::new(run)));
+        menu = menu.item(item(t!("Delete language server"), Box::new(run)));
     }
-    let remove = if dev { UNLIST } else { "삭제" };
+    let remove = if dev { baton_i18n::text(UNLIST) } else { t!("Uninstall") };
     menu.separator().item(item(remove, Box::new(|store, id, _, cx| store.uninstall(id, cx))))
 }
 
@@ -257,7 +259,7 @@ pub struct ExtensionsView {
 
 impl ExtensionsView {
     pub fn new(store: Entity<ExtensionsStore>, code: Entity<Code>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("확장 검색"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Search extensions")));
         let subscriptions = [
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.observe(&code, |this, code, cx| {
@@ -296,7 +298,7 @@ impl ExtensionsView {
     fn open(&mut self, id: &str, cx: &mut Context<Self>) {
         self.code.update(cx, |code, cx| match code.folder() {
             Some(_) => code.open(Doc::extension(id), None, cx),
-            None => code.problem("폴더를 열면 확장의 상세 정보를 볼 수 있어요.", cx),
+            None => code.problem(t!("Open a folder to see extension details."), cx),
         });
     }
 
@@ -309,7 +311,7 @@ impl ExtensionsView {
         let id = one.id.clone();
         let publisher = one.publisher.as_ref().map(|publisher| format!("{publisher} · "));
         // Ahead of the rest, so that a narrow side bar cuts the version off and not this.
-        let state_words = if off { "사용 안 함 · " } else { "" };
+        let state_words = if off { t!("Disabled · ") } else { "" };
         let version = format!("{state_words}{}v{}", publisher.unwrap_or_default(), one.version);
         let actions = match busy {
             Some(busy) => progress(busy, cx).into_any_element(),
@@ -388,7 +390,7 @@ impl ExtensionsView {
         let store = self.store.read(cx);
         let problem = store.dev_problem(&one.id, cx).map(|words| ("dev-problem", words));
         let not_allowed = !store.not_allowed(&one.id, cx).is_empty();
-        let not_allowed = not_allowed.then(|| ("permission-problem", NOT_ALLOWED.to_owned()));
+        let not_allowed = not_allowed.then(|| ("permission-problem", baton_i18n::text(NOT_ALLOWED).to_owned()));
         if !one.is_dev() && not_allowed.is_none() {
             return name;
         }
@@ -425,7 +427,7 @@ impl ExtensionsView {
             .debug_selector(move || selector.clone())
             .role(Role::Button)
             .aria_expanded(open)
-            .aria_label(format!("{} {count}개", section.title()))
+            .aria_label(tn!(count, "{title}, {n} item", "{title}, {n} items", title = section.title()))
             .tab_index(0)
             .flex()
             .flex_none()
@@ -451,7 +453,7 @@ impl ExtensionsView {
             .child(section.title())
             .child(div().px(px(5.)).rounded_full().bg(t.surface_3).child(count.to_string()))
             .when(updates > 0, |head| {
-                let words = div().min_w_0().truncate().text_color(t.accent).child(format!("업데이트 {updates}"));
+                let words = div().min_w_0().truncate().text_color(t.accent).child(tn!(updates, "{n} update", "{n} updates"));
                 head.child(words.debug_selector(|| "updates-count".into()))
             })
     }
@@ -471,7 +473,7 @@ impl ExtensionsView {
         };
         let mut children = Vec::new();
         if let Some(error) = installed_error {
-            children.push(note("installed-error", format!("설치한 확장을 읽지 못했어요: {error}")));
+            children.push(note("installed-error", t!("Couldn't read the installed extensions: {error}", error)));
         }
         // After an error the last list stays, so what it has can still be looked at.
         if let Some(error) = load_error {
@@ -479,13 +481,13 @@ impl ExtensionsView {
             let again = Button::new("list-retry")
                 .debug_selector(|| "list-retry".into())
                 .xsmall()
-                .label("다시 시도")
+                .label(t!("Try again"))
                 .on_click(move |_, _, cx| store.update(cx, |store, cx| store.fetch(cx)));
             let column = div().flex().flex_col().flex_none().items_start().gap(px(4.)).px(px(12.)).py(px(6.));
             let words = div().w_full().text_size(text(12.)).text_color(t.danger).child(error);
             children.push(column.debug_selector(|| "load-error".into()).child(words).child(again).into_any_element());
         }
-        let loading = (loading && !listed).then(|| note("list-loading", "확장 목록을 불러오는 중이에요…".into()));
+        let loading = (loading && !listed).then(|| note("list-loading", t!("Loading extensions…").into()));
         if !query.is_empty() {
             let found: Vec<_> = installed.iter().map(|one| (Section::Installed, one))
                 .chain(available.iter().map(|one| (Section::Browse, one)))
@@ -495,7 +497,7 @@ impl ExtensionsView {
             children.extend(found.into_iter().map(|(section, one)| self.row(section, one, cx).into_any_element()));
             children.extend(loading);
             if nothing {
-                children.push(note("list-none", "검색 결과가 없어요.".into()));
+                children.push(note("list-none", t!("No results.").into()));
             }
             return children;
         }
@@ -504,7 +506,7 @@ impl ExtensionsView {
         children.push(self.head(Section::Installed, installed.len(), updates, cx).into_any_element());
         if !self.closed.contains(&Section::Installed) {
             if installed.is_empty() {
-                children.push(note("installed-none", "설치한 확장이 없어요.".into()));
+                children.push(note("installed-none", t!("No extensions installed.").into()));
             }
             children.extend(installed.iter().map(|one| self.row(Section::Installed, one, cx).into_any_element()));
         }
@@ -521,8 +523,8 @@ impl ExtensionsView {
                 Some(loading) => children.push(loading),
                 None if listed && available.is_empty() => {
                     let words = match installed.is_empty() {
-                        true => "사용 가능한 확장이 없어요.",
-                        false => "모두 설치했어요.",
+                        true => t!("No extensions available."),
+                        false => t!("Everything is installed."),
                     };
                     children.push(note("list-empty", words.into()));
                 }
@@ -546,7 +548,7 @@ impl Render for ExtensionsView {
         }
         let root = div().flex().flex_col().size_full().bg(t.sidebar).text_color(t.text);
         if !self.store.read(cx).connected() {
-            return root.child(side_ui::note("데모에서는 확장을 설치할 수 없어요.", t.muted));
+            return root.child(side_ui::note(t!("Extensions can't be installed in the demo."), t.muted));
         }
         let search = Input::new(&self.search)
             .small()

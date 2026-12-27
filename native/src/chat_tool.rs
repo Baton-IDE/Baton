@@ -1,4 +1,4 @@
-//! A tool call: what it shows expanded, small labels, and its row in the chat and the panel's 활동 tab.
+//! A tool call: what it shows expanded, small labels, and its row in the chat and the panel's Activity tab.
 
 use std::rc::Rc;
 
@@ -15,7 +15,7 @@ use gpui_kit_assets::IconName;
 
 use crate::{chat_pane::OpenDiff, code::Doc, shell_menu::tip, theme::{text, tokens}};
 
-/// `(lines, bytes)` shown at first and after each "더 보기". One row isn't virtualised, so there is an end.
+/// `(lines, bytes)` shown at first and after each "Show more". One row isn't virtualised, so there is an end.
 const LIMITS: [(usize, usize); 3] = [(60, 6_000), (600, 60_000), (2_000, 200_000)];
 /// Unchanged lines shown around a change.
 const CONTEXT: usize = 2;
@@ -98,7 +98,7 @@ pub fn tool_icon(kind: &str, title: &str) -> IconName {
     icon.unwrap_or(if shell { IconName::Terminal } else { IconName::Wrench })
 }
 
-/// Whether "더 보기" was pressed as often as it helps.
+/// Whether "Show more" was pressed as often as it helps.
 pub fn is_last_level(level: usize) -> bool {
     level + 1 >= LIMITS.len()
 }
@@ -131,7 +131,7 @@ pub fn has_details(item: &ChatItem) -> bool {
     matches!(item, ChatItem::Tool { content, raw_input, .. } if !content.is_empty() || raw_input.is_some())
 }
 
-/// `level`: how often "더 보기" was pressed. `root`: the folder the chat works in.
+/// `level`: how often "Show more" was pressed. `root`: the folder the chat works in.
 pub fn details(item: &ChatItem, level: usize, root: &str) -> Details {
     let limit = LIMITS[level.min(LIMITS.len() - 1)];
     let mut out = Details { locations: Vec::new(), edit: false, blocks: Vec::new(), cut: false };
@@ -161,7 +161,7 @@ pub fn details(item: &ChatItem, level: usize, root: &str) -> Details {
                 out.blocks.extend(changes.iter().map(|(mark, lines)| Block::Lines(*mark, capped(lines))));
             }
             ToolCallContent::Terminal { terminal_id, .. } => {
-                out.blocks.push(Block::Note(format!("터미널 출력 ({terminal_id})").into()));
+                out.blocks.push(Block::Note(t!("Terminal output ({terminal_id})", terminal_id).into()));
             }
             other => {
                 let text = other.as_text().map(str::to_owned);
@@ -179,10 +179,10 @@ pub fn details(item: &ChatItem, level: usize, root: &str) -> Details {
 /// A running call shows a spinner instead of the word.
 pub fn status_label(status: &str) -> &str {
     match status {
-        "pending" => "대기",
-        "in_progress" => "실행 중",
-        "completed" => "완료",
-        "failed" => "실패",
+        "pending" => t!("Pending"),
+        "in_progress" => t!("Running"),
+        "completed" => t!("Done"),
+        "failed" => t!("Failed"),
         other => other,
     }
 }
@@ -190,8 +190,8 @@ pub fn status_label(status: &str) -> &str {
 /// `fmtDuration` of `Turn.tsx`.
 pub fn duration_label(ms: u64) -> String {
     match ms {
-        0..60_000 => format!("{:.1}초", ms as f64 / 1000.),
-        _ => format!("{}분 {}초", ms / 60_000, (ms % 60_000 + 500) / 1000),
+        0..60_000 => t!("{seconds}s", seconds = format!("{:.1}", ms as f64 / 1000.)),
+        _ => t!("{minutes}m {seconds}s", minutes = ms / 60_000, seconds = (ms % 60_000 + 500) / 1000),
     }
 }
 
@@ -204,7 +204,7 @@ pub trait ToolHost: EventEmitter<OpenDiff> + Sized {
     fn show_more(&mut self, row: usize, item: usize, cx: &mut Context<Self>);
 }
 
-/// One tool call. `opened`: how often "더 보기" was pressed and what to show, if it is expanded.
+/// One tool call. `opened`: how often "Show more" was pressed and what to show, if it is expanded.
 pub fn tool_row<V: ToolHost>(
     row: usize,
     ix: usize,
@@ -272,7 +272,7 @@ fn render_details<V: ToolHost>(row: usize, ix: usize, level: usize, shown: &Deta
                     .text_color(t.muted)
                     .cursor_pointer()
                     .hover(|s| s.text_color(t.accent).underline())
-                    .tooltip(tip("코드 편집기에서 열기"))
+                    .tooltip(tip(t!("Open in editor")))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenDiff(Doc::file(rel.clone())))))
                     .child(loc.label.clone())
                     .into_any_element(),
@@ -296,7 +296,7 @@ fn render_details<V: ToolHost>(row: usize, ix: usize, level: usize, shown: &Deta
                     .cursor_pointer()
                     .hover(|s| s.text_color(t.accent).border_color(t.accent))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenDiff(Doc::diff(rel.clone(), false)))))
-                    .child("변경 보기")
+                    .child(t!("View changes"))
             });
             h_flex().items_center().gap(px(6.)).max_w_full().child(path_el).children(diff_btn)
         });
@@ -364,13 +364,13 @@ fn render_details<V: ToolHost>(row: usize, ix: usize, level: usize, shown: &Deta
 
     match (shown.cut, is_last_level(level)) {
         (false, _) => body,
-        (true, true) => body.child(div().pt_1().text_size(text(12.)).text_color(t.muted).child("너무 길어서 여기까지만 보여 줘요")),
+        (true, true) => body.child(div().pt_1().text_size(text(12.)).text_color(t.muted).child(t!("Too long to show in full"))),
         (true, false) => body.child(
             h_flex().pt_1().child(
                 Button::new(("more", ix))
                     .ghost()
                     .xsmall()
-                    .label("더 보기")
+                    .label(t!("Show more"))
                     .on_click(cx.listener(move |this, _, _, cx| this.show_more(row, ix, cx))),
             ),
         ),
@@ -474,8 +474,8 @@ mod tests {
 
     #[test]
     fn durations() {
-        assert_eq!(duration_label(12_345), "12.3초");
-        assert_eq!(duration_label(59_700), "59.7초");
-        assert_eq!(duration_label(125_000), "2분 5초");
+        assert_eq!(duration_label(12_345), "12.3s");
+        assert_eq!(duration_label(59_700), "59.7s");
+        assert_eq!(duration_label(125_000), "2m 5s");
     }
 }

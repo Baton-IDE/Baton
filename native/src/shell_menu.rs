@@ -68,6 +68,7 @@ icon_assets!(
         Image,
         Key,
         KeyRound,
+        Languages,
         Layers,
         ListChecks,
         LoaderCircle,
@@ -131,37 +132,37 @@ impl AssetSource for ShellAssets {
 const MAC: bool = cfg!(target_os = "macos");
 
 pub fn back_label() -> &'static str {
-    if MAC { "뒤로 (⌃-)" } else { "뒤로 (Alt+←)" }
+    if MAC { t!("Back (⌃-)") } else { t!("Back (Alt+←)") }
 }
 
 pub fn forward_label() -> &'static str {
-    if MAC { "앞으로 (⌃⇧-)" } else { "앞으로 (Alt+→)" }
+    if MAC { t!("Forward (⌃⇧-)") } else { t!("Forward (Alt+→)") }
 }
 
 pub fn panel_label() -> &'static str {
-    if MAC { "하단 패널 토글 (⌘J)" } else { "하단 패널 토글 (Ctrl+J)" }
+    if MAC { t!("Toggle bottom panel (⌘J)") } else { t!("Toggle bottom panel (Ctrl+J)") }
 }
 
 pub fn side_toggle_label() -> &'static str {
-    if MAC { "사이드바 토글 (⌘B)" } else { "사이드바 토글 (Ctrl+B)" }
+    if MAC { t!("Toggle side bar (⌘B)") } else { t!("Toggle side bar (Ctrl+B)") }
 }
 
 pub fn quick_open_label() -> &'static str {
-    if MAC { "파일과 대화 찾기 (⌘P)" } else { "파일과 대화 찾기 (Ctrl+P)" }
+    if MAC { t!("Search files and chats (⌘P)") } else { t!("Search files and chats (Ctrl+P)") }
 }
 
 pub fn side_label(view: &SideView) -> &'static str {
     match view {
-        SideView::Files if MAC => "익스플로러 (⇧⌘E)",
-        SideView::Files => "익스플로러 (Ctrl+Shift+E)",
-        SideView::Search if MAC => "찾기 (⇧⌘F)",
-        SideView::Search => "찾기 (Ctrl+Shift+F)",
-        SideView::Git if MAC => "깃 (⇧⌘G)",
-        SideView::Git => "깃 (Ctrl+Shift+G)",
-        SideView::History => "히스토리",
-        SideView::Extensions if MAC => "확장 (⇧⌘X)",
-        SideView::Extensions => "확장 (Ctrl+Shift+X)",
-        SideView::Extension(_) => "확장",
+        SideView::Files if MAC => t!("Explorer (⇧⌘E)"),
+        SideView::Files => t!("Explorer (Ctrl+Shift+E)"),
+        SideView::Search if MAC => t!("Search (⇧⌘F)"),
+        SideView::Search => t!("Search (Ctrl+Shift+F)"),
+        SideView::Git if MAC => t!("Git (⇧⌘G)"),
+        SideView::Git => t!("Git (Ctrl+Shift+G)"),
+        SideView::History => t!("History"),
+        SideView::Extensions if MAC => t!("Extensions (⇧⌘X)"),
+        SideView::Extensions => t!("Extensions (Ctrl+Shift+X)"),
+        SideView::Extension(_) => t!("Extensions"),
     }
 }
 
@@ -298,9 +299,9 @@ fn folder_label(path: &str, state: &AppState) -> String {
     let parent = path.trim_end_matches(['/', '\\']).strip_suffix(name).map(base_name).filter(|p| twin && !p.is_empty());
     let mut label = parent.map_or(name.to_owned(), |parent| format!("{name} — {parent}"));
     if state.missing.iter().any(|missing| missing == path) {
-        label += " · 폴더를 찾을 수 없어요";
+        label += t!(" · folder not found");
     } else if folder_waits(path, state) {
-        label += " · 응답 대기";
+        label += t!(" · waiting for you");
     }
     label
 }
@@ -319,10 +320,10 @@ fn recent_submenu(
 ) -> PopupMenu {
     if recent.is_empty() {
         // Plain disabled item: gpui-component 0.13.0 opens disabled submenus on hover.
-        return menu.item(PopupMenuItem::new("최근 폴더 열기").disabled(true));
+        return menu.item(PopupMenuItem::new(t!("Open recent")).disabled(true));
     }
     let frame = frame.clone();
-    menu.submenu("최근 폴더 열기", window, cx, move |menu, _, _| {
+    menu.submenu(t!("Open recent"), window, cx, move |menu, _, _| {
         let menu = recent.iter().fold(menu.max_w(px(480.)), |menu, entry| {
             let (frame, path) = (frame.clone(), entry.path.clone());
             menu.item(PopupMenuItem::new(entry.label.clone()).on_click(move |_, _, cx| {
@@ -330,7 +331,7 @@ fn recent_submenu(
             }))
         });
         let clearing = frame.clone();
-        menu.separator().item(PopupMenuItem::new("최근 기록 지우기").on_click(move |_, _, cx| {
+        menu.separator().item(PopupMenuItem::new(t!("Clear recent folders")).on_click(move |_, _, cx| {
             clearing.update(cx, Frame::clear_recent_folders);
         }))
     })
@@ -350,7 +351,7 @@ pub fn folder_menu(frame: &Entity<Frame>, menu: PopupMenu, window: &mut Window, 
         }))
     });
     let opening = frame.clone();
-    let open = PopupMenuItem::new("폴더 열기…")
+    let open = PopupMenuItem::new(t!("Open folder…"))
         .icon(IconName::FolderPlus)
         .on_click(move |_, _, cx| opening.update(cx, Frame::pick_folder));
     if folders.is_empty() {
@@ -358,8 +359,8 @@ pub fn folder_menu(frame: &Entity<Frame>, menu: PopupMenu, window: &mut Window, 
     }
     let menu = recent_submenu(frame, recent, menu.separator().item(open), window, cx);
     let frame = frame.clone();
-    menu.submenu("목록에서 빼기", window, cx, move |menu, _, _| {
-        let note = "대화 기록은 폴더의 .baton에 남아요";
+    menu.submenu(t!("Remove from list"), window, cx, move |menu, _, _| {
+        let note = t!("Chats stay in the folder's .baton");
         folders.iter().fold(menu.label(note), |menu, (path, label)| {
             let (frame, path) = (frame.clone(), path.clone());
             menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, window, cx| {
@@ -377,9 +378,9 @@ pub fn folder_menu(frame: &Entity<Frame>, menu: PopupMenu, window: &mut Window, 
 pub fn agent_menu(frame: &Entity<Frame>, menu: PopupMenu, cx: &App) -> PopupMenu {
     let agents = installed_agents(&frame.read(cx).store.read(cx).state.agents);
     if agents.is_empty() {
-        return menu.label("설치된 에이전트가 없어요");
+        return menu.label(t!("No agents installed"));
     }
-    agents.into_iter().fold(menu.label("새 대화"), |menu, agent| {
+    agents.into_iter().fold(menu.label(t!("New chat")), |menu, agent| {
         let (frame, id) = (frame.clone(), agent.id.clone());
         menu.item(PopupMenuItem::new(agent.name.clone()).on_click(move |_, _, cx| {
             frame.update(cx, |frame, cx| frame.new_chat(Some(id.clone()), cx));
@@ -396,11 +397,11 @@ fn unsaved(frame: &Entity<Frame>, folder: Option<&str>, cx: &App) -> Vec<String>
 
 fn unsaved_message(names: &[String]) -> Option<String> {
     let more = names.len().saturating_sub(3);
-    let mut note = names[..names.len() - more].join(", ");
+    let mut listed = names[..names.len() - more].join(", ");
     if more > 0 {
-        note += &format!(" 외 {more}개");
+        listed = t!("{names} and {more} more", names = listed, more);
     }
-    (!names.is_empty()).then(|| note + " 파일에서 고친 내용이 사라져요.")
+    (!names.is_empty()).then(|| t!("Your changes to {names} will be lost.", names = listed))
 }
 
 /// What closing would lose, if anything.
@@ -427,12 +428,12 @@ pub fn confirm_discard(
             let (closed, then) = (frame.clone(), then.clone());
             dialog
                 .centered()
-                .title("저장하지 않은 파일이 있어요")
+                .title(t!("Unsaved files"))
                 .description(message.clone())
                 .confirm()
-                .ok_text("저장하지 않고 닫기")
+                .ok_text(t!("Don't save"))
                 .ok_variant(ButtonVariant::Danger)
-                .cancel_text("취소")
+                .cancel_text(t!("Cancel"))
                 .on_ok(move |_, _, cx| {
                     then(cx);
                     true
@@ -503,21 +504,21 @@ pub fn confirm_delete(frame: &Entity<Frame>, key: String, window: &mut Window, c
     let state = &frame.read(cx).store.read(cx).state;
     let tasks = state.sessions.iter().filter(|s| parent_key(s) == Some(&key)).count();
     let question = match tasks {
-        0 => "이 대화를 삭제할까요?".to_owned(),
-        n => format!("이 대화와 하위 작업 {n}개를 삭제할까요?"),
+        0 => t!("Delete this chat?").to_owned(),
+        n => tn!(n, "Delete this chat and its {n} task?", "Delete this chat and its {n} tasks?"),
     };
-    let message = format!("{question} Baton과 에이전트 쪽 기록이 모두 지워지고 되돌릴 수 없어요.");
+    let message = t!("{question} Its records in both Baton and the agent are removed. This can't be undone.", question);
     let frame = frame.clone();
     window.open_alert_dialog(cx, move |dialog, _, _| {
         let (frame, key) = (frame.clone(), key.clone());
         dialog
             .centered()
-            .title("대화 삭제")
+            .title(t!("Delete chat"))
             .description(message.clone())
             .confirm()
-            .ok_text("삭제")
+            .ok_text(t!("Delete"))
             .ok_variant(ButtonVariant::Danger)
-            .cancel_text("취소")
+            .cancel_text(t!("Cancel"))
             .on_ok(move |_, _, cx| {
                 frame.update(cx, |frame, cx| frame.delete(&key, cx));
                 true
@@ -641,28 +642,28 @@ mod tests {
     fn unsaved_message_summarises_names() {
         let names = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(unsaved_message(&names(&[])), None);
-        assert_eq!(unsaved_message(&names(&["a.rs"])).as_deref(), Some("a.rs 파일에서 고친 내용이 사라져요."));
-        assert_eq!(unsaved_message(&names(&["a.rs", "b.rs"])).as_deref(), Some("a.rs, b.rs 파일에서 고친 내용이 사라져요."));
+        assert_eq!(unsaved_message(&names(&["a.rs"])).as_deref(), Some("Your changes to a.rs will be lost."));
+        assert_eq!(unsaved_message(&names(&["a.rs", "b.rs"])).as_deref(), Some("Your changes to a.rs, b.rs will be lost."));
         assert_eq!(
             unsaved_message(&names(&["a.rs", "b.rs", "c.rs"])).as_deref(),
-            Some("a.rs, b.rs, c.rs 파일에서 고친 내용이 사라져요.")
+            Some("Your changes to a.rs, b.rs, c.rs will be lost.")
         );
         assert_eq!(
             unsaved_message(&names(&["a.rs", "b.rs", "c.rs", "d.rs", "e.rs"])).as_deref(),
-            Some("a.rs, b.rs, c.rs 외 2개 파일에서 고친 내용이 사라져요.")
+            Some("Your changes to a.rs, b.rs, c.rs and 2 more will be lost.")
         );
     }
 
     #[test]
     fn folders_with_the_same_name_show_their_parent() {
         let mut state = sample();
-        assert_eq!(folder_label("/예시/baton", &state), "baton · 응답 대기");
+        assert_eq!(folder_label("/example/baton", &state), "baton · waiting for you");
         state.permissions.clear();
         state.workspaces.push("/다른 곳/baton".into());
-        assert_eq!(folder_label("/예시/baton", &state), "baton — 예시");
+        assert_eq!(folder_label("/example/baton", &state), "baton — example");
         assert_eq!(folder_label("/다른 곳/baton", &state), "baton — 다른 곳");
-        state.missing.push("/예시/website".into());
-        assert_eq!(folder_label("/예시/website", &state), "website · 폴더를 찾을 수 없어요");
+        state.missing.push("/example/website".into());
+        assert_eq!(folder_label("/example/website", &state), "website · folder not found");
     }
 
     #[test]
@@ -707,6 +708,7 @@ mod tests {
             IconName::GitCommitHorizontal,
             IconName::Globe,
             IconName::Image,
+            IconName::Languages,
             IconName::Layers,
             IconName::ListChecks,
             IconName::LoaderCircle,

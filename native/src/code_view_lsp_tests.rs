@@ -149,9 +149,9 @@ fn problems_are_drawn_counted_and_gone_to(cx: &mut TestAppContext) {
     assert_eq!(s.problems(), [4..7, 8..13, 14..14]);
     s.w.click("code-problems");
     assert_eq!(s.w.place(), Place { line: 1, column: 5 });
-    assert_eq!(s.popover().as_deref(), Some("**오류** wrong"));
+    assert_eq!(s.popover().as_deref(), Some("**Error** wrong"));
     s.keys("f8");
-    assert_eq!((s.w.place(), s.popover().as_deref()), (Place { line: 2, column: 1 }, Some("**경고** unused")));
+    assert_eq!((s.w.place(), s.popover().as_deref()), (Place { line: 2, column: 1 }, Some("**Warning** unused")));
     s.keys("shift-f8");
     assert_eq!(s.w.place(), Place { line: 1, column: 5 });
 
@@ -169,7 +169,7 @@ fn problems_are_drawn_counted_and_gone_to(cx: &mut TestAppContext) {
     assert!(s.problems().is_empty());
     assert!(s.w.cx.debug_bounds("code-problems").is_none());
     s.keys("f8");
-    assert_eq!(s.notes(), ["이 파일에는 문제가 없어요"]);
+    assert_eq!(s.notes(), ["No problems in this file"]);
 }
 
 /// Two panes side by side, cached as in the shell.
@@ -394,13 +394,13 @@ fn the_popover_tells_problems_and_docs(cx: &mut TestAppContext) {
         s.w.cx.run_until_parked();
     };
     show(&mut s);
-    assert_eq!(s.popover().as_deref(), Some("**오류** wrong\n\n---\n\ndocs"));
+    assert_eq!(s.popover().as_deref(), Some("**Error** wrong\n\n---\n\ndocs"));
     // The problem doesn't wait for a slow server.
     s.fake.hover.hold.set(true);
     show(&mut s);
     assert_eq!(s.popover(), None);
     s.w.wait(HOVER_WAIT * 2);
-    assert_eq!(s.popover().as_deref(), Some("**오류** wrong"));
+    assert_eq!(s.popover().as_deref(), Some("**Error** wrong"));
 }
 
 fn location(folder: &str, path: &str, line: u32) -> Location {
@@ -416,10 +416,10 @@ fn definitions_open_or_are_offered(cx: &mut TestAppContext) {
     let path = s.folder.clone();
     s.fake.definition.set(vec![location(&path, "/lib/std.rs", 3)]);
     s.keys("f12");
-    assert_eq!(s.notes(), ["프로젝트 밖의 파일이에요: /lib/std.rs"]);
+    assert_eq!(s.notes(), ["That file is outside the project: /lib/std.rs"]);
     s.fake.definition.set(Vec::new());
     s.keys("f12");
-    assert_eq!(s.notes(), ["정의를 찾지 못했어요"]);
+    assert_eq!(s.notes(), ["No definition found"]);
 
     let twice = vec![location(&path, "src/b.rs", 1), location(&path, "src/b.rs", 1)];
     s.fake.definition.set(twice);
@@ -437,16 +437,16 @@ fn definitions_open_or_are_offered(cx: &mut TestAppContext) {
         })
     };
     let places = offered(&s).unwrap();
-    assert_eq!(places.title, "정의 2곳");
+    assert_eq!(places.title, "Definitions: 2");
     let rows: Vec<_> = places.places.iter().map(|p| (p.path.as_str(), p.place.line, p.text.as_str())).collect();
     assert_eq!(rows, [("a.rs", 1, "one"), ("src/b.rs", 2, "two")]);
 
     s.fake.references.set(vec![location(&path, "src/b.rs", 1)]);
     s.keys("shift-f12");
-    assert_eq!(offered(&s).unwrap().title, "참조 1곳");
+    assert_eq!(offered(&s).unwrap().title, "References: 1");
     s.fake.can.borrow_mut().references = false;
     s.keys("shift-f12");
-    assert_eq!(s.notes(), ["언어 서버가 이 기능을 지원하지 않아요"]);
+    assert_eq!(s.notes(), ["The language server doesn't support this"]);
 }
 
 #[gpui::test]
@@ -469,7 +469,7 @@ fn a_rename_changes_open_and_closed_files(cx: &mut TestAppContext) {
     assert!(s.fake.take().iter().any(|call| call == "rename 0:4 newer"));
     assert_eq!(s.w.text(), "fn newer() {}\nnewer();\n");
     assert_eq!(s.w.place(), Place { line: 1, column: 5 });
-    assert_eq!(s.notes(), ["파일 1개에서 2곳을 ‘newer’(으)로 바꿨어요"]);
+    assert_eq!(s.notes(), ["Renamed 2 places to “newer” in 1 file"]);
     s.w.view.update_in(s.w.cx, |view, window, cx| view.focus(window, cx));
     s.w.undo();
     assert_eq!(s.w.text(), "fn old() {}\nold();\n");
@@ -487,7 +487,7 @@ fn a_rename_changes_open_and_closed_files(cx: &mut TestAppContext) {
     assert_eq!(s.w.text(), "fn newer() {}\nnewer();\n");
     assert_eq!(folder.read("a.rs"), "fn old() {}\nold();\n", "open files are left to be saved");
     let notes = s.notes();
-    assert_eq!(notes, ["파일 2개에서 4곳을 ‘newer’(으)로 바꿨어요", "이름을 바꾸지 못한 파일이 있어요: gone.rs"]);
+    assert_eq!(notes, ["Renamed 4 places to “newer” in 2 files", "Couldn't rename in some files: gone.rs"]);
 
     s.fake.rename.set(vec![FileEdits { path: "/lib/x.rs".into(), relative_path: None, edits: vec![edit((0, 0), (0, 1), "n")] }]);
     s.keys("f2");
@@ -543,5 +543,5 @@ fn the_header_shows_how_the_servers_are(cx: &mut TestAppContext) {
     s.fake.can.borrow_mut().rename = false;
     s.said.take();
     s.keys("f2");
-    assert_eq!(s.notes(), [NO_SERVER]);
+    assert_eq!(s.notes(), [no_server()]);
 }

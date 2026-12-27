@@ -34,11 +34,11 @@ pub fn line_counts(old: &str, new: &str) -> (u32, u32) {
 /// The patch and what the view shows of it, or what to say instead.
 pub fn compare(path: &str, orig_path: Option<&str>, texts: &GitDiffTexts) -> Result<(String, Vec<DiffFile>), String> {
     if texts.binary {
-        return Err("바이너리 파일은 비교할 수 없어요".into());
+        return Err(t!("Binary files can't be compared").into());
     }
     let (old, new) = (texts.original.as_deref(), texts.modified.as_deref());
-    let patch = patch(orig_path.unwrap_or(path), path, old, new).ok_or("바뀐 내용이 없어요")?;
-    let files = DiffFile::parse(&patch).map_err(|err| format!("변경 내용을 표시하지 못했어요: {err}"))?;
+    let patch = patch(orig_path.unwrap_or(path), path, old, new).ok_or(t!("There are no changes"))?;
+    let files = DiffFile::parse(&patch).map_err(|err| t!("Couldn't show the changes: {err}", err))?;
     Ok((patch, files))
 }
 
@@ -155,8 +155,8 @@ mod tests {
 
     #[test]
     fn says_why_there_is_nothing_to_show() {
-        assert_eq!(compare("a", None, &texts(Some("a"), Some("a"))).err().unwrap(), "바뀐 내용이 없어요");
+        assert_eq!(compare("a", None, &texts(Some("a"), Some("a"))).err().unwrap(), "There are no changes");
         let binary = GitDiffTexts { binary: true, ..texts(None, None) };
-        assert_eq!(compare("a", None, &binary).err().unwrap(), "바이너리 파일은 비교할 수 없어요");
+        assert_eq!(compare("a", None, &binary).err().unwrap(), "Binary files can't be compared");
     }
 }

@@ -301,12 +301,12 @@ impl Transport {
     }
 
     fn enqueue(&self, msg: &Value) -> Result<(), String> {
-        let frame = encode_frame(msg).map_err(|e| format!("메시지를 직렬화하지 못했어요: {e}"))?;
+        let frame = encode_frame(msg).map_err(|e| t!("Couldn't serialize the message: {e}", e))?;
         let guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
         let Some(tx) = guard.as_ref() else {
-            return Err("언어 서버 연결이 닫혔어요.".into());
+            return Err(t!("The connection to the language server is closed.").into());
         };
-        tx.send(frame).map_err(|_| "언어 서버 연결이 닫혔어요.".into())
+        tx.send(frame).map_err(|_| t!("The connection to the language server is closed.").into())
     }
 }
 
@@ -331,7 +331,7 @@ pub async fn read_frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Optio
         line_buf.clear();
         let n = read_line_bounded(reader, &mut line_buf, MAX_HEADER_LINE_BYTES)
             .await
-            .map_err(|e| format!("언어 서버 출력을 읽지 못했어요: {e}"))?;
+            .map_err(|e| t!("Couldn't read the language server's output: {e}", e))?;
         if n == 0 {
             if !saw_any_header {
                 return Ok(None);
@@ -347,7 +347,7 @@ pub async fn read_frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Optio
                 reader
                     .read_exact(&mut body)
                     .await
-                    .map_err(|e| format!("언어 서버 본문을 읽지 못했어요: {e}"))?;
+                    .map_err(|e| t!("Couldn't read the language server's message body: {e}", e))?;
                 return Ok(Some(body));
             }
             // Blank line before any Content-Length header: skip and keep reading.
@@ -361,11 +361,9 @@ pub async fn read_frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Optio
             let parsed = value
                 .trim()
                 .parse::<usize>()
-                .map_err(|_| "언어 서버의 Content-Length 헤더가 올바르지 않아요.".to_owned())?;
+                .map_err(|_| t!("The language server's Content-Length header isn't valid.").to_owned())?;
             if parsed > MAX_MESSAGE_BYTES {
-                return Err(format!(
-                    "언어 서버 메시지가 너무 커요 ({parsed} 바이트, 최대 {MAX_MESSAGE_BYTES} 바이트)."
-                ));
+                return Err(t!("The language server's message is too large ({parsed} bytes, {max} at most).", parsed, max = MAX_MESSAGE_BYTES));
             }
             content_length = Some(parsed);
         }
@@ -514,6 +512,6 @@ mod tests {
         let raw = format!("Content-Length: {}\r\n\r\n", MAX_MESSAGE_BYTES + 1);
         let mut cursor = BufReader::new(raw.as_bytes());
         let err = read_frame(&mut cursor).await.unwrap_err();
-        assert!(err.contains("너무 커요"), "unexpected error: {err}");
+        assert!(err.contains("too large"), "unexpected error: {err}");
     }
 }

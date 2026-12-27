@@ -13,8 +13,8 @@ use crate::types::{
 /// The built-in team used when nothing else was picked.
 pub const AUTO_TEAM: &str = "auto";
 
-const RESTART_MERGE_ERROR: &str = "앱을 다시 시작해서 이 작업은 병합할 수 없어요";
-const RESTART_REST_ERROR: &str = "앱을 다시 시작해서 남은 파일은 병합할 수 없어요";
+const RESTART_MERGE_ERROR: &str = mark!("This task can't be merged because the app was restarted");
+const RESTART_REST_ERROR: &str = mark!("The remaining files can't be merged because the app was restarted");
 
 fn auto_team() -> String {
     AUTO_TEAM.to_owned()
@@ -158,10 +158,10 @@ impl TaskInfo {
             return self;
         } else if self.merge_state == Some(MergeState::Pending) {
             self.merge_state = None;
-            RESTART_MERGE_ERROR
+            baton_i18n::text(RESTART_MERGE_ERROR)
         } else if self.can_review() {
             self.changes.clear();
-            RESTART_REST_ERROR
+            baton_i18n::text(RESTART_REST_ERROR)
         } else {
             return self;
         };
@@ -195,7 +195,7 @@ pub struct Team {
     pub max_parallel: u32,
     /// "worktree" or "shared".
     pub isolation: String,
-    /// The user's one-line 팀 사용 수칙 for the lead; empty when unset.
+    /// The user's one-line team rules for the lead; empty when unset.
     pub rules: String,
     pub builtin: bool,
 }
@@ -319,7 +319,7 @@ impl AppState {
         };
         for key in self.sessions.iter().filter(left).map(|s| s.key.clone()).collect::<Vec<_>>() {
             self.settle(&key, now, changes);
-            let text = format!("사용 한도에 걸려 이 작업을 {}에게 넘겼어요.", task.member_name);
+            let text = t!("This task was handed over to {member} because of a usage limit.", member = task.member_name);
             self.push_item(&key, changes, |id| ChatItem::Notice {
                 id,
                 text,
@@ -372,7 +372,7 @@ impl AppState {
                 if let Some(parent) = &mut s.parent {
                     parent.task_id = task.id.clone();
                 }
-                self.push_brief(&key, brief, "이어서 맡긴 작업", attachments, changes);
+                self.push_brief(&key, brief, t!("Follow-up task"), attachments, changes);
             }
             return self.apply_task(task, changes);
         }
@@ -380,7 +380,7 @@ impl AppState {
         let brief = ChatItem::Brief {
             id: self.next_id(),
             text: brief,
-            label: "총괄이 맡긴 작업".to_owned(),
+            label: t!("Task from the lead").to_owned(),
             started_at: Some(now),
             duration_ms: None,
             attachments: attachments.iter().map(|path| attachment_of(path)).collect(),
@@ -410,7 +410,7 @@ impl AppState {
 
     pub(crate) fn apply_task_brief(&mut self, task: &TaskInfo, text: String, files: Vec<String>, changes: &mut Changes) {
         if let Some(key) = task.chat_key() {
-            self.push_brief(&key, text, "총괄의 추가 지시", files, changes);
+            self.push_brief(&key, text, t!("More instructions from the lead"), files, changes);
         }
     }
 
@@ -431,7 +431,7 @@ impl AppState {
             started_at: Some(now),
             duration_ms: None,
             attachments: item.attachments.iter().map(|path| attachment_of(path)).collect(),
-            tag: Some(DELIVERED_TAG.to_owned()),
+            tag: Some(baton_i18n::text(DELIVERED_TAG).to_owned()),
             extra: Map::new(),
         }));
         changes.session_meta(key);
@@ -450,9 +450,9 @@ impl AppState {
         from.limited.get_or_insert(SessionLimit { resets_at: None, dismissed: true }).dismissed = true;
         self.push_item(from_key, changes, |id| ChatItem::Notice {
             id,
-            text: format!("새 총괄({to_agent})로 넘겼어요"),
+            text: t!("Handed over to the new lead ({to_agent})", to_agent),
             tone: NoticeTone::Info,
-            link: Some(NoticeLink { key: to_key.to_owned(), label: "새 대화 열기".to_owned() }),
+            link: Some(NoticeLink { key: to_key.to_owned(), label: t!("Open new chat").to_owned() }),
             extra: Map::new(),
         });
         for child in &mut self.sessions {
@@ -477,7 +477,8 @@ impl AppState {
             }
             tasks.append(&mut known);
             to.tasks = tasks;
-            if to.draft || to.title == "새 대화" {
+            // A chat that was never named. Older versions saved the Korean title, whatever the language is now.
+            if to.draft || to.title == "새 대화" || to.title == t!("New chat") {
                 to.title = title;
             }
             to.draft = false;
@@ -604,7 +605,7 @@ mod tests {
     #[test]
     fn task_session_and_status_lifecycle() {
         let mut state = AppState::new();
-        state.apply(created("claude", "lead", "새 대화"));
+        state.apply(created("claude", "lead", "New chat"));
         state.apply(user_msg("claude:lead", "Fix bug", None));
         let first_turn = state.session("claude:lead").unwrap().items[0].id().unwrap().to_owned();
 
@@ -631,7 +632,7 @@ mod tests {
         assert_eq!(child.parent, Some(TaskParent { key: "claude:lead".to_owned(), task_id: "t1".to_owned() }));
         match &child.items[0] {
             ChatItem::Brief { label, text, attachments, .. } => {
-                assert_eq!(label, "총괄이 맡긴 작업");
+                assert_eq!(label, "Task from the lead");
                 assert_eq!(text, "Check auth");
                 assert_eq!(attachments.len(), 1);
                 assert_eq!(attachments[0].name, "a.png");
@@ -658,7 +659,7 @@ mod tests {
     #[test]
     fn continued_task_session_reparents_and_ignores_stale_old_task() {
         let mut state = AppState::new();
-        state.apply(created("claude", "lead", "새 대화"));
+        state.apply(created("claude", "lead", "New chat"));
         emit(
             &mut state,
             "task-session",
@@ -684,7 +685,7 @@ mod tests {
         assert_eq!(child.title, "Task t2");
         assert_eq!(child.parent, Some(TaskParent { key: "claude:lead".to_owned(), task_id: "t2".to_owned() }));
         assert!(child.busy);
-        assert!(matches!(&child.items[1], ChatItem::Brief { label, text, .. } if label == "이어서 맡긴 작업" && text == "Follow up"));
+        assert!(matches!(&child.items[1], ChatItem::Brief { label, text, .. } if label == "Follow-up task" && text == "Follow up"));
 
         // Late updates for t1 must not disturb the chat now owned by t2.
         emit(&mut state, "task-update", task_json("t1", "codex", "sub1", "failed", "Codex"));
@@ -694,7 +695,7 @@ mod tests {
     #[test]
     fn reassigned_task_settles_old_chat_with_notice() {
         let mut state = AppState::new();
-        state.apply(created("claude", "lead", "새 대화"));
+        state.apply(created("claude", "lead", "New chat"));
         emit(
             &mut state,
             "task-session",
@@ -719,7 +720,7 @@ mod tests {
         assert!(!old_child.busy);
         assert!(matches!(
             old_child.items.last(),
-            Some(ChatItem::Notice { text, tone: NoticeTone::Info, .. }) if text == "사용 한도에 걸려 이 작업을 Codex에게 넘겼어요."
+            Some(ChatItem::Notice { text, tone: NoticeTone::Info, .. }) if text == "This task was handed over to Codex because of a usage limit."
         ));
         assert!(state.session("codex:sub2").unwrap().busy);
     }
@@ -727,7 +728,7 @@ mod tests {
     #[test]
     fn task_brief_appends_followup_instruction() {
         let mut state = AppState::new();
-        state.apply(created("claude", "lead", "새 대화"));
+        state.apply(created("claude", "lead", "New chat"));
         emit(
             &mut state,
             "task-session",
@@ -748,7 +749,7 @@ mod tests {
         );
         match state.session("codex:sub1").unwrap().items.last() {
             Some(ChatItem::Brief { label, text, attachments, .. }) => {
-                assert_eq!(label, "총괄의 추가 지시");
+                assert_eq!(label, "More instructions from the lead");
                 assert_eq!(text, "Also update docs");
                 assert_eq!(attachments.len(), 1);
                 assert_eq!(attachments[0].name, "README.md");
@@ -760,7 +761,7 @@ mod tests {
     #[test]
     fn inbox_delivered_dequeues_and_appends_tagged_user_item() {
         let mut state = AppState::new();
-        state.apply(created("claude", "lead", "새 대화"));
+        state.apply(created("claude", "lead", "New chat"));
         state.apply(user_msg("claude:lead", "First", None));
         state.session_mut("claude:lead").unwrap().tasks.push(TaskInfo { id: "t-orphan".to_owned(), ..TaskInfo::default() });
         state.apply(Action::QueueMessage { key: "claude:lead".to_owned(), id: "q1".to_owned(), text: "Urgent".to_owned(), attachments: Vec::new() });
@@ -794,7 +795,7 @@ mod tests {
     #[test]
     fn handoff_moves_tasks_reparents_links_and_keeps_turn_ids() {
         let mut state = AppState::new();
-        state.apply(created("claude", "lead", "새 대화"));
+        state.apply(created("claude", "lead", "New chat"));
         state.apply(user_msg("claude:lead", "로그인 버그 수정해 줘", None));
         emit(
             &mut state,
@@ -820,7 +821,7 @@ mod tests {
         assert!(matches!(
             old_s.items.last(),
             Some(ChatItem::Notice { text, tone: NoticeTone::Info, link: Some(link), .. })
-                if text == "새 총괄(Codex)로 넘겼어요" && link.key == "codex:new" && link.label == "새 대화 열기"
+                if text == "Handed over to the new lead (Codex)" && link.key == "codex:new" && link.label == "Open new chat"
         ));
 
         let new_s = state.session("codex:new").unwrap();
@@ -841,10 +842,10 @@ mod tests {
 
         // Deduplicates and preserves turn_id when the new lead already received updates.
         let mut dedup = AppState::new();
-        dedup.apply(created("claude", "old", "새 대화"));
+        dedup.apply(created("claude", "old", "New chat"));
         dedup.apply(user_msg("claude:old", "work", None));
         emit(&mut dedup, "task-update", json!({ "id": "t1", "leadAgentId": "claude", "leadSessionId": "old", "status": "running" }));
-        dedup.apply(created("codex", "new", "새 대화"));
+        dedup.apply(created("codex", "new", "New chat"));
         dedup.apply(user_msg("codex:new", "already started", None));
         let existing_turn = dedup.session("codex:new").unwrap().items[0].id().unwrap().to_owned();
         emit(&mut dedup, "task-update", json!({ "id": "t1", "leadAgentId": "codex", "leadSessionId": "new", "status": "done" }));

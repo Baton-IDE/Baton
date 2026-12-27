@@ -103,13 +103,13 @@ fn an_error_is_passed_on_and_abort_rejects_at_once() {
         "##,
     );
     let (id, _) = expect(&host, "ipc.connect");
-    host.answer(id, Err("Discord가 켜져 있지 않아요."));
+    host.answer(id, Err("Discord isn't running."));
     let (connect, params) = expect(&host, "ipc.connect");
     assert_eq!(accept(&mut host, "socket.close"), json!({ "id": params["id"] }));
     // The script goes on before the connection is answered.
     accept(&mut host, "ui.toast");
     host.answer(connect, Ok(Value::Null));
-    assert_eq!(host.result(), json!(["Discord가 켜져 있지 않아요.", "early", "late"]));
+    assert_eq!(host.result(), json!(["Discord isn't running.", "early", "late"]));
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn sockets_and_connections_share_the_limit_and_the_numbers() {
     assert!(numbers.windows(2).all(|pair| pair[0] < pair[1]), "{numbers:?}");
     accept(&mut host, "socket.close");
     accept(&mut host, "socket.connect");
-    let full = "소켓은 한 번에 16개까지 열 수 있어요.";
+    let full = "Up to 16 sockets can be open at a time.";
     assert_eq!(host.result(), json!([[full, full], "done", full]));
 }
 

@@ -124,7 +124,7 @@ impl Title {
         let (id, icon, label, toggle): (_, _, _, fn(&mut Frame, &mut Context<Frame>)) = match part {
             Part::Side => ("toggle-side", IconName::PanelLeft, side_toggle_label(), Frame::toggle_side),
             Part::Panel => ("toggle-panel", IconName::PanelBottom, panel_label(), Frame::toggle_panel),
-            Part::Chat => ("toggle-chat-beside", IconName::PanelRight, "대화 옆에 보기", Frame::toggle_chat_beside),
+            Part::Chat => ("toggle-chat-beside", IconName::PanelRight, t!("Show chat beside"), Frame::toggle_chat_beside),
         };
         let mut button = icon_button(id, icon, 15., 26., cx)
             .named(label)
@@ -175,9 +175,9 @@ impl Render for Title {
             .text_size(text(12.5))
             .text_color(t.text_2)
             .cursor_pointer()
-            .named(if self.shown.folder.is_some() { quick_open_label() } else { "폴더 열기" });
+            .named(if self.shown.folder.is_some() { quick_open_label() } else { t!("Open folder") });
         search.hovered = Some((t.surface_3.into(), t.text_2.into()));
-        let label = self.shown.folder.clone().unwrap_or("폴더 열기".into());
+        let label = self.shown.folder.clone().unwrap_or(t!("Open folder").into());
         let search = search
             .child(Icon::new(IconName::Search).size(px(13.)).text_color(t.muted))
             .child(div().min_w_0().truncate().child(label));

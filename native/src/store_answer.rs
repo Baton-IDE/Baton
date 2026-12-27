@@ -54,7 +54,7 @@ fn answered(request: &ElicitationRequest, content: &Value) -> Vec<Answered> {
         let note = note_field(props, field);
         let typed = note.as_ref().and_then(|note| content[note].as_str()).unwrap_or_default().trim();
         let picked = match &content[field] {
-            Value::Bool(yes) => vec![if *yes { "예" } else { "아니요" }.to_owned()],
+            Value::Bool(yes) => vec![if *yes { t!("Yes") } else { t!("No") }.to_owned()],
             Value::Number(n) => vec![n.to_string()],
             Value::String(value) => vec![value.clone()],
             Value::Array(all) => all.iter().filter_map(|v| Some(v.as_str()?.to_owned())).collect(),
@@ -105,11 +105,11 @@ pub fn notice(request: &ElicitationRequest, content: &Value) -> String {
     let answers = answered(request, content);
     let shown: Vec<_> = answers.iter().filter_map(|a| a.answer.as_deref()).collect();
     if !shown.is_empty() {
-        format!("답변했어요: {}", shown.join(" · "))
+        t!("Answered: {answers}", answers = shown.join(" · "))
     } else if !answers.is_empty() {
-        "답변했어요 (비밀 값은 기록하지 않아요)".into()
+        t!("Answered (secret values aren't recorded)").into()
     } else {
-        "답변했어요".into()
+        t!("Answered").into()
     }
 }
 
@@ -135,7 +135,7 @@ mod tests {
         assert_eq!(as_message(&asked, &json!({ "color": "r" })).unwrap(), "> 무슨 색?\n\n빨강");
         let typed = json!({ "color": CODEX_OTHER, "color_note": "보라" });
         assert_eq!(as_message(&asked, &typed).unwrap(), "> 무슨 색?\n\n보라");
-        assert_eq!(notice(&asked, &typed), "답변했어요: 보라");
+        assert_eq!(notice(&asked, &typed), "Answered: 보라");
         assert_eq!(as_message(&asked, &json!({})), None);
     }
 
@@ -156,6 +156,6 @@ mod tests {
         let content = json!({ "t": "s3cret" });
         assert!(has_secret(&asked, &content));
         assert_eq!(as_message(&asked, &content), None);
-        assert_eq!(notice(&asked, &content), "답변했어요 (비밀 값은 기록하지 않아요)");
+        assert_eq!(notice(&asked, &content), "Answered (secret values aren't recorded)");
     }
 }

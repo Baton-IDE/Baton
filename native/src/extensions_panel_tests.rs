@@ -104,7 +104,7 @@ impl ExtensionsApi for FakeApi {
     }
     fn read_file(&self, id: String, path: String) -> Reply<Result<String, String>> {
         let found = self.files.borrow().get(&(id, path)).cloned();
-        Box::pin(async move { found.ok_or_else(|| "파일을 찾을 수 없어요.".to_owned()) })
+        Box::pin(async move { found.ok_or_else(|| "Couldn't find the file.".to_owned()) })
     }
     fn servers(&self) -> Reply<Result<Vec<ServerStatus>, String>> {
         let list = self.servers.borrow().clone();
@@ -224,7 +224,7 @@ impl App<'_> {
         self.cx.run_until_parked();
     }
 
-    /// Presses the dialog's "설치", which comes after "취소" where the focus starts.
+    /// Presses the dialog's "Install", which comes after "Cancel" where the focus starts.
     pub fn agree(&mut self) {
         self.keys("tab");
         crate::dialog_keys::press_enter(self.cx);
@@ -665,7 +665,7 @@ fn permissions_are_agreed_to_before_the_install_and_granted_after_it(cx: &mut Te
     assert!(app.shown("ask-permission-files.read") && app.shown("ask-permission-git.read"));
     app.keys("escape");
     assert!(!app.dialog() && app.api.take_calls().is_empty());
-    // The focus starts on "취소".
+    // The focus starts on "Cancel".
     app.click("page-install-todo");
     crate::dialog_keys::press_enter(app.cx);
     assert!(!app.dialog() && app.api.take_calls().is_empty());
@@ -835,7 +835,7 @@ fn an_address_is_only_allowed_by_its_buttons(cx: &mut TestAppContext) {
     let (mut app, api) = open_running("ask-origin", json!({ "http": ["ask"] }), cx);
     app.ask(1, ask_origin(true));
     assert!(app.dialog() && app.shown("origin-address") && app.shown("origin-private"));
-    // By accident: the focus is on "거절".
+    // By accident: the focus is on "Deny".
     crate::dialog_keys::press_enter(app.cx);
     app.settle();
     assert!(!app.dialog());
@@ -1012,7 +1012,7 @@ fn an_address_is_only_opened_by_its_button(cx: &mut TestAppContext) {
     let (mut app, api) = open_running("open-url", json!({}), cx);
     open_url(&mut app, 1, "https://a.b/");
     assert!(app.dialog() && app.shown("open-url-address") && !app.shown("open-url-long"));
-    // By accident: the focus is on "취소".
+    // By accident: the focus is on "Cancel".
     crate::dialog_keys::press_enter(app.cx);
     app.settle();
     open_url(&mut app, 2, "https://a.b/");

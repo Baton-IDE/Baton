@@ -627,7 +627,7 @@ impl Session {
 
         let title = match map.remove("title") {
             Some(Value::String(s)) => s,
-            _ => "대화".to_owned(),
+            _ => t!("Chat").to_owned(),
         };
         let items = match map.remove("items") {
             Some(Value::Array(arr)) => arr.into_iter().map(ChatItem::from_saved_value).collect(),
@@ -948,7 +948,7 @@ mod tests {
             "createdAt": 12345
         });
         let s = Session::from_saved_value(minimal).unwrap();
-        assert_eq!(s.title, "대화");
+        assert_eq!(s.title, "Chat");
         assert!(s.items.is_empty());
         assert!(s.config_options.is_empty());
         assert_eq!(s.modes, None);

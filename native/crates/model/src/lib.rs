@@ -1,5 +1,8 @@
 //! Conversations as the native front end shows them, built from `baton-core` events. No GPUI here.
 
+#[macro_use]
+extern crate baton_i18n;
+
 pub mod event;
 pub mod handoff;
 pub mod saved;
@@ -29,6 +32,6 @@ pub use types::{
     QueuedMessage, QuotaEntry, QuotaStatus, SelectOption, SelectOptionGroup, Session,
     SessionLimit, SessionMode, SessionModes, SessionUsage, ToolCallContent, ToolCallFields,
     ToolLocation, TurnStats, UsageCost, account_key, attachment_of, installed_agents, profile_of,
-    session_key,
+    is_delivered_tag, session_key,
 };
 pub use usage::{AccountLimit, account_limit, quotas_from_update, quotas_from_usage_report};

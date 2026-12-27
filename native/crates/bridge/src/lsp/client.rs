@@ -82,16 +82,16 @@ impl PendingRequest {
             biased;
             _ = cancel_rx => {
                 transport.cancel_request(id);
-                Err("요청이 취소됐어요.".into())
+                Err(t!("The request was canceled.").into())
             }
             res = tokio::time::timeout(timeout, rx) => {
                 match res {
                     Ok(Ok(Ok(val))) => Ok(val),
                     Ok(Ok(Err(rpc))) => Err(format_rpc_error(&rpc)),
-                    Ok(Err(_)) => Err("언어 서버 연결이 끊어졌어요.".into()),
+                    Ok(Err(_)) => Err(t!("The connection to the language server was lost.").into()),
                     Err(_) => {
                         transport.cancel_request(id);
-                        Err("언어 서버 응답 시간이 초과됐어요.".into())
+                        Err(t!("The language server didn't respond in time.").into())
                     }
                 }
             }
@@ -162,13 +162,13 @@ impl LspClient {
         };
 
         let params_val =
-            serde_json::to_value(params).map_err(|e| format!("초기화 요청을 만들지 못했어요: {e}"))?;
+            serde_json::to_value(params).map_err(|e| t!("Couldn't create the initialize request: {e}", e))?;
         let (id, rx) = transport.send_request("initialize", params_val)?;
         let raw_result = match tokio::time::timeout(init_timeout, rx).await {
             Ok(Ok(Ok(val))) => val,
             Ok(Ok(Err(rpc))) => {
                 transport.kill_tree();
-                return Err(format!("언어 서버 초기화에 실패했어요: {}", rpc.message));
+                return Err(t!("Couldn't initialize the language server: {error}", error = rpc.message));
             }
             Ok(Err(_)) => {
                 let stderr = transport.stderr_tail();
@@ -178,12 +178,12 @@ impl LspClient {
             Err(_) => {
                 transport.cancel_request(id);
                 transport.kill_tree();
-                return Err("언어 서버 초기화 시간이 초과됐어요.".into());
+                return Err(t!("The language server took too long to initialize.").into());
             }
         };
 
         let init_result: InitializeResult = serde_json::from_value(raw_result)
-            .map_err(|e| format!("언어 서버 초기화 응답을 해석하지 못했어요: {e}"))?;
+            .map_err(|e| t!("Couldn't parse the language server's initialize response: {e}", e))?;
 
         let capabilities = init_result.capabilities;
         let encoding = PositionEncoding::from_server(capabilities.position_encoding.as_ref());
@@ -191,7 +191,7 @@ impl LspClient {
 
         // Notify `initialized`.
         let init_notif =
-            serde_json::to_value(InitializedParams {}).map_err(|e| format!("직렬화 오류: {e}"))?;
+            serde_json::to_value(InitializedParams {}).map_err(|e| t!("Serialization error: {e}", e))?;
         transport.send_notification("initialized", init_notif)?;
 
         // Send initial workspace settings if configured.
@@ -347,7 +347,7 @@ impl LspClient {
         let params = DidOpenTextDocumentParams {
             text_document: TextDocumentItem { uri, language_id, version, text },
         };
-        let val = serde_json::to_value(params).map_err(|e| format!("직렬화 오류: {e}"))?;
+        let val = serde_json::to_value(params).map_err(|e| t!("Serialization error: {e}", e))?;
         self.transport.send_notification("textDocument/didOpen", val)
     }
 
@@ -361,7 +361,7 @@ impl LspClient {
             text_document: VersionedTextDocumentIdentifier { uri, version },
             content_changes: changes,
         };
-        let val = serde_json::to_value(params).map_err(|e| format!("직렬화 오류: {e}"))?;
+        let val = serde_json::to_value(params).map_err(|e| t!("Serialization error: {e}", e))?;
         self.transport.send_notification("textDocument/didChange", val)
     }
 
@@ -370,7 +370,7 @@ impl LspClient {
             text_document: TextDocumentIdentifier { uri },
             text,
         };
-        let val = serde_json::to_value(params).map_err(|e| format!("직렬화 오류: {e}"))?;
+        let val = serde_json::to_value(params).map_err(|e| t!("Serialization error: {e}", e))?;
         self.transport.send_notification("textDocument/didSave", val)
     }
 
@@ -378,13 +378,13 @@ impl LspClient {
         let params = DidCloseTextDocumentParams {
             text_document: TextDocumentIdentifier { uri },
         };
-        let val = serde_json::to_value(params).map_err(|e| format!("직렬화 오류: {e}"))?;
+        let val = serde_json::to_value(params).map_err(|e| t!("Serialization error: {e}", e))?;
         self.transport.send_notification("textDocument/didClose", val)
     }
 
     pub fn did_change_watched_files(&self, changes: Vec<FileEvent>) -> Result<(), String> {
         let params = DidChangeWatchedFilesParams { changes };
-        let val = serde_json::to_value(params).map_err(|e| format!("직렬화 오류: {e}"))?;
+        let val = serde_json::to_value(params).map_err(|e| t!("Serialization error: {e}", e))?;
         self.transport.send_notification("workspace/didChangeWatchedFiles", val)
     }
 
@@ -441,7 +441,7 @@ fn spawn_incoming_loop(
                     handle_server_notification(&method, params, &mut active_progress, &event_tx);
                 }
                 Incoming::Closed { reason, stderr } => {
-                    transport.fail_all_pending("언어 서버가 종료됐어요.");
+                    transport.fail_all_pending(t!("The language server has exited."));
                     let _ = event_tx.send(ClientEvent::Closed { reason, stderr });
                     break;
                 }
@@ -767,16 +767,16 @@ fn one_of_enabled<T>(cap: Option<&OneOf<bool, T>>) -> bool {
 
 fn format_rpc_error(err: &RpcError) -> String {
     if err.message.is_empty() {
-        format!("언어 서버 오류가 발생했어요 (코드 {}).", err.code)
+        t!("The language server reported an error (code {code}).", code = err.code)
     } else {
-        format!("언어 서버 오류가 발생했어요: {}", err.message)
+        t!("The language server reported an error: {message}", message = err.message)
     }
 }
 
 pub(crate) fn format_closed_error(reason: Option<&str>, stderr: &str) -> String {
     let mut base = match reason {
-        Some(r) if !r.is_empty() => format!("언어 서버가 예기치 않게 종료됐어요: {r}"),
-        _ => "언어 서버가 예기치 않게 종료됐어요.".to_owned(),
+        Some(r) if !r.is_empty() => t!("The language server exited unexpectedly: {r}", r),
+        _ => t!("The language server exited unexpectedly.").to_owned(),
     };
     let trimmed = stderr.trim();
     if !trimmed.is_empty() {

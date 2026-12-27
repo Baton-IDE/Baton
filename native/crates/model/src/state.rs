@@ -3,6 +3,7 @@
 //! clone or rebuild transcripts.
 
 use crate::event::{AgentUpdate, BackendEvent};
+use crate::handoff::HANDOFF_BRIEF_LABEL;
 use crate::team::{InboxItem, Lead, TaskInfo, TaskSession, Team};
 use crate::types::{
     AccountUsage, AgentCommand, AgentInfo, AgentStatus, AgentStatusEntry, Attachment, AuthPrompt,
@@ -824,7 +825,8 @@ impl AppState {
                         Some(label) => ChatItem::Brief {
                             id,
                             text,
-                            label,
+                            // The store passes this one as it is in the code.
+                            label: if label == HANDOFF_BRIEF_LABEL { baton_i18n::text(HANDOFF_BRIEF_LABEL).to_owned() } else { label },
                             started_at: Some(now),
                             duration_ms: None,
                             attachments,
@@ -1440,7 +1442,7 @@ fn upsert_tool(
     }
 
     let id = next_id();
-    let mut title = "도구 실행".to_owned();
+    let mut title = t!("Tool call").to_owned();
     let mut tool_kind = "other".to_owned();
     let mut status = "pending".to_owned();
     let mut content = Vec::new();
@@ -1779,7 +1781,7 @@ mod tests {
             agent_id: "claude".to_owned(),
             session_id: session_id.to_owned(),
             cwd: "/work".to_owned(),
-            title: "새 대화".to_owned(),
+            title: "New chat".to_owned(),
             launch: Launch::new(),
             config_options: Vec::new(),
             modes: None,
@@ -2142,7 +2144,7 @@ mod tests {
             agent_id: "claude".to_owned(),
             session_id: "used".to_owned(),
             cwd: "/a".to_owned(),
-            title: "새 대화".to_owned(),
+            title: "New chat".to_owned(),
             launch: Launch::new(),
             config_options: Vec::new(),
             modes: None,
@@ -2158,7 +2160,7 @@ mod tests {
             agent_id: "claude".to_owned(),
             session_id: "draft".to_owned(),
             cwd: "/a".to_owned(),
-            title: "새 대화".to_owned(),
+            title: "New chat".to_owned(),
             launch: Launch::new(),
             config_options: Vec::new(),
             modes: None,

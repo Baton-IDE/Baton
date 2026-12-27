@@ -94,7 +94,7 @@ impl MarkdownPlugin for ImageText {
 fn image_text(alt: &str) -> SharedString {
     let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ");
     if alt.is_empty() {
-        "이미지".into()
+        t!("Image").into()
     } else if alt.chars().count() > MAX_ALT {
         format!("{}…", alt.chars().take(MAX_ALT - 1).collect::<String>()).into()
     } else {
@@ -229,7 +229,7 @@ Footnote[^1].
         cx.run_until_parked();
         assert_eq!(loaded(cx), [""; 0]);
         let text_drawn = drawn(&view, cx);
-        for alt in ["one", "nested [two]", "three", "이미지", "five", "file", "path", "data", "six", "seven", "eight", "eleven", "fifteen"] {
+        for alt in ["one", "nested [two]", "three", "Image", "five", "file", "path", "data", "six", "seven", "eight", "eleven", "fifteen"] {
             assert!(text_drawn.contains(alt), "{alt} in {text_drawn}");
         }
 
@@ -253,7 +253,7 @@ Footnote[^1].
     #[test]
     fn an_image_is_told_by_its_text() {
         assert_eq!(image_text(" a\n b ").as_ref(), "a b");
-        assert_eq!(image_text(" ").as_ref(), "이미지");
+        assert_eq!(image_text(" ").as_ref(), "Image");
         assert_eq!(image_text(&"가".repeat(500)).chars().count(), MAX_ALT);
     }
 

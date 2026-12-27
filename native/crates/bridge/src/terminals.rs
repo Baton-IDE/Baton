@@ -148,7 +148,7 @@ impl TerminalBackend {
         self.handle.spawn(async move {
             let _ = tx.try_send(work(core).await);
         });
-        async move { rx.recv().await.unwrap_or_else(|_| Err(SHUTDOWN_MESSAGE.into())) }
+        async move { rx.recv().await.unwrap_or_else(|_| Err(baton_i18n::text(SHUTDOWN_MESSAGE).into())) }
     }
 }
 

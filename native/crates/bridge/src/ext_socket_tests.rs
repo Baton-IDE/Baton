@@ -200,7 +200,7 @@ async fn closing_ends_what_waits() {
     let mut demo = Demo::new("close", &["localhost:*"]).await;
     let mut peer = demo.open(1).await;
     let reading = demo.ask("socket.read", json!({ "id": 1 }));
-    assert!(demo.read(1).await.unwrap_err().contains("한 번에 하나"));
+    assert!(demo.read(1).await.unwrap_err().contains("one at a time"));
     demo.sockets.close(Some(1));
     assert_eq!(done(reading).await, Err(CLOSED_ERROR.into()));
     assert_closed(&mut peer).await;
@@ -214,7 +214,7 @@ async fn closing_ends_what_waits() {
     assert_closed(&mut peer).await;
 
     let reused = demo.params(2, "localhost", Value::Null);
-    assert!(demo.call("socket.connect", reused).await.unwrap_err().contains("번호"));
+    assert!(demo.call("socket.connect", reused).await.unwrap_err().contains("number"));
 }
 
 #[tokio::test]
@@ -272,7 +272,7 @@ async fn there_are_limits() {
 
     let _peer = demo.open(2).await;
     let waiting: Vec<_> = (0..MAX_WAITING).map(|_| demo.ask("socket.write", write(2, b""))).collect();
-    assert!(demo.read(2).await.unwrap_err().contains("너무 많이"));
+    assert!(demo.read(2).await.unwrap_err().contains("Too many"));
     for answer in waiting {
         done(answer).await.unwrap();
     }
@@ -284,7 +284,7 @@ async fn there_are_limits() {
         demo.open(id).await;
     }
     let one_more = demo.params(19, "localhost", Value::Null);
-    assert!(demo.call("socket.connect", one_more.clone()).await.unwrap_err().contains("16개"));
+    assert!(demo.call("socket.connect", one_more.clone()).await.unwrap_err().contains("16 sockets"));
     demo.sockets.close(Some(2));
     assert!(demo.call("socket.connect", one_more).await.is_ok());
 
@@ -317,13 +317,13 @@ async fn only_permitted_addresses_are_connected_to() {
     // The name is listed, but as one of the internet.
     let mut demo = Demo::with(core.clone(), &["db.example.com:*", ASK], asker()).await;
     let error = demo.call("socket.connect", demo.params(1, "db.example.com", Value::Null)).await.unwrap_err();
-    assert!(error.contains("내부 네트워크") && !error.contains("127.0.0.1"), "{error}");
+    assert!(error.contains("local network") && !error.contains("127.0.0.1"), "{error}");
 
     let mut demo = Demo::with(core.clone(), &["127.0.0.1:*"], asker()).await;
     let error = demo.call("socket.connect", demo.params(1, "localhost", Value::Null)).await.unwrap_err();
-    assert!(error.contains("socket 권한"), "{error}");
+    assert!(error.contains("socket permission"), "{error}");
     let own = json!({ "id": 2, "host": "127.0.0.1", "port": own_port });
-    assert!(demo.call("socket.connect", own).await.unwrap_err().contains("내부 포트"));
+    assert!(demo.call("socket.connect", own).await.unwrap_err().contains("own port"));
 
     // What the user allowed for web requests.
     let asked = Arc::new(Mutex::new(Vec::new()));
@@ -334,7 +334,7 @@ async fn only_permitted_addresses_are_connected_to() {
     });
     let mut demo = Demo::with(core, &[ASK], asker).await;
     demo.sockets.origins.allow_once(&format!("http://localhost:{}", demo.port), true);
-    assert!(demo.call("socket.connect", demo.params(1, "localhost", Value::Null)).await.unwrap_err().contains("거절"));
+    assert!(demo.call("socket.connect", demo.params(1, "localhost", Value::Null)).await.unwrap_err().contains("denied"));
     assert_eq!(*asked.lock().unwrap(), [Ask::Origin { origin: format!("tcp://localhost:{}", demo.port), private: true }]);
 }
 
@@ -367,7 +367,7 @@ async fn tls_checks_the_server() {
         if id == 1 {
             // Cut off without its end.
             drop(peer);
-            assert!(demo.read(id).await.unwrap_err().contains("잘렸을"));
+            assert!(demo.read(id).await.unwrap_err().contains("cut off"));
         } else {
             peer.shutdown().await.unwrap();
             assert_eq!((demo.read(id).await, demo.read(id).await), (Ok(None), Ok(None)));
@@ -375,8 +375,8 @@ async fn tls_checks_the_server() {
     }
 
     let wrong = [
-        (json!({ "ca": OTHER_CA }), "기관"),
-        (json!({ "ca": CA, "servername": "wrong.example.com" }), "이름"),
+        (json!({ "ca": OTHER_CA }), "issuer"),
+        (json!({ "ca": CA, "servername": "wrong.example.com" }), "for this name"),
         // What the system trusts.
         (json!({}), ""),
     ];
@@ -393,7 +393,7 @@ async fn tls_checks_the_server() {
     // A server that says nothing.
     let mut params = demo.params(21, "localhost", json!({ "ca": CA }));
     params["timeout"] = json!(100);
-    assert!(demo.call("socket.connect", params).await.unwrap_err().contains("시간"));
+    assert!(demo.call("socket.connect", params).await.unwrap_err().contains("timed out"));
 }
 
 #[tokio::test]
@@ -408,12 +408,12 @@ async fn a_self_signed_certificate_can_be_given() {
 
     let wrong = [
         // Only the very same one is taken, though this one has the same name and key.
-        (SELF_SIGNED, "localhost", json!({ "ca": EXPIRED }), "확인하지"),
-        (SELF_SIGNED, "localhost", json!({ "ca": CA }), "확인하지"),
+        (SELF_SIGNED, "localhost", json!({ "ca": EXPIRED }), "Couldn't verify"),
+        (SELF_SIGNED, "localhost", json!({ "ca": CA }), "Couldn't verify"),
         (SELF_SIGNED, "localhost", json!({}), ""),
-        (SELF_SIGNED, "127.0.0.1", json!({ "ca": SELF_SIGNED }), "이름"),
-        (SELF_SIGNED, "localhost", json!({ "ca": SELF_SIGNED, "servername": "wrong.example.com" }), "이름"),
-        (EXPIRED, "localhost", json!({ "ca": EXPIRED }), "만료"),
+        (SELF_SIGNED, "127.0.0.1", json!({ "ca": SELF_SIGNED }), "for this name"),
+        (SELF_SIGNED, "localhost", json!({ "ca": SELF_SIGNED, "servername": "wrong.example.com" }), "for this name"),
+        (EXPIRED, "localhost", json!({ "ca": EXPIRED }), "expired"),
     ];
     for (id, (cert, host, tls, expected)) in (10..).zip(wrong) {
         let error = demo.open_tls_to(cert, id, host, tls.clone()).await.0.unwrap_err();
@@ -438,15 +438,15 @@ async fn tls_starts_on_an_open_connection() {
     let mut got = [0; 6];
     peer.read_exact(&mut got).await.unwrap();
     assert_eq!(&got, b"secret");
-    assert!(demo.call("socket.startTls", json!({ "id": 1, "ca": CA })).await.unwrap_err().contains("이미"));
+    assert!(demo.call("socket.startTls", json!({ "id": 1, "ca": CA })).await.unwrap_err().contains("already"));
 
     // Not while something is under way.
     let _peer = demo.open(2).await;
     let _reading = demo.ask("socket.read", json!({ "id": 2 }));
-    assert!(demo.call("socket.startTls", json!({ "id": 2 })).await.unwrap_err().contains("끝난 뒤"));
+    assert!(demo.call("socket.startTls", json!({ "id": 2 })).await.unwrap_err().contains("have finished"));
     let _peer = demo.open(3).await;
     let _writing = demo.ask("socket.write", write(3, b"x"));
-    assert!(demo.call("socket.startTls", json!({ "id": 3 })).await.unwrap_err().contains("끝난 뒤"));
+    assert!(demo.call("socket.startTls", json!({ "id": 3 })).await.unwrap_err().contains("have finished"));
 }
 
 /// What someone on the way puts in before TLS starts is never taken for data of the server.

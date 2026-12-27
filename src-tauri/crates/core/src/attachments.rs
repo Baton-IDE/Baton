@@ -42,7 +42,7 @@ pub fn is_previewable(path: &Path) -> bool {
 /// Why an attachment can't be opened, if it can't.
 pub fn check_openable(path: &str) -> Result<(), String> {
     if !Path::new(path).is_file() {
-        return Err(format!("파일이 없어요: {path}"));
+        return Err(t!("The file doesn't exist: {path}", path));
     }
     Ok(())
 }
@@ -74,9 +74,9 @@ pub fn prompt_blocks(text: &str, paths: &[String], caps: &Value) -> Result<Vec<V
     }
     for raw in paths {
         let path = PathBuf::from(raw);
-        let meta = std::fs::metadata(&path).map_err(|e| format!("첨부 파일을 읽지 못했어요 ({raw}): {e}"))?;
+        let meta = std::fs::metadata(&path).map_err(|e| t!("Couldn't read the attachment ({raw}): {e}", raw, e))?;
         if meta.is_dir() {
-            return Err(format!("폴더는 첨부할 수 없어요: {raw}"));
+            return Err(t!("Folders can't be attached: {raw}", raw));
         }
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| raw.clone());
         let uri = file_uri(&path);

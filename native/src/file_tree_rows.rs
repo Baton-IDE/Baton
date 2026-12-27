@@ -274,23 +274,23 @@ pub fn rename_selection_end(name: &str, is_dir: bool) -> usize {
 pub fn validate_new_entry_name(raw: &str) -> Result<String, &'static str> {
     let name = raw.trim();
     if name.is_empty() {
-        return Err("이름을 입력해 주세요.");
+        return Err(t!("Enter a name."));
     }
     if name.contains('\\') {
-        return Err("역슬래시(\\)는 사용할 수 없어요.");
+        return Err(t!("Backslashes (\\) can't be used."));
     }
     if name.contains('\0') {
-        return Err("올바르지 않은 이름이에요.");
+        return Err(t!("That name isn't valid."));
     }
     if name.starts_with('/') || name.ends_with('/') {
-        return Err("경로는 '/'로 시작하거나 끝날 수 없어요.");
+        return Err(t!("A path can't start or end with “/”."));
     }
     for seg in name.split('/') {
         if seg.trim().is_empty() {
-            return Err("빈 경로 이름은 사용할 수 없어요.");
+            return Err(t!("A path can't have empty names."));
         }
         if seg == "." || seg == ".." {
-            return Err("'.'이나 '..'은 사용할 수 없어요.");
+            return Err(t!("“.” and “..” can't be used."));
         }
     }
     Ok(name.to_owned())
@@ -299,16 +299,16 @@ pub fn validate_new_entry_name(raw: &str) -> Result<String, &'static str> {
 pub fn validate_rename_name(raw: &str) -> Result<String, &'static str> {
     let name = raw.trim();
     if name.is_empty() {
-        return Err("이름을 입력해 주세요.");
+        return Err(t!("Enter a name."));
     }
     if name.contains('/') || name.contains('\\') {
-        return Err("이름에는 '/'나 '\\'를 사용할 수 없어요.");
+        return Err(t!("A name can't contain “/” or “\\”."));
     }
     if name.contains('\0') {
-        return Err("올바르지 않은 이름이에요.");
+        return Err(t!("That name isn't valid."));
     }
     if name == "." || name == ".." {
-        return Err("'.'이나 '..'은 사용할 수 없어요.");
+        return Err(t!("“.” and “..” can't be used."));
     }
     Ok(name.to_owned())
 }

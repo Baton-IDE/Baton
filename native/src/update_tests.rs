@@ -291,14 +291,14 @@ fn working_agents_are_asked_about_before_installing(cx: &mut TestAppContext) {
     app.give(Download::Done(Ok(())), cx);
     assert_eq!((app.asking(cx), app.installs()), (true, 0));
     let note = cx.update(|_, cx| at_stake(&app.frame, cx)).unwrap();
-    assert!(note.contains("에이전트가 일하고 있어요"), "{note}");
+    assert!(note.contains("Agents are working"), "{note}");
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!((app.asking(cx), app.installs(), app.step(cx)), (false, 0, Some(Step::Ready)));
 
     app.click("update-go", cx);
     assert!(app.asking(cx));
-    // The focus starts on "취소".
+    // The focus starts on "Cancel".
     press_enter(cx);
     assert_eq!((app.asking(cx), app.installs()), (false, 0));
 
@@ -325,7 +325,7 @@ fn unsaved_files_are_asked_about_before_installing(cx: &mut TestAppContext) {
     app.give(Download::Done(Ok(())), cx);
     assert_eq!((app.asking(cx), app.installs()), (true, 0));
     let note = cx.update(|_, cx| at_stake(&app.frame, cx)).unwrap();
-    assert_eq!(note, "a.rs 파일에서 고친 내용이 사라져요.");
+    assert_eq!(note, "Your changes to a.rs will be lost.");
 }
 
 #[gpui::test]

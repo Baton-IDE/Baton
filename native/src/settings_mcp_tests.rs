@@ -345,7 +345,7 @@ fn pasted_servers_are_previewed_and_added(cx: &mut TestAppContext) {
     assert!(shown("mcp-found-git", cx) && shown("mcp-skipped-fs", cx) && !shown("mcp-found-fs", cx));
     click("mcp-format-JSON", cx);
     assert!(shown("mcp-import-error", cx) && !shown("mcp-found-git", cx));
-    click("mcp-format-자동", cx);
+    click("mcp-format-Auto", cx);
     click("mcp-import-add", cx);
     assert!(api.finish_save(Ok(()), cx) == [server("fs"), server("git")], "what is there stays as it is");
     assert!(shown("mcp-row-git", cx) && !shown("mcp-import-page", cx));
@@ -378,7 +378,7 @@ fn open_as_settings(api: Rc<FakeApi>, cx: &mut TestAppContext) -> (Entity<McpPan
             let closing = shown.clone();
             dialog
                 .w(px(680.))
-                .title("설정")
+                .title("Settings")
                 .child(shown.clone())
                 .on_ok(|_, _, _| false)
                 .on_cancel(move |_, window, cx| closing.update(cx, |panel, cx| panel.may_close(window, cx)))
@@ -417,7 +417,7 @@ fn closing_the_settings_asks_about_unsaved_changes(cx: &mut TestAppContext) {
     click("mcp-add", cx);
     fill(&panel, |form| &form.name, "remote", cx);
     outside(cx);
-    // Escape answers the question with "취소": the form stays and the settings too.
+    // Escape answers the question with "Cancel": the form stays and the settings too.
     press("escape", cx);
     assert!(dialog_open(cx), "the question kept the settings open");
     assert!(panel.read_with(cx, |panel, cx| panel.unsaved(cx)), "nothing is lost");

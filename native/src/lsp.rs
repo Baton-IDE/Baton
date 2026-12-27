@@ -37,7 +37,9 @@ const FILES_DELAY: Duration = Duration::from_millis(100);
 /// Longer files stay without a server.
 pub const MAX_BYTES: usize = 1024 * 1024;
 
-pub const NO_SERVER: &str = "이 파일에 쓸 언어 서버가 없어요. 확장 탭에서 설치할 수 있어요.";
+pub fn no_server() -> &'static str {
+    t!("No language server for this file. You can install one in Extensions.")
+}
 
 pub type Answer<T> = Result<Option<T>, String>;
 
@@ -465,13 +467,13 @@ impl Lsp {
     /// Why a question can't be asked now.
     pub fn missing(&self, folder: &str, path: &str) -> &'static str {
         if !self.specs.iter().any(|spec| covers(spec, path)) || !self.is_open(folder, path) {
-            NO_SERVER
+            no_server()
         } else if self.capabilities(folder, path).has_server {
-            "언어 서버가 이 기능을 지원하지 않아요"
+            t!("The language server doesn't support this")
         } else {
             match self.doc_state(folder, path) {
-                Some(DocState::Failed { .. }) => "언어 서버를 시작하지 못했어요",
-                _ => "언어 서버가 아직 준비되고 있어요",
+                Some(DocState::Failed { .. }) => t!("Couldn't start the language server"),
+                _ => t!("The language server is still getting ready"),
             }
         }
     }
@@ -487,9 +489,9 @@ impl Lsp {
                 ServerState::Failed(message) => {
                     return Some(DocState::Failed { name: server.name.clone(), message: message.clone() });
                 }
-                ServerState::Starting => working = Some(format!("{}: 시작하고 있어요", server.name)),
+                ServerState::Starting => working = Some(t!("{name}: starting", name = server.name)),
                 ServerState::Busy(what) if what.trim().is_empty() => {
-                    working = Some(format!("{}: 작업하고 있어요", server.name));
+                    working = Some(t!("{name}: working", name = server.name));
                 }
                 ServerState::Busy(what) => working = Some(format!("{}: {what}", server.name)),
                 ServerState::Ready | ServerState::Stopped => {}

@@ -15,7 +15,7 @@ const why = (promise) => promise.then(() => "done", (e) => `${e.name}: ${e.messa
 const { server: servers, ui } = baton;
 "##;
 
-const FULL: &str = "Error: 서버는 한 번에 4개까지 열 수 있어요.";
+const FULL: &str = "Error: Up to 4 servers can be open at a time.";
 const MB: usize = 1024 * 1024;
 
 fn start(body: &str) -> Host {
@@ -299,14 +299,14 @@ fn what_cannot_be_answered_is_an_error_in_the_log() {
     let cases = [
         ("/throw", "broken"),
         ("/reject", "broken"),
-        ("/string", "Response나 null"),
-        ("/object", "Response나 null"),
-        ("/used", "이미 사용한 본문"),
-        ("/shared", "이미 사용한 본문"),
+        ("/string", "a Response or null"),
+        ("/object", "a Response or null"),
+        ("/used", "body that was already used"),
+        ("/shared", "body that was already used"),
         ("/error", "Response.error()"),
         ("/big", "5 MB"),
         ("/wide", "5 MB"),
-        ("/headers", "헤더가 너무 커요"),
+        ("/headers", "headers are too large"),
     ];
     for (i, (path, why)) in cases.into_iter().enumerate() {
         let request = i as u64 + 2;

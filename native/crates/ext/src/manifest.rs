@@ -63,23 +63,23 @@ impl Contributions {
     /// `None` for an extension without code. The error is for the user.
     pub fn read(contributes: &Map<String, Value>) -> Result<Option<Self>, String> {
         let Some(code) = contributes.get("code") else { return Ok(None) };
-        let code: CodeSpec = serde_json::from_value(code.clone()).map_err(|e| format!("contributes.code를 읽을 수 없어요: {e}"))?;
+        let code: CodeSpec = serde_json::from_value(code.clone()).map_err(|e| t!("Couldn't read contributes.code: {e}", e))?;
         if code.api == 0 || code.api > API {
-            return Err("이 확장은 더 새로운 Baton이 필요해요.".into());
+            return Err(t!("This extension needs a newer version of Baton.").into());
         }
         let list = |key: &str| contributes.get(key).cloned().unwrap_or_else(|| Value::Array(Vec::new()));
         let views: Vec<ViewSpec> =
-            serde_json::from_value(list("views")).map_err(|e| format!("contributes.views를 읽을 수 없어요: {e}"))?;
+            serde_json::from_value(list("views")).map_err(|e| t!("Couldn't read contributes.views: {e}", e))?;
         let commands: Vec<CommandSpec> =
-            serde_json::from_value(list("commands")).map_err(|e| format!("contributes.commands를 읽을 수 없어요: {e}"))?;
+            serde_json::from_value(list("commands")).map_err(|e| t!("Couldn't read contributes.commands: {e}", e))?;
         if views.len() > MAX_VIEWS || commands.len() > MAX_COMMANDS {
-            return Err("확장이 추가하는 화면이나 명령이 너무 많아요.".into());
+            return Err(t!("The extension adds too many views or commands.").into());
         }
         let unique = |ids: Vec<&str>| ids.iter().all(|id| valid_id(id)) && ids.iter().collect::<HashSet<_>>().len() == ids.len();
         if !unique(views.iter().map(|view| view.id.as_str()).collect())
             || !unique(commands.iter().map(|command| command.id.as_str()).collect())
         {
-            return Err("확장의 화면이나 명령 id가 올바르지 않아요.".into());
+            return Err(t!("A view or command id of the extension isn't valid.").into());
         }
         Ok(Some(Self { code, views, commands }))
     }

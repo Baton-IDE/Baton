@@ -37,10 +37,10 @@ fn web_address(url: &str) -> bool {
 
 fn state_text(server: &ServerStatus) -> String {
     match &server.source {
-        ServerSource::Installed { version, outdated: false } => format!("Baton이 설치함 · {version}"),
-        ServerSource::Installed { version, outdated: true } => format!("새 버전 있음 · 지금 {version}"),
-        ServerSource::System { path } => format!("이 컴퓨터에 설치된 것을 사용 · {}", path.display()),
-        ServerSource::Missing => "설치되지 않음".to_owned(),
+        ServerSource::Installed { version, outdated: false } => t!("Installed by Baton · {version}", version),
+        ServerSource::Installed { version, outdated: true } => t!("Update available · now {version}", version),
+        ServerSource::System { path } => t!("Using the copy on this computer · {path}", path = path.display()),
+        ServerSource::Missing => t!("Not installed").to_owned(),
     }
 }
 
@@ -125,15 +125,15 @@ impl ExtensionPage {
         row.children((!one.installed() || one.update.is_some()).then(|| install_button(&self.store, "page-", one, cx)))
             .when_some(one.enabled, |row, enabled| {
                 row.child(
-                    button("toggle", if enabled { "사용 안 함" } else { "사용" })
+                    button("toggle", if enabled { t!("Disable") } else { t!("Enable") })
                         .on_click(move |_, _, cx| toggle.update(cx, |store, cx| store.toggle(&toggled, cx))),
                 )
                 .when(one.is_dev(), |row| {
                     let (store, id) = (self.store.clone(), one.id.clone());
-                    let reload = button("reload", "다시 불러오기");
+                    let reload = button("reload", t!("Reload"));
                     row.child(reload.on_click(move |_, _, cx| store.update(cx, |store, cx| store.reload_dev(&id, cx))))
                 })
-                .child(button("delete", if one.is_dev() { UNLIST } else { "삭제" }).on_click(move |_, _, cx| remove.update(cx, |store, cx| store.uninstall(&removed, cx))))
+                .child(button("delete", if one.is_dev() { baton_i18n::text(UNLIST) } else { t!("Uninstall") }).on_click(move |_, _, cx| remove.update(cx, |store, cx| store.uninstall(&removed, cx))))
             })
     }
 
@@ -147,7 +147,7 @@ impl ExtensionPage {
         let open = Button::new("page-open-folder")
             .debug_selector(|| "page-open-folder".into())
             .xsmall()
-            .label("폴더 열기")
+            .label(t!("Open folder"))
             .disabled(is_open)
             .on_click(move |_, _, cx| frame.update(cx, |frame, cx| frame.open_recent_folder(target.clone(), cx)));
         let error = self.store.read(cx).dev_error(&one.id).map(|error| {
@@ -157,8 +157,8 @@ impl ExtensionPage {
                 .flex_col()
                 .gap(px(2.))
                 .text_size(text(12.))
-                .child(div().text_color(t.danger).child(format!("폴더의 내용을 불러오지 못했어요: {error}")))
-                .child(div().text_color(t.muted).child("고쳐서 저장할 때까지 마지막으로 불러온 내용을 써요."))
+                .child(div().text_color(t.danger).child(t!("Couldn't load the folder's contents: {error}", error)))
+                .child(div().text_color(t.muted).child(t!("The last loaded version is used until you fix it and save.")))
         });
         let path = div()
             .id("page-dev-path")
@@ -185,11 +185,11 @@ impl ExtensionPage {
                     .text_size(text(12.))
                     .text_color(t.muted)
                     .child(match one.enabled {
-                        Some(true) => "파일을 저장하면 바로 반영돼요. 목록에서 빼도 이 폴더는 지워지지 않아요.",
-                        _ => "사용하지 않는 동안에는 저장해도 반영되지 않아요. 목록에서 빼도 이 폴더는 지워지지 않아요.",
+                        Some(true) => t!("Changes apply when you save. Removing it from the list doesn't delete this folder."),
+                        _ => t!("Saved changes don't apply while it's disabled. Removing it from the list doesn't delete this folder."),
                     }),
             );
-        Some(section("개발 폴더", cx).child(card))
+        Some(section(t!("Development folder"), cx).child(card))
     }
 
     /// That something it requests isn't allowed, with the button for all of it.
@@ -204,10 +204,10 @@ impl ExtensionPage {
         let allow = Button::new("page-allow-all")
             .debug_selector(|| "page-allow-all".into())
             .xsmall()
-            .label("모두 허락")
+            .label(t!("Allow all"))
             .disabled(state.busy(&one.id).is_some())
             .on_click(move |_, _, cx| store.update(cx, |store, cx| store.allow(&id, &missing, true, cx)));
-        let words = div().flex_1().min_w_0().text_color(t.warn).child(format!("{NOT_ALLOWED}. 그 기능은 동작하지 않아요."));
+        let words = div().flex_1().min_w_0().text_color(t.warn).child(t!("{reason}. Those features don't work.", reason = baton_i18n::text(NOT_ALLOWED)));
         let notice = div()
             .debug_selector(|| "page-not-allowed".into())
             .flex()
@@ -226,13 +226,13 @@ impl ExtensionPage {
     fn permissions(&self, one: &Extension, cx: &App) -> Option<Div> {
         let t = tokens(cx);
         let state = self.store.read(cx);
-        let section = section("권한", cx).debug_selector(|| "page-permissions".into());
+        let section = section(t!("Permissions"), cx).debug_selector(|| "page-permissions".into());
         let requested = match state.requested(&one.id, cx) {
             Ok(requested) => requested,
             // With the rest of the manifest it is said below.
             Err(_) if one.installed() => return None,
             Err(error) => {
-                let words = format!("요청하는 권한을 읽을 수 없어요: {error}");
+                let words = t!("Couldn't read the requested permissions: {error}", error);
                 return Some(section.child(div().text_size(text(12.5)).text_color(t.danger).child(words)));
             }
         };
@@ -254,7 +254,7 @@ impl ExtensionPage {
                     .accessibility_label(row.words.clone())
                     .on_click(move |on: &bool, _, cx| store.update(cx, |store, cx| store.allow(&id, &part, *on, cx)));
                 let switch = div().debug_selector(move || selector.clone()).child(switch).into_any_element();
-                let some = if row.id == "http" { "일부 주소만 허락했어요." } else { "일부 경로만 허락했어요." };
+                let some = if row.id == "http" { t!("Only some addresses are allowed.") } else { t!("Only some paths are allowed.") };
                 ext_permissions::row_view("page-", row, partly.then_some(some), Some(switch), cx)
             }))
         } else {
@@ -279,8 +279,8 @@ impl ExtensionPage {
             let forget = Button::new(SharedString::from(name))
                 .debug_selector(move || selector.clone())
                 .xsmall()
-                .label("지우기")
-                .accessibility_label(format!("{origin} 지우기"))
+                .label(t!("Remove"))
+                .accessibility_label(t!("Remove {origin}", origin))
                 .disabled(busy)
                 .on_click(move |_, _, cx| store.update(cx, |store, cx| store.forget_origin(&id, &forgotten, cx)));
             let selector = format!("page-origin-{origin}");
@@ -298,14 +298,14 @@ impl ExtensionPage {
                         .gap(px(2.))
                         .text_size(text(12.))
                         .child(div().font_family(MONO_FONT).child(origin.strip_prefix(baton_ext::origin::TCP).unwrap_or(&origin).to_owned()))
-                        .when(private, |origin| origin.child(div().text_color(t.warn).child("이 컴퓨터나 내부망에 있어도 허락해요."))),
+                        .when(private, |origin| origin.child(div().text_color(t.warn).child(t!("Allowed even on this computer or your local network.")))),
                 )
                 .child(div().flex_none().child(forget))
         });
         let card = div().flex().flex_col().gap(px(10.)).p(px(10.)).border_1().border_color(t.border).rounded(px(8.));
-        let note = "지우면 다음에 요청을 보낼 때 다시 물어봐요. 실행 중인 확장은 다시 시작해요.";
+        let note = t!("If you remove one, you're asked again at the next request. A running extension restarts.");
         Some(
-            section("항상 허락한 주소", cx)
+            section(t!("Always allowed addresses"), cx)
                 .debug_selector(|| "page-origins".into())
                 .child(card.children(rows))
                 .child(div().text_size(text(12.)).text_color(t.muted).child(note)),
@@ -329,12 +329,12 @@ impl ExtensionPage {
         };
         let can = server.can_install && server.blocked.is_none();
         let buttons = match &server.source {
-            ServerSource::Missing => vec![can.then(|| download(button("install", "설치").primary()))],
+            ServerSource::Missing => vec![can.then(|| download(button("install", t!("Install")).primary()))],
             ServerSource::Installed { outdated, .. } => {
                 let (store, extension, server_id) = (self.store.clone(), self.id.clone(), id.clone());
                 vec![
-                    (*outdated && can).then(|| download(button("update", "업데이트").primary())),
-                    Some(button("remove", "삭제").on_click(move |_, _, cx| {
+                    (*outdated && can).then(|| download(button("update", t!("Update")).primary())),
+                    Some(button("remove", t!("Delete")).on_click(move |_, _, cx| {
                         store.update(cx, |store, cx| store.remove_servers(&extension, vec![server_id.clone()], cx))
                     })),
                 ]
@@ -364,13 +364,13 @@ impl ExtensionPage {
         if !one.servers {
             return None;
         }
-        let section = section("언어 서버", cx);
+        let section = section(t!("Language server"), cx);
         if !one.installed() {
-            return Some(section.child(note("설치하면 언어 서버의 상태를 볼 수 있어요.", cx)));
+            return Some(section.child(note(t!("Install to see the status of the language server."), cx)));
         }
         let rows: Vec<_> = self.store.read(cx).servers_of(&one.id).map(|server| self.server(server, cx)).collect();
         if rows.is_empty() {
-            return Some(section.child(note("언어 서버 정보를 읽지 못했어요.", cx)));
+            return Some(section.child(note(t!("Couldn't read the language server's information."), cx)));
         }
         Some(section.children(rows))
     }
@@ -400,12 +400,12 @@ impl ExtensionPage {
         let choose = Button::new("page-choose-theme")
             .debug_selector(|| "page-choose-theme".into())
             .xsmall()
-            .label("테마 고르기")
+            .label(t!("Choose theme"))
             .on_click(move |_, window, cx| settings::open(&frame, SettingsTab::Look, window, cx));
-        Some(section("테마", cx).children(rows).child(div().flex().child(choose)))
+        Some(section(t!("Themes"), cx).children(rows).child(div().flex().child(choose)))
     }
 
-    /// The file icon themes of an installed extension with a preview row and a "사용하기" button.
+    /// The file icon themes of an installed extension with a preview row and a "Use" button.
     fn file_icons(&self, one: &Extension, cx: &App) -> Option<Div> {
         let installed = themes::installed(cx).iter().find(|installed| installed.manifest.id == one.id)?;
         let raw = installed.manifest.contributes.get(FILE_ICONS).and_then(Value::as_array)?;
@@ -429,7 +429,7 @@ impl ExtensionPage {
                 .debug_selector(move || button_selector.clone())
                 .xsmall()
                 .when(!is_chosen, |btn| btn.primary())
-                .label(if is_chosen { "사용 중" } else { "사용하기" })
+                .label(if is_chosen { t!("In use") } else { t!("Use") })
                 .disabled(!enabled || is_chosen)
                 .on_click(move |_, _, cx| file_icons::choose(Some(&select_key), cx));
             div()
@@ -466,7 +466,36 @@ impl ExtensionPage {
                 }))
                 .children(error.map(|err| div().text_size(text(12.)).text_color(t.danger).child(err)))
         });
-        Some(section("파일 아이콘", cx).children(rows))
+        Some(section(t!("File icons"), cx).children(rows))
+    }
+
+    /// The languages of a language pack, each in its own words.
+    fn languages(&self, one: &Extension, cx: &App) -> Option<Div> {
+        let languages = self.store.read(cx).translations(&one.id, cx);
+        if languages.is_empty() {
+            return None;
+        }
+        let t = tokens(cx);
+        let rows = languages.into_iter().map(|language| {
+            let selector = format!("page-language-{}", language.language);
+            div()
+                .debug_selector(move || selector.clone())
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(language.name)
+                .child(div().text_size(text(12.)).text_color(t.muted).child(language.language))
+        });
+        let choose = (one.enabled == Some(true)).then(|| {
+            let frame = self.frame.clone();
+            let button = Button::new("page-choose-language")
+                .debug_selector(|| "page-choose-language".into())
+                .xsmall()
+                .label(t!("Choose language"))
+                .on_click(move |_, window, cx| settings::open(&frame, SettingsTab::Look, window, cx));
+            div().flex().child(button)
+        });
+        Some(section(t!("Languages"), cx).children(rows).children(choose))
     }
 
     /// Code extension status, contributed views/commands, and manifest errors.
@@ -478,7 +507,7 @@ impl ExtensionPage {
             return None;
         }
         let t = tokens(cx);
-        let mut out = section("확장 기능", cx);
+        let mut out = section(t!("Features"), cx);
 
         if let Some(err) = manifest_error {
             return Some(
@@ -493,20 +522,20 @@ impl ExtensionPage {
         }
 
         if !one.installed() {
-            return Some(out.child(note("설치하면 이 확장이 추가하는 화면과 명령을 볼 수 있어요.", cx)));
+            return Some(out.child(note(t!("Install to see the views and commands this extension adds."), cx)));
         }
 
         let enabled = one.enabled == Some(true);
         let state = host.state(&one.id);
         let blocked = host.auto_start_blocked(&one.id);
         let (state_label, state_color, state_error) = if !enabled {
-            ("사용 안 함", t.muted, None)
+            (t!("Disabled"), t.muted, None)
         } else {
             match &state {
-                ExtState::Running => ("실행 중", t.ok, None),
-                ExtState::Starting => ("시작 중…", t.muted, None),
-                ExtState::Idle => ("멈춤", t.muted, None),
-                ExtState::Failed(err) => ("멈춤", t.danger, Some(err.clone())),
+                ExtState::Running => (t!("Running"), t.ok, None),
+                ExtState::Starting => (t!("Starting…"), t.muted, None),
+                ExtState::Idle => (t!("Stopped"), t.muted, None),
+                ExtState::Failed(err) => (t!("Stopped"), t.danger, Some(err.clone())),
             }
         };
         let restart_btn = enabled.then(|| {
@@ -515,7 +544,7 @@ impl ExtensionPage {
             Button::new("page-ext-restart")
                 .debug_selector(|| "page-ext-restart".into())
                 .xsmall()
-                .label("다시 시작")
+                .label(t!("Restart"))
                 .on_click(move |_, _, cx| ext_host.update(cx, |host, cx| host.restart(&id, cx)))
         });
         let servers = host.servers(&one.id).iter().map(|&port| {
@@ -525,8 +554,8 @@ impl ExtensionPage {
             let open = Button::new(SharedString::from(name))
                 .debug_selector(move || selector.clone())
                 .xsmall()
-                .label("열기")
-                .accessibility_label(format!("{address} 열기"))
+                .label(t!("Open"))
+                .accessibility_label(t!("Open {address}", address))
                 .on_click(move |_, _, cx| cx.open_url(&opened));
             div()
                 .debug_selector(move || format!("page-server-{port}"))
@@ -534,7 +563,7 @@ impl ExtensionPage {
                 .items_center()
                 .gap(px(8.))
                 .text_size(text(12.))
-                .child(div().flex_none().text_color(t.muted).child("열린 서버"))
+                .child(div().flex_none().text_color(t.muted).child(t!("Open servers")))
                 .child(div().flex_1().min_w_0().font_family(MONO_FONT).child(address))
                 .child(div().flex_none().child(open))
         });
@@ -558,7 +587,7 @@ impl ExtensionPage {
             )
             .children(state_error.map(|err| div().text_size(text(12.)).text_color(t.danger).child(err)))
             .when(blocked, |card| {
-                card.child(div().text_size(text(11.5)).text_color(t.muted).child("반복해서 중지되어 자동 시작을 멈췄어요."))
+                card.child(div().text_size(text(11.5)).text_color(t.muted).child(t!("Automatic start is off because it kept stopping.")))
             })
             .children(servers);
         out = out.child(status_card);
@@ -571,8 +600,8 @@ impl ExtensionPage {
             if !contrib.views.is_empty() {
                 let rows = contrib.views.iter().map(|view| {
                     let place = match view.place {
-                        Place::Side => "사이드바",
-                        Place::Tab => "탭",
+                        Place::Side => t!("Side bar"),
+                        Place::Tab => t!("Tab"),
                     };
                     div()
                         .flex()
@@ -589,7 +618,7 @@ impl ExtensionPage {
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .child(div().text_size(text(12.)).font_weight(FontWeight::MEDIUM).text_color(t.text_2).child("화면"))
+                        .child(div().text_size(text(12.)).font_weight(FontWeight::MEDIUM).text_color(t.text_2).child(t!("Views")))
                         .children(rows),
                 );
             }
@@ -610,7 +639,7 @@ impl ExtensionPage {
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .child(div().text_size(text(12.)).font_weight(FontWeight::MEDIUM).text_color(t.text_2).child("명령"))
+                        .child(div().text_size(text(12.)).font_weight(FontWeight::MEDIUM).text_color(t.text_2).child(t!("Commands")))
                         .children(rows),
                 );
             }
@@ -626,23 +655,23 @@ impl ExtensionPage {
             return None;
         }
         if logs.is_empty() {
-            return Some(section("기록", cx).child(note("아직 기록이 없어요.", cx)));
+            return Some(section(tc!("extension page", "Log"), cx).child(note(t!("Nothing logged yet."), cx)));
         }
         let t = tokens(cx);
         let button = |name: &'static str, label: &'static str| Button::new(name).debug_selector(move || name.into()).xsmall().label(label);
         let (host, id) = (ext_host.clone(), one.id.clone());
-        let copy = button("page-logs-copy", "복사").on_click(move |_, _, cx| {
+        let copy = button("page-logs-copy", t!("Copy")).on_click(move |_, _, cx| {
             let words = logs_text(&host.read(cx).logs(&id));
             cx.write_to_clipboard(ClipboardItem::new_string(words));
         });
         let id = one.id.clone();
-        let clear = button("page-logs-clear", "지우기")
+        let clear = button("page-logs-clear", t!("Clear"))
             .on_click(move |_, _, cx| ext_host.update(cx, |host, cx| host.clear_logs(&id, cx)));
         let head = div()
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(section_title("기록", cx).flex_1())
+            .child(section_title(tc!("extension page", "Log"), cx).flex_1())
             .child(copy)
             .child(clear);
         let lines = logs.into_iter().map(|entry| {
@@ -730,15 +759,15 @@ impl ExtensionPage {
         if one.author.is_none() && one.license.is_none() && homepage.is_none() && files.is_empty() {
             return div();
         }
-        section("정보", cx)
+        section(t!("Details"), cx)
             .gap(px(0.))
             .text_size(text(12.5))
-            .children(one.author.as_deref().map(|author| row("만든 사람", words(author))))
-            .children(one.license.as_deref().map(|license| row("라이선스", words(license))))
-            .children(homepage.map(|homepage| row("홈페이지", homepage)))
+            .children(one.author.as_deref().map(|author| row(t!("Author"), words(author))))
+            .children(one.license.as_deref().map(|license| row(t!("License"), words(license))))
+            .children(homepage.map(|homepage| row(t!("Homepage"), homepage)))
             .children((!files.is_empty()).then(|| {
                 let list = div().font_family(MONO_FONT).child(files.join(", ")).into_any_element();
-                row("지원 파일", list)
+                row(t!("Supported files"), list)
             }))
     }
 }
@@ -803,9 +832,9 @@ impl Render for ExtensionPage {
             .text_color(t.text);
         let Some(one) = state.extension(&self.id, cx) else {
             let words = match (state.loading(), state.load_error()) {
-                (true, _) => "확장 목록을 불러오는 중이에요…".to_owned(),
+                (true, _) => t!("Loading extensions…").to_owned(),
                 (false, Some(error)) => error.to_owned(),
-                (false, None) => "이 확장을 찾을 수 없어요.".to_owned(),
+                (false, None) => t!("Couldn't find this extension.").to_owned(),
             };
             let words = div().p(px(24.)).text_size(text(13.)).text_color(t.muted).child(words);
             return page.child(words.debug_selector(|| "page-missing".into()));
@@ -870,6 +899,7 @@ impl Render for ExtensionPage {
             .children(self.code_section(&one, cx))
             .children(self.themes(&one, cx))
             .children(self.file_icons(&one, cx))
+            .children(self.languages(&one, cx))
             .children(self.servers(&one, cx))
             .children(self.logs_section(&one, cx))
             .child(self.details(&one, cx));

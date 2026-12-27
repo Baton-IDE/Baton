@@ -305,6 +305,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "baton-i18n",
  "flate2",
  "getrandom 0.4.3",
  "ignore",
@@ -320,6 +321,13 @@ dependencies = [
  "toml 1.2.2+spec-1.1.0",
  "trash",
  "zip",
+]
+
+[[package]]
+name = "baton-i18n"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

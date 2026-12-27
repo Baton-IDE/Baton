@@ -318,7 +318,7 @@ fn a_page_of_the_wrong_form_is_logged_once(cx: &mut TestAppContext) {
     cx.run_until_parked();
     host.read_with(cx, |host, _| {
         let error = host.page("todo-ext", "todos", "").error.unwrap();
-        assert!(error.starts_with("화면의 형식이 맞지 않아요: ") && error.contains("loud"), "{error}");
+        assert!(error.starts_with("The page isn't in the right format: ") && error.contains("loud"), "{error}");
         let logs = host.logs("todo-ext");
         assert_eq!(logs.len(), 1, "{logs:?}");
         assert_eq!(logs[0].text, format!("todos: {error}"));
@@ -361,7 +361,7 @@ fn refresh_throttling_dedupes_in_flight_and_defers_hidden_pages(cx: &mut TestApp
     cx.run_until_parked();
     assert_eq!(api.call_count(), 2);
 
-    // While call 1 is in flight, old page ("버전 1") remains visible.
+    // While call 1 is in flight, old page (version 1) remains visible.
     let snap = host.read_with(cx, |h, _| h.page("todo-ext", "todos", ""));
     assert!(snap.loading);
     assert!(matches!(&snap.page.as_ref().unwrap().body, Body::List { rows, .. } if rows[0].title == "버전 1"));
@@ -466,7 +466,7 @@ fn three_stops_within_five_minutes_block_auto_start_until_manual_restart(cx: &mu
     assert_eq!(api.start_count("todo-ext"), 3, "auto-start must be blocked");
     assert!(out.borrow().as_ref().unwrap().is_err());
 
-    // Pressing "다시 시작" clears the block and starts again.
+    // Pressing "Restart" clears the block and starts again.
     host.update(cx, |h, cx| h.restart("todo-ext", cx));
     cx.run_until_parked();
     assert_eq!(api.start_count("todo-ext"), 4);
@@ -573,7 +573,7 @@ fn requests_are_each_answered_once_and_foreign_views_and_bad_paths_refused(cx: &
     assert!(api.reply_for(13).unwrap().is_ok(), "a toast too many is left out without failing the command");
     host.read_with(cx, |host, _| {
         let logs = host.logs("todo-ext");
-        assert!(logs.last().unwrap().text.starts_with("알림을 너무 자주 보내서"), "{logs:?}");
+        assert!(logs.last().unwrap().text.starts_with("Didn't show a notification because"), "{logs:?}");
     });
     assert!(events.borrow().iter().any(|ev| matches!(ev, ExtHostEvent::Toast { text, tone: Tone::Warn } if text == "TODO 모아보기: 알림 10")));
     clock.advance(Duration::from_secs(11));
@@ -788,7 +788,7 @@ fn a_saved_extension_restarts_with_its_old_page_until_the_new_one_is_there(cx: &
     assert_eq!((h.api.start_count("todo-ext"), h.api.stops.borrow().len()), (2, 1));
     assert_eq!(side(&h, cx), (Some("예전".into()), false), "while it starts");
     // The answer to the run before comes late.
-    h.api.starts.borrow()[0].3.give(Err("확장이 중지됐어요.".into()));
+    h.api.starts.borrow()[0].3.give(Err("The extension stopped.".into()));
     cx.run_until_parked();
     assert_eq!(side(&h, cx), (Some("예전".into()), false));
     started(&h, cx);
@@ -802,7 +802,7 @@ fn a_saved_extension_restarts_with_its_old_page_until_the_new_one_is_there(cx: &
     // Saved again before the last start was over: its answer counts for nothing.
     save(&h, dev_ext(3), cx);
     save(&h, dev_ext(4), cx);
-    h.api.starts.borrow()[2].3.give(Err("확장이 중지됐어요.".into()));
+    h.api.starts.borrow()[2].3.give(Err("The extension stopped.".into()));
     cx.run_until_parked();
     assert_eq!(h.host.read_with(cx, |host, _| host.state("todo-ext")), ExtState::Starting);
     started(&h, cx);

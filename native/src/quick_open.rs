@@ -142,7 +142,7 @@ fn chat_rows(found: &Found, open: &HashSet<String>) -> Vec<Hit> {
     let groups = found.groups.iter().enumerate().flat_map(|(at, group)| {
         let all = open.contains(&group.chat.key);
         let hits = group.hits(all).into_iter().map(move |message| Hit::new(Target::Message(at, message), "", Vec::new()));
-        let more = (!all && group.more() > 0).then(|| Hit::new(Target::More(at), format!("{}개 더", group.more()), Vec::new()));
+        let more = (!all && group.more() > 0).then(|| Hit::new(Target::More(at), t!("{count} more", count = group.more()), Vec::new()));
         std::iter::once(Hit::new(Target::Heading(at), &*group.chat.title, Vec::new())).chain(hits).chain(more)
     });
     groups.collect()
@@ -262,7 +262,7 @@ impl QuickOpen {
         sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
         let chats = sessions.iter().map(|s| (s.key.clone(), s.title.clone())).collect();
 
-        let placeholder = "파일, 대화 검색 · > 명령 · :줄 번호 · @ 심볼 · # 대화 내용";
+        let placeholder = t!("Files, chats · > commands · :line · @ symbols · # messages");
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let subscriptions = [
             cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
@@ -398,7 +398,7 @@ impl QuickOpen {
         }
         let name = name.to_owned();
         let in_chats = (query.trim().chars().count() >= 2)
-            .then(|| Hit::new(Target::SearchChats, format!("지난 대화에서 ‘{}’ 찾기 · #", query.trim()), Vec::new()));
+            .then(|| Hit::new(Target::SearchChats, t!("Search past chats for “{query}” · #", query = query.trim()), Vec::new()));
         let (files, open, chats) = (self.files.clone(), self.open_files.clone(), self.chats.clone());
         self.ranking = Some(cx.spawn_in(window, async move |this, cx| {
             let mut hits = cx.background_spawn(async move { find(&name, &files, &open, &chats) }).await;

@@ -75,7 +75,7 @@ pub trait Api {
 /// The same data in another crate's type. The shapes match, so this only fails on a mistake in them.
 fn convert<T: serde::de::DeserializeOwned>(value: impl serde::Serialize) -> Result<T, HubError> {
     serde_json::to_value(value).and_then(serde_json::from_value).map_err(|error| HubError {
-        message: format!("백엔드의 응답을 읽지 못했어요: {error}"),
+        message: t!("Couldn't read the backend's response: {error}", error),
         auth_required: false,
         auth_methods: None,
     })

@@ -29,11 +29,13 @@ use crate::{
     ext_view::{self, ExtView},
     extension_page::ExtensionPage,
     extensions_panel::{self, ExtensionsView},
+    extensions_store::Installed,
     file_tree::FileTree,
     git_panel::GitPanel,
     history_panel::HistoryPanel,
     import_dialog,
     import_offer,
+    language, language_offer,
     move_in,
     notify,
     panes::{Axis, DragLimits, GroupId, Kind, Rect, SplitPath, Zone},
@@ -128,7 +130,7 @@ pub(super) fn no_chat_view(frame: Entity<Frame>, cx: &App) -> AnyElement {
                 .debug_selector(|| "first-chat".into())
                 .primary()
                 .icon(IconName::Plus)
-                .label("새 대화")
+                .label(t!("New chat"))
                 .on_click(move |_, _, cx| frame.update(cx, |frame, cx| frame.new_chat(None, cx))),
         )
         .into_any_element()
@@ -156,7 +158,7 @@ struct Shell {
     /// Active drag-over drop zone highlight, if any.
     drop_preview: Option<(GroupId, Zone)>,
     panel_head: Entity<PanelHead>,
-    /// The body of the panel's 터미널 tab and that of the others.
+    /// The body of the panel's Terminal tab and that of the others.
     panel: Entity<TerminalPanel>,
     page: Entity<PanelPage>,
     panel_open: bool,
@@ -187,7 +189,7 @@ struct Shell {
     mode: WindowMode,
     auth: Option<(AuthPrompt, DialogId)>,
     ext_dialog: Option<(u64, DialogId)>,
-    _subscriptions: [Subscription; 14],
+    _subscriptions: [Subscription; 16],
 }
 
 impl Shell {
@@ -205,6 +207,7 @@ impl Shell {
         let ext_host = frame.read(cx).ext_host.clone();
         let updates = frame.read(cx).updates.clone();
         let import_offer = frame.read(cx).import_offer.clone();
+        let language_offer = frame.read(cx).language_offer.clone();
         let closing = frame.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             closing.upgrade().is_none_or(|frame| shell_menu::may_discard(&frame, None, window, cx, |cx| cx.quit()))
@@ -233,7 +236,7 @@ impl Shell {
                     if *code == 0 {
                         this.frame.update(cx, |frame, cx| frame.finish_login(tab, cx));
                     } else {
-                        let text = "로그인이 끝나지 않았어요. 터미널에서 Enter를 누르면 다시 시도해요.";
+                        let text = t!("Sign-in didn't finish. Press Enter in the terminal to try again.");
                         toast::push(window, Notification::warning(text), cx);
                     }
                 }
@@ -253,6 +256,10 @@ impl Shell {
             }),
             cx.observe(&updates, |_, _, cx| cx.notify()),
             cx.observe(&import_offer, |_, _, cx| cx.notify()),
+            cx.observe(&language_offer, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&extensions, window, |this, _, Installed(id), window, cx| {
+                language_offer::on_installed(&this.frame, id, window, cx);
+            }),
             cx.subscribe_in(&updates, window, |this, _, event, window, cx| update::on_event(&this.frame, event, window, cx)),
             cx.observe_window_bounds(window, |this, window, cx| {
                 let bounds = window.window_bounds();
@@ -336,7 +343,7 @@ impl Shell {
                     self.frame.update(cx, Frame::show_chat);
                     crate::composer::insert_in_chat(snippet.clone(), cx);
                 } else {
-                    self.frame.update(cx, |_, cx| cx.emit(Problem("채팅을 먼저 열어 주세요.".into())));
+                    self.frame.update(cx, |_, cx| cx.emit(Problem(t!("Open a chat first.").into())));
                 }
             }
             _ => {}
@@ -394,7 +401,7 @@ impl Shell {
                 }
                 ExtDialogKind::Confirm { title, text, ok, danger } => {
                     let full_title = format!("{} · {title}", req.ext_name);
-                    let ok_label = ok.unwrap_or_else(|| "확인".into());
+                    let ok_label = ok.unwrap_or_else(|| t!("OK").into());
                     let host_ok = ext_host.clone();
                     let host_close = ext_host.clone();
                     let shell_close = shell.clone();
@@ -405,7 +412,7 @@ impl Shell {
                             .title(full_title.clone())
                             .confirm()
                             .ok_text(ok_label.clone())
-                            .cancel_text("취소")
+                            .cancel_text(t!("Cancel"))
                             .when(danger, |d| d.ok_variant(ButtonVariant::Danger))
                             .on_ok(move |_, _, cx| {
                                 host_ok.update(cx, |host, cx| host.answer_dialog(request_id, Ok(Value::Bool(true)), cx));
@@ -456,8 +463,8 @@ impl Shell {
                             .title(full_title.clone())
                             .description(div().pt(px(4.)).child(Input::new(&input).focus_bordered(false)))
                             .confirm()
-                            .ok_text("확인")
-                            .cancel_text("취소")
+                            .ok_text(t!("OK"))
+                            .cancel_text(t!("Cancel"))
                             .on_ok(move |_, _, cx| {
                                 let entered = input_ok.read(cx).value().to_string();
                                 host_ok.update(cx, |host, cx| {
@@ -719,7 +726,7 @@ impl Shell {
         };
         let view = auth_view(&prompt, agent.as_ref());
         let actions = AuthActions {
-            login_title: format!("{} 로그인", agent.map_or_else(|| prompt.agent_id.clone(), |agent| agent.name)),
+            login_title: t!("Sign in: {name}", name = agent.map_or_else(|| prompt.agent_id.clone(), |agent| agent.name)),
             agent_id: prompt.agent_id.clone(),
             profile_id: prompt.profile_id.clone(),
             store,
@@ -873,11 +880,11 @@ impl Shell {
         };
         let t = tokens(cx);
         let title: SharedString = match view {
-            SideView::Files => "익스플로러".into(),
-            SideView::Search => "찾기".into(),
-            SideView::Git => "깃".into(),
-            SideView::History => "히스토리".into(),
-            SideView::Extensions => "확장".into(),
+            SideView::Files => t!("Explorer").into(),
+            SideView::Search => t!("Search").into(),
+            SideView::Git => t!("Git").into(),
+            SideView::History => t!("History").into(),
+            SideView::Extensions => t!("Extensions").into(),
             SideView::Extension(id) => self
                 .frame
                 .read(cx)
@@ -1012,21 +1019,21 @@ impl Shell {
         match &self.mode {
             WindowMode::Starting | WindowMode::Panes => div().into_any_element(),
             WindowMode::NoAgent => welcome(
-                "에이전트를 하나 설치해 주세요",
-                "Baton은 이 컴퓨터에 설치된 코딩 에이전트와 대화해요. 아직 찾은 에이전트가 없어요.",
+                t!("Install an agent"),
+                t!("Baton talks to the coding agents installed on this computer. None were found yet."),
             )
-            .child(div().text_color(muted).child("설치한 다음 Baton을 다시 열어 주세요."))
+            .child(div().text_color(muted).child(t!("Install one, then open Baton again.")))
             .into_any_element(),
             &WindowMode::NoFolder { can_import } => welcome(
-                "작업할 폴더를 열어 주세요",
-                "에이전트는 선택한 워크스페이스 안에서 파일을 읽고 수정해요.",
+                t!("Open a folder to work in"),
+                t!("Agents read and edit files inside the folder you choose."),
             )
             .child(
                 Button::new("open-folder")
                     .primary()
                     .mt(px(14.))
                     .icon(IconName::FolderPlus)
-                    .label("폴더 열기")
+                    .label(t!("Open folder"))
                     .on_click({
                         let frame = frame.clone();
                         move |_, _, cx| frame.update(cx, Frame::pick_folder)
@@ -1037,7 +1044,7 @@ impl Shell {
                     Button::new("open-import")
                         .debug_selector(|| "open-import".into())
                         .mt(px(4.))
-                        .label("기존 Baton에서 가져오기")
+                        .label(t!("Import from the previous Baton"))
                         .on_click(move |_, window, cx| import_dialog::open(&frame, window, cx)),
                 )
             })
@@ -1069,7 +1076,8 @@ fn auth_view(prompt: &AuthPrompt, agent: Option<&AgentInfo>) -> AuthView {
     let message = prompt.message.clone();
     let mut view = AuthView { message, note: String::new(), logins: Vec::new(), retry: false };
     // The same prompt also reports other failures.
-    if prompt.methods.is_empty() && !prompt.message.contains("로그인") {
+    let about_sign_in = prompt.message == baton_i18n::text(crate::store::SIGN_IN);
+    if prompt.methods.is_empty() && !about_sign_in {
         return view;
     }
     view.retry = true;
@@ -1077,12 +1085,12 @@ fn auth_view(prompt: &AuthPrompt, agent: Option<&AgentInfo>) -> AuthView {
     view.logins = terminal
         .filter_map(|method| {
             let args = Some(method.args.clone()?);
-            Some(LoginChoice { label: format!("{} 로그인", method.name), tip: method.description.clone(), args })
+            Some(LoginChoice { label: t!("Sign in: {name}", name = method.name), tip: method.description.clone(), args })
         })
         .collect();
     if let Some(agent) = agent.filter(|_| view.logins.is_empty()) {
         if agent.can_login {
-            view.logins.push(LoginChoice { label: "로그인".into(), tip: None, args: None });
+            view.logins.push(LoginChoice { label: t!("Sign in").into(), tip: None, args: None });
             view.note = agent.login_note.clone();
         } else {
             view.note = agent.login_hint.clone();
@@ -1130,14 +1138,14 @@ impl AuthActions {
             Button::new("auth-retry")
                 .debug_selector(|| "auth-retry".into())
                 .primary()
-                .label("다시 시도")
+                .label(t!("Try again"))
                 .on_click(move |_, window, cx| {
                     window.close_dialog(cx);
                     frame.update(cx, |frame, cx| frame.retry(agent.clone(), profile.clone(), cx));
                 })
         });
         let store = self.store.clone();
-        let close = Button::new("auth-close").debug_selector(|| "auth-close".into()).label("닫기").on_click(
+        let close = Button::new("auth-close").debug_selector(|| "auth-close".into()).label(t!("Close")).on_click(
             move |_, window, cx| {
                 window.close_dialog(cx);
                 store.update(cx, |store, cx| store.dismiss_auth(cx));
@@ -1207,6 +1215,7 @@ impl Render for Shell {
                                     .relative()
                                     .gap(GAP)
                                     .children(update::card(&self.frame, cx))
+                                    .children(language_offer::card(&self.frame, cx))
                                     .children(import_offer::card(&self.frame, cx).filter(|_| !blocked))
                                     .child(center)
                                     .when(panel, |d| {
@@ -1244,8 +1253,12 @@ fn demo_args(args: impl IntoIterator<Item = String>) -> Option<Option<String>> {
 
 pub fn run() {
     let demo = demo_args(std::env::args());
+    // The demo leaves the user's own settings alone.
+    if demo.is_none() || std::env::var_os(baton_bridge::HOME_ENV).is_some() {
+        language::install();
+    }
     let fail = |error| -> ! {
-        eprintln!("백엔드를 시작할 수 없어요: {error}");
+        eprintln!("Couldn't start the backend: {error}");
         exit(1)
     };
     let (backend, writer, prefs) = if demo.is_some() {
@@ -1263,7 +1276,7 @@ pub fn run() {
     };
     gpui_platform::application().with_assets(ShellAssets).run(move |cx: &mut App| {
         gpui_component::init(cx);
-        crate::korean::install();
+        crate::component_texts::install();
         theme::register_fonts(cx);
         cx.set_app_identity(edition::APP_ID, edition::APP_NAME);
         let terminals = backend.as_ref().map(|(backend, _)| backend.terminals());
@@ -1287,6 +1300,9 @@ pub fn run() {
             crate::lsp::start(servers, work.clone(), &frame, cx);
         }
         if let Some((ext_api, ext_rx)) = ext {
+            if let Some(pack) = language::file() {
+                ext_api.set_language_pack(pack.to_owned());
+            }
             let ext_host = frame.read(cx).ext_host.clone();
             ext_host.update(cx, |host, cx| host.connect(Rc::new(ext_api), work.clone(), ext_rx, cx));
         }
@@ -1315,7 +1331,8 @@ pub fn run() {
             crate::dev_script::run(scripted, window, cx);
             theme::apply(window, cx);
             window.observe_window_appearance(theme::apply).detach();
-            move_in::with_window(&frame, window, cx);
+            let moved = move_in::with_window(&frame, window, cx);
+            language_offer::start(&frame, moved, sys_locale::get_locale(), cx);
             let shell = cx.new(|cx| Shell::new(frame, window, cx));
             cx.new(|cx| Root::new(shell, window, cx))
         })
@@ -1628,7 +1645,7 @@ mod tests {
         let (code, count) = (app.code(cx), changed.clone());
         let _subscription = cx.update(|_, cx| {
             cx.subscribe(&code, move |_, event: &CodeEvent, _| {
-                if matches!(event, CodeEvent::DiskChanged { folder } if folder == "/예시/baton") {
+                if matches!(event, CodeEvent::DiskChanged { folder } if folder == "/example/baton") {
                     count.set(count.get() + 1);
                 }
             })
@@ -1753,7 +1770,7 @@ mod tests {
     /// An agent with its own login command.
     fn with_login_command(name: &str) -> AgentInfo {
         let mut agent = shell_demo::agent("codex", name, true);
-        (agent.can_login, agent.login_hint, agent.login_note) = (true, "힌트".into(), "안내".into());
+        (agent.can_login, agent.login_hint, agent.login_note) = (true, "Hint".into(), "안내".into());
         agent
     }
 
@@ -1761,20 +1778,20 @@ mod tests {
     fn the_login_dialog_offers_what_the_agent_can_do() {
         let labels = |view: &AuthView| view.logins.iter().map(|l| l.label.clone()).collect::<Vec<_>>();
         let methods = vec![method("ChatGPT", "terminal", Some("login")), method("API 키", "env_var", None)];
-        let view = auth_view(&prompt("로그인이 필요해요.", methods), Some(&with_login_command("Codex")));
-        assert_eq!((labels(&view), view.note.as_str(), view.retry), (vec!["ChatGPT 로그인".to_owned()], "", true));
+        let view = auth_view(&prompt(crate::store::SIGN_IN, methods), Some(&with_login_command("Codex")));
+        assert_eq!((labels(&view), view.note.as_str(), view.retry), (vec!["Sign in: ChatGPT".to_owned()], "", true));
         assert_eq!(view.logins[0].args, Some(vec!["login".to_owned()]));
         assert_eq!(view.logins[0].tip.as_deref(), Some("ChatGPT로 로그인해요"));
 
-        let asked = prompt("로그인이 필요해요.", vec![method("API 키", "env_var", None)]);
+        let asked = prompt(crate::store::SIGN_IN, vec![method("API 키", "env_var", None)]);
         let view = auth_view(&asked, Some(&with_login_command("Codex")));
-        assert_eq!((labels(&view), view.note.as_str()), (vec!["로그인".to_owned()], "안내"));
+        assert_eq!((labels(&view), view.note.as_str()), (vec!["Sign in".to_owned()], "안내"));
         assert_eq!(view.logins[0].args, None);
 
         let mut agent = with_login_command("Codex");
         agent.can_login = false;
         let view = auth_view(&asked, Some(&agent));
-        assert_eq!((labels(&view), view.note.as_str(), view.retry), (vec![], "힌트", true));
+        assert_eq!((labels(&view), view.note.as_str(), view.retry), (vec![], "Hint", true));
 
         let view = auth_view(&prompt("작업 폴더를 찾을 수 없어요: /a", vec![]), Some(&agent));
         assert_eq!((labels(&view), view.note.as_str(), view.retry), (vec![], "", false));
@@ -1789,7 +1806,7 @@ mod tests {
         };
 
         let methods = vec![method("ChatGPT", "terminal", Some("login")), method("키", "terminal", Some("key"))];
-        app.apply(Action::AuthPrompt { prompt: Some(prompt("로그인이 필요해요.", methods)) }, cx);
+        app.apply(Action::AuthPrompt { prompt: Some(prompt(crate::store::SIGN_IN, methods)) }, cx);
         assert!(has_dialog(cx));
         assert_eq!(drawn(cx), [true, true, true, true]);
         app.apply(Action::AuthPrompt { prompt: None }, cx);
@@ -1930,7 +1947,7 @@ mod tests {
         assert_eq!(tab(cx), PanelTab::Logs);
 
         let login = LoginRequest { agent_id: "codex".into(), profile_id: "default".into(), args: None };
-        app.frame.update(cx, |frame, cx| frame.login(login, "로그인".into(), cx));
+        app.frame.update(cx, |frame, cx| frame.login(login, "Sign in".into(), cx));
         cx.run_until_parked();
         assert_eq!((tab(cx), app.terminals(cx).len()), (PanelTab::Terminal, 1));
     }
@@ -1967,7 +1984,7 @@ mod tests {
         let saved = Saved { panel_open: true, ..Saved::default() };
         let (app, cx) = show_sample(saved, cx);
         app.click("new-terminal", MouseButton::Left, cx);
-        // The first entry that can be chosen is 닫기.
+        // The first entry that can be chosen is Close.
         app.click("terminal-tab-0", MouseButton::Right, cx);
         cx.simulate_keystrokes("down enter");
         cx.run_until_parked();
@@ -1976,7 +1993,7 @@ mod tests {
         let label = |cx: &mut VisualTestContext| app.terminals(cx)[0].read_with(cx, |tab, _| tab.label());
         let rename = |cx: &mut VisualTestContext| {
             app.click("terminal-tab-0", MouseButton::Right, cx);
-            // Up from the top wraps: 지우기, then 이름 바꾸기….
+            // Up from the top wraps: Clear, then Rename….
             cx.simulate_keystrokes("up up enter");
             cx.run_until_parked();
         };
@@ -2013,7 +2030,7 @@ mod tests {
         let (app, cx) = show_sample(saved, cx);
         assert_eq!(app.terminals(cx).len(), 1, "a restored panel has a shell");
         let first = app.folder(cx);
-        app.apply(Action::WorkspaceSelect { path: "/예시/website".into() }, cx);
+        app.apply(Action::WorkspaceSelect { path: "/example/website".into() }, cx);
         assert_eq!(app.terminals(cx).len(), 1);
         app.apply(Action::WorkspaceSelect { path: first.clone() }, cx);
         assert_eq!(app.terminals(cx).len(), 1, "and it is still there");
@@ -2118,7 +2135,7 @@ mod tests {
     ) -> (Opened, Rc<FakeTerm>, &'a mut VisualTestContext) {
         let (app, shells, cx) = open_with_backend(api, Saved::default(), cx);
         let methods = vec![method("ChatGPT", "terminal", Some("login"))];
-        app.apply(Action::AuthPrompt { prompt: Some(prompt("로그인이 필요해요.", methods)) }, cx);
+        app.apply(Action::AuthPrompt { prompt: Some(prompt(crate::store::SIGN_IN, methods)) }, cx);
         app.click("auth-login-0", MouseButton::Left, cx);
         assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
         assert!(shells.calls.borrow()[0].ends_with(r#"login codex Some(["login"])"#));
@@ -2135,7 +2152,7 @@ mod tests {
         let (app, shells, cx) = start_login(&api, cx);
         let tabs = app.terminals(cx);
         assert_eq!(tabs.len(), 1);
-        assert_eq!(tabs[0].read_with(cx, |tab, _| tab.label()), "codex 로그인");
+        assert_eq!(tabs[0].read_with(cx, |tab, _| tab.label()), "Sign in: codex");
         assert_eq!(app.focus(cx), (false, true));
         assert!(api.calls.borrow().is_empty());
 
@@ -2193,7 +2210,7 @@ mod tests {
         let saved = writer.load();
         std::fs::remove_dir_all(&dir).unwrap();
         let expected = vec!["codex:2".to_owned(), "claude:4".to_owned()];
-        assert_eq!(saved.tabs, BTreeMap::from([("/예시/baton".to_owned(), expected)]));
+        assert_eq!(saved.tabs, BTreeMap::from([("/example/baton".to_owned(), expected)]));
     }
 
     #[test]
@@ -2206,12 +2223,12 @@ mod tests {
 
     fn recent_menu_state(cx: &App) -> (bool, Vec<String>) {
         let menus = cx.get_menus().unwrap_or_default();
-        let file = menus.iter().find(|menu| menu.name.as_ref() == "파일").expect("파일 menu");
+        let file = menus.iter().find(|menu| menu.name.as_ref() == "File").expect("파일 menu");
         let recent = file
             .items
             .iter()
             .find_map(|item| match item {
-                OwnedMenuItem::Submenu(sub) if sub.name.as_ref() == "최근 폴더 열기" => Some(sub),
+                OwnedMenuItem::Submenu(sub) if sub.name.as_ref() == "Open recent" => Some(sub),
                 _ => None,
             })
             .expect("최근 폴더 열기 submenu");
@@ -2240,21 +2257,21 @@ mod tests {
         cx.update(|_, cx| {
             assert_eq!(
                 crate::recent_folders::read(cx),
-                Some(vec!["/예시/baton".into(), "/예시/website".into()])
+                Some(vec!["/example/baton".into(), "/example/website".into()])
             );
-            assert_eq!(recent_menu_state(cx), (false, vec!["website".into(), "최근 기록 지우기".into()]));
+            assert_eq!(recent_menu_state(cx), (false, vec!["website".into(), "Clear recent folders".into()]));
         });
 
         // Choosing an already-open folder switches to it and moves it to the front.
-        cx.dispatch_action(shell_menu::OpenRecentFolder { path: "/예시/website".into() });
+        cx.dispatch_action(shell_menu::OpenRecentFolder { path: "/example/website".into() });
         cx.run_until_parked();
-        assert_eq!(app.folder(cx), "/예시/website");
+        assert_eq!(app.folder(cx), "/example/website");
         cx.update(|_, cx| {
             assert_eq!(
                 crate::recent_folders::read(cx),
-                Some(vec!["/예시/website".into(), "/예시/baton".into()])
+                Some(vec!["/example/website".into(), "/example/baton".into()])
             );
-            assert_eq!(recent_menu_state(cx), (false, vec!["baton".into(), "최근 기록 지우기".into()]));
+            assert_eq!(recent_menu_state(cx), (false, vec!["baton".into(), "Clear recent folders".into()]));
         });
 
         // Clearing writes [] and disables the submenu without re-adding open folders.
@@ -2284,7 +2301,7 @@ mod tests {
 
         cx.update(|cx| {
             Prefs::load(prefs_path, cx);
-            crate::recent_folders::write(&[existing_path.clone(), missing_path.clone(), "/예시/baton".into()], cx);
+            crate::recent_folders::write(&[existing_path.clone(), missing_path.clone(), "/example/baton".into()], cx);
         });
 
         let store = cx.new(|_| Store::offline(sample()));
@@ -2318,10 +2335,10 @@ mod tests {
     #[gpui::test]
     fn folder_menu_shows_recent_submenu_only_when_populated(cx: &mut TestAppContext) {
         let (app, cx) = open(AppState::new(), cx);
-        cx.update(|_, cx| crate::recent_folders::write(&["/예시/baton".into(), "/예시/website".into()], cx));
+        cx.update(|_, cx| crate::recent_folders::write(&["/example/baton".into(), "/example/website".into()], cx));
         cx.run_until_parked();
 
-        // When populated, "최근 폴더 열기" is the last item and opens a submenu containing "최근 기록 지우기".
+        // When populated, "Open recent" is the last item and opens a submenu containing "Clear recent folders".
         app.click("folders", MouseButton::Left, cx);
         let parent_menu = cx.update(|window, cx| window.focused(cx));
         cx.simulate_keystrokes("up right");
@@ -2332,7 +2349,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(crate::recent_folders::read(cx), Some(Vec::new())));
 
-        // When empty, "최근 폴더 열기" is a plain disabled item and does not open a submenu.
+        // When empty, "Open recent" is a plain disabled item and does not open a submenu.
         app.click("folders", MouseButton::Left, cx);
         let parent_menu = cx.update(|window, cx| window.focused(cx));
         cx.simulate_keystrokes("up right");
@@ -2396,7 +2413,7 @@ mod tests {
         let store = cx.new(|_| Store::offline(sample()));
         let (app, cx) = show_with(store, Saved::default(), true, cx);
         let bar = app.shell.read_with(cx, |shell, cx| shell.title.read(cx).menu_bar().expect("menu bar"));
-        // 도움말 is the last menu (index 5); its last item is 정보 (OpenAbout).
+        // Help is the last menu (index 5); its last item is About (OpenAbout).
         app.click("menu-5", MouseButton::Left, cx);
         assert_eq!(bar.read_with(cx, |bar, _| bar.open_index()), Some(5));
         cx.simulate_keystrokes("up enter");
@@ -2411,11 +2428,12 @@ mod tests {
         let store = cx.new(|_| Store::offline(sample()));
         let (_, cx) = show_with(store, Saved::default(), true, cx);
 
-        cx.simulate_resize(size(px(1280.), px(820.)));
+        // Wide enough for the menu names as the test platform measures them, which is wider than real fonts.
+        cx.simulate_resize(size(px(1400.), px(820.)));
         cx.run_until_parked();
         let center = cx.debug_bounds("title-center").expect("title-center");
-        let diff = (f32::from(center.center().x) - 640.).abs();
-        assert!(diff <= 2., "expected centered at 640, got {} (bounds {center:?})", center.center().x);
+        let diff = (f32::from(center.center().x) - 700.).abs();
+        assert!(diff <= 2., "expected centered at 700, got {} (bounds {center:?})", center.center().x);
         for i in 0..6 {
             let selector: &'static str = format!("menu-{i}").leak();
             assert!(cx.debug_bounds(selector).is_some(), "missing {selector}");
@@ -2544,33 +2562,33 @@ mod tests {
         assert_eq!(app.content(cx), Content::Doc(Doc::diff("c.rs", false)));
         assert_eq!(active(cx), ["diff-c.rs"]);
 
-        // File tabs: "왼쪽 닫기" is disabled on doc-a.rs even with chats to its left,
-        // so down down down hits "오른쪽 닫기".
+        // File tabs: "Close to the left" is disabled on doc-a.rs even with chats to its left,
+        // so down down down hits "Close to the right".
         tab_menu_pick(&app, "doc-a.rs", "down down down enter", cx);
         assert_eq!(ids(cx), ["tab-codex:2", "tab-antigravity:3", "tab-claude:4", "doc-a.rs"]);
         assert_eq!(app.content(cx), Content::Doc(Doc::file("a.rs")));
 
-        // Reopen docs: test "닫기", "다른 탭 모두 닫기", "왼쪽 닫기", and "모두 닫기".
+        // Reopen docs: test "Close", "Close other tabs", "Close to the left", and "Close all".
         open_all_docs(cx);
         tab_menu_pick(&app, "doc-b.rs", "down enter", cx);
         assert_eq!(ids(cx), ["tab-codex:2", "tab-antigravity:3", "tab-claude:4", "doc-a.rs", "diff-c.rs"]);
         open_all_docs(cx);
-        // "다른 탭 모두 닫기" on doc-a.rs while diff-c.rs is in front keeps and shows doc-a.rs.
+        // "Close other tabs" on doc-a.rs while diff-c.rs is in front keeps and shows doc-a.rs.
         tab_menu_pick(&app, "doc-a.rs", "down down enter", cx);
         assert_eq!(ids(cx), ["tab-codex:2", "tab-antigravity:3", "tab-claude:4", "doc-a.rs"]);
         assert_eq!(app.content(cx), Content::Doc(Doc::file("a.rs")));
         open_all_docs(cx);
-        // "왼쪽 닫기" is the 3rd enabled item on diff-c.rs.
+        // "Close to the left" is the 3rd enabled item on diff-c.rs.
         tab_menu_pick(&app, "diff-c.rs", "down down down enter", cx);
         assert_eq!(ids(cx), ["tab-codex:2", "tab-antigravity:3", "tab-claude:4", "diff-c.rs"]);
-        // Single file tab: only "닫기" and "모두 닫기" are enabled among close items, so down down hits "모두 닫기".
+        // Single file tab: only "Close" and "Close all" are enabled among close items, so down down hits "Close all".
         tab_menu_pick(&app, "diff-c.rs", "down down enter", cx);
         assert_eq!(ids(cx), ["tab-codex:2", "tab-antigravity:3", "tab-claude:4"]);
         assert_eq!(app.content(cx), Content::Chat("claude:4".into()));
 
         // Conversation tabs while files stay open beside them.
         open_all_docs(cx);
-        // "왼쪽 닫기" is the 3rd enabled item on tab-claude:4.
+        // "Close to the left" is the 3rd enabled item on tab-claude:4.
         tab_menu_pick(&app, "tab-claude:4", "down down down enter", cx);
         assert_eq!(ids(cx), ["tab-claude:4", "doc-a.rs", "doc-b.rs", "diff-c.rs"]);
         assert_eq!(app.content(cx), Content::Doc(Doc::diff("c.rs", false)));
@@ -2579,20 +2597,20 @@ mod tests {
         open_all_chats(cx);
         assert_eq!(ids(cx), ["tab-codex:2", "tab-antigravity:3", "tab-claude:4", "doc-a.rs", "doc-b.rs", "diff-c.rs"]);
         app.click("tab-codex:2", MouseButton::Left, cx);
-        // "오른쪽 닫기" on tab-codex:2 keeps all docs.
+        // "Close to the right" on tab-codex:2 keeps all docs.
         tab_menu_pick(&app, "tab-codex:2", "down down down enter", cx);
         assert_eq!(ids(cx), ["tab-codex:2", "doc-a.rs", "doc-b.rs", "diff-c.rs"]);
         assert_eq!(app.content(cx), Content::Chat("codex:2".into()));
 
         open_all_chats(cx);
-        // "닫기" on middle chat.
+        // "Close" on middle chat.
         tab_menu_pick(&app, "tab-antigravity:3", "down enter", cx);
         assert_eq!(ids(cx), ["tab-codex:2", "tab-claude:4", "doc-a.rs", "doc-b.rs", "diff-c.rs"]);
-        // "다른 탭 모두 닫기" on tab-claude:4 while tab-codex:2 is shown switches active chat to claude:4.
+        // "Close other tabs" on tab-claude:4 while tab-codex:2 is shown switches active chat to claude:4.
         tab_menu_pick(&app, "tab-claude:4", "down down enter", cx);
         assert_eq!(ids(cx), ["tab-claude:4", "doc-a.rs", "doc-b.rs", "diff-c.rs"]);
         assert_eq!(app.content(cx), Content::Chat("claude:4".into()));
-        // Single chat tab with docs open: down down hits "모두 닫기", leaving docs untouched.
+        // Single chat tab with docs open: down down hits "Close all", leaving docs untouched.
         tab_menu_pick(&app, "tab-claude:4", "down down enter", cx);
         assert_eq!(ids(cx), ["doc-a.rs", "doc-b.rs", "diff-c.rs"]);
         assert!(app.tabs(cx).is_empty());
@@ -2676,7 +2694,7 @@ mod tests {
         assert_eq!(ids(cx), ["tab-codex:2", "tab-antigravity:3", "tab-claude:4", "doc-a.rs", "doc-c.rs", "doc-b.rs"]);
         assert_eq!(active(cx), ["doc-c.rs"]);
 
-        // A plain click still opens a tab, and "왼쪽 닫기" follows the new order.
+        // A plain click still opens a tab, and "Close to the left" follows the new order.
         app.click("tab-antigravity:3", MouseButton::Left, cx);
         assert_eq!(active(cx), ["tab-antigravity:3"]);
         assert_eq!(app.content(cx), Content::Chat("antigravity:3".into()));
@@ -2795,7 +2813,7 @@ mod tests {
         assert_eq!(app.content(cx), Content::Chat(keys[0].clone()));
 
         api.calls.borrow_mut().clear();
-        // Close tabs 1..=3 in one step by choosing "왼쪽 닫기" on tab 4.
+        // Close tabs 1..=3 in one step by choosing "Close to the left" on tab 4.
         tab_menu_pick(&app, "tab-claude:4", "down down down enter", cx);
         assert_eq!(app.tabs(cx), [keys[3].clone()]);
         assert_eq!(app.content(cx), Content::Chat(keys[3].clone()));
@@ -2821,7 +2839,7 @@ mod tests {
             cx.run_until_parked();
         };
 
-        // Single edited dirty file via context menu "닫기" uses CodeEvent::AskClose.
+        // Single edited dirty file via context menu "Close" uses CodeEvent::AskClose.
         app.open_file("a.rs", cx);
         cx.simulate_input("x");
         cx.run_until_parked();
@@ -2836,7 +2854,7 @@ mod tests {
         settle(cx);
         assert!(paths(cx).is_empty());
 
-        // Several files: [dirty_a, clean_b, dirty_c, clean_d], front = dirty_a, "왼쪽 닫기" on clean_d.
+        // Several files: [dirty_a, clean_b, dirty_c, clean_d], front = dirty_a, "Close to the left" on clean_d.
         for name in ["a.rs", "b.rs", "c.rs", "d.rs"] {
             app.open_file(name, cx);
         }
@@ -2873,7 +2891,7 @@ mod tests {
         assert_eq!(paths(cx), ["d.rs"]);
         assert_eq!(app.content(cx), Content::Doc(Doc::file("d.rs")));
 
-        // [dirty_a, clean_b] + "모두 닫기" closes clean_b at once and asks once for dirty_a.
+        // [dirty_a, clean_b] + "Close all" closes clean_b at once and asks once for dirty_a.
         app.open_file("a.rs", cx);
         app.open_file("b.rs", cx);
         app.code(cx).update(cx, |code, cx| {
@@ -2881,7 +2899,7 @@ mod tests {
             code.set_dirty(folder.path(), &Doc::file("a.rs"), true, cx);
         });
         cx.run_until_parked();
-        // On doc-b.rs ("오른쪽 닫기" disabled), "모두 닫기" is 4th enabled item.
+        // On doc-b.rs ("Close to the right" disabled), "Close all" is 4th enabled item.
         tab_menu_pick(&app, "doc-b.rs", "down down down down enter", cx);
         assert_eq!(paths(cx), ["a.rs"]);
         assert!(app.frame.read_with(cx, |frame, _| frame.asking));

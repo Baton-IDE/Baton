@@ -109,6 +109,16 @@ impl Drop for HostHarness {
 }
 
 #[test]
+fn without_a_language_pack_scripts_see_english() {
+    let mut host = HostHarness::spawn();
+    let script = "try { baton.language = 'ko'; } catch {} console.log(baton.language);";
+    host.send(&ToHost::Start { ext: "demo".into(), script: script.into(), folder: None });
+    let (log, _) = host.recv_matching(Duration::from_secs(5), |msg| matches!(msg, ToApp::Log { .. }));
+    assert!(matches!(log, ToApp::Log { text, .. } if text == "en"));
+    host.close_and_wait();
+}
+
+#[test]
 fn start_view_command_timer_and_toast_round_trip() {
     let mut host = HostHarness::spawn();
     let script = r#"

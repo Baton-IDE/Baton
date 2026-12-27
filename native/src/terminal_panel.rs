@@ -1,4 +1,4 @@
-//! The 터미널 tab of the bottom panel: the open folder's terminals under a row of tabs.
+//! The Terminal tab of the bottom panel: the open folder's terminals under a row of tabs.
 //!
 //! [`TerminalPanel`] shows the active terminal; [`TerminalTabs`] is the row of tabs. The window places
 //! them side by side as cached views: nested in the panel, the row would be redrawn with it. The
@@ -120,13 +120,13 @@ impl TerminalPanel {
             .border_color(t.border)
             .bg(t.surface_2)
             .text_size(text(12.))
-            .child(div().min_w_0().truncate().child("로그인을 마쳤으면 대화를 시작해 주세요."))
+            .child(div().min_w_0().truncate().child(t!("Once you've signed in, start a chat.")))
             .child(
                 Button::new("start-chat")
                     .debug_selector(|| "start-chat".into())
                     .primary()
                     .small()
-                    .label("대화 시작")
+                    .label(t!("Start chat"))
                     .on_click(move |_, _, cx| frame.update(cx, |frame, cx| frame.finish_login(&terminal, cx))),
             )
     }
@@ -142,13 +142,13 @@ impl TerminalPanel {
                 .items_center()
                 .justify_center()
                 .gap(px(12.))
-                .child(div().text_color(muted).child("열린 터미널이 없어요."))
+                .child(div().text_color(muted).child(t!("No open terminals.")))
                 .child(
                     Button::new("first-terminal")
                         .debug_selector(|| "first-terminal".into())
                         .primary()
                         .icon(IconName::Plus)
-                        .label("새 터미널")
+                        .label(t!("New terminal"))
                         .on_click(move |_, window, cx| {
                             frame.update(cx, Frame::new_terminal);
                             let _ = panel.update(cx, |panel, cx| panel.focus(window, cx));
@@ -313,12 +313,12 @@ impl TerminalTabs {
             let (tabs, doomed) = (tabs.clone(), doomed.clone());
             dialog
                 .centered()
-                .title("터미널 닫기")
-                .description(format!("실행 중인 터미널 {running}개를 닫을까요?"))
+                .title(t!("Close terminal"))
+                .description(tn!(running, "Close {n} running terminal?", "Close {n} running terminals?"))
                 .confirm()
-                .ok_text("닫기")
+                .ok_text(t!("Close"))
                 .ok_variant(ButtonVariant::Danger)
-                .cancel_text("취소")
+                .cancel_text(t!("Cancel"))
                 .on_ok(move |_, window, cx| {
                     let _ = tabs.update(cx, |tabs, cx| tabs.close_now(&doomed, window, cx));
                     true
@@ -419,14 +419,14 @@ impl TerminalTabs {
         let len = self.tabs.len();
         let status_tip = if tab.is_run {
             if tab.running {
-                Some("실행 중")
+                Some(t!("Running"))
             } else if tab.ended {
-                Some("실행이 끝났어요")
+                Some(t!("Finished"))
             } else {
                 None
             }
         } else if tab.ended {
-            Some("셸이 종료됐어요")
+            Some(t!("Shell exited"))
         } else {
             None
         };
@@ -467,7 +467,7 @@ impl TerminalTabs {
                 div()
                     .id("close")
                     .debug_selector(|| format!("close-{group}"))
-                    .aria_label(format!("{} 닫기", tab.label))
+                    .aria_label(t!("Close {name}", name = tab.label))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -477,7 +477,7 @@ impl TerminalTabs {
                     .text_color(t.muted)
                     .when(!tab.active, |d| d.invisible().group_hover(group.clone(), |style| style.visible()))
                     .hover(|style| style.bg(t.hover).text_color(t.text))
-                    .tooltip(tip("닫기"))
+                    .tooltip(tip(t!("Close")))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.close(at, Close::One, window, cx);
@@ -492,11 +492,11 @@ impl TerminalTabs {
 
 fn tab_menu(menu: PopupMenu, tabs: &Entity<TerminalTabs>, terminal: &Entity<Terminal>, at: usize, len: usize) -> PopupMenu {
     let entries = [
-        ("닫기", Close::One),
-        ("다른 터미널 모두 닫기", Close::Others),
-        ("왼쪽 닫기", Close::Left),
-        ("오른쪽 닫기", Close::Right),
-        ("모두 닫기", Close::All),
+        (t!("Close"), Close::One),
+        (t!("Close other terminals"), Close::Others),
+        (t!("Close to the left"), Close::Left),
+        (t!("Close to the right"), Close::Right),
+        (t!("Close all"), Close::All),
     ];
     let menu = entries.into_iter().fold(menu, |menu, (label, what)| {
         let tabs = tabs.clone();
@@ -505,10 +505,10 @@ fn tab_menu(menu: PopupMenu, tabs: &Entity<TerminalTabs>, terminal: &Entity<Term
     });
     let (tabs, renamed, cleared) = (tabs.clone(), terminal.clone(), terminal.clone());
     menu.separator()
-        .item(PopupMenuItem::new("이름 바꾸기…").on_click(move |_, window, cx| {
+        .item(PopupMenuItem::new(t!("Rename…")).on_click(move |_, window, cx| {
             tabs.update(cx, |tabs, cx| tabs.rename(renamed.clone(), window, cx));
         }))
-        .item(PopupMenuItem::new("지우기").on_click(move |_, _, cx| cleared.update(cx, Terminal::clear)))
+        .item(PopupMenuItem::new(t!("Clear")).on_click(move |_, _, cx| cleared.update(cx, Terminal::clear)))
 }
 
 impl Render for TerminalTabs {
@@ -522,7 +522,7 @@ impl Render for TerminalTabs {
             .rounded(px(5.))
             .ml(px(6.))
             .cursor_pointer()
-            .named("새 터미널")
+            .named(t!("New terminal"))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.frame.update(cx, Frame::new_terminal);
                 this.focus_terminal(window, cx);

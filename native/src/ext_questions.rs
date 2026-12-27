@@ -53,8 +53,8 @@ fn address(id: &'static str, origin: SharedString, cx: &App) -> impl IntoElement
 /// What the extension wants, and the address as it is shown.
 fn origin_words(name: &str, origin: &str) -> (SharedString, SharedString) {
     match origin.strip_prefix(origin::TCP) {
-        Some(server) => (format!("‘{name}’ 확장이 이 서버에 직접 연결하려고 해요").into(), server.to_owned().into()),
-        None => (format!("‘{name}’ 확장이 이 주소로 요청을 보내려고 해요").into(), origin.to_owned().into()),
+        Some(server) => (t!("“{name}” wants to connect directly to this server", name).into(), server.to_owned().into()),
+        None => (t!("“{name}” wants to send requests to this address", name).into(), origin.to_owned().into()),
     }
 }
 
@@ -78,9 +78,9 @@ pub fn open_origin(
         };
         // The focus starts on the first one.
         let footer = DialogFooter::new()
-            .child(answer("origin-deny", "거절", || Answer::Deny))
-            .child(answer("origin-once", "이번만", || Answer::Once))
-            .child(answer("origin-always", "항상 허락", || Answer::Always));
+            .child(answer("origin-deny", t!("Deny"), || Answer::Deny))
+            .child(answer("origin-once", t!("Just once"), || Answer::Once))
+            .child(answer("origin-always", t!("Always allow"), || Answer::Always));
         let warning = private.then(|| {
             div()
                 .debug_selector(|| "origin-private".into())
@@ -90,10 +90,10 @@ pub fn open_origin(
                 .text_color(t.warn)
                 .child(div().flex_none().h(text(18.)).flex().items_center().child(Icon::new(IconName::TriangleAlert).size(px(14.))))
                 .child(div().flex_1().min_w_0().line_height(text(18.)).child(
-                    "인터넷이 아니라 이 컴퓨터나 내부망(집, 회사)의 주소예요. 무엇인지 모르는 주소라면 거절해 주세요.",
+                    t!("This address is on this computer or your local network (home, office), not the internet. If you don't know what it is, deny it."),
                 ))
         });
-        let more = "‘이번만’은 확장이 멈출 때까지 허락해요. 항상 허락한 주소는 확장 페이지에서 지울 수 있어요.";
+        let more = t!("“Just once” allows it until the extension stops. You can remove always-allowed addresses on the extension page.");
         let (denied, closed) = (host.clone(), host.clone());
         dialog
             .centered()
@@ -121,12 +121,12 @@ pub fn open_origin(
 /// From this length on an address may not fit its box, which is then said.
 const LONG_URL: usize = 300;
 
-/// Whether `url` may be opened in the browser. Anything but "열기" cancels, Enter too.
+/// Whether `url` may be opened in the browser. Anything but "Open" cancels, Enter too.
 pub fn open_url(host: Entity<ExtHost>, id: u64, name: &str, url: String, window: &mut Window, cx: &mut App) -> DialogId {
-    let title = SharedString::from(format!("‘{name}’ 확장이 브라우저로 이 주소를 열려고 해요"));
+    let title = SharedString::from(t!("“{name}” wants to open this address in your browser", name));
     // It is ASCII, as the parser writes it.
     let long = (url.len() > LONG_URL)
-        .then(|| SharedString::from(format!("긴 주소예요({}자). 상자를 스크롤해 끝까지 확인해 주세요.", url.len())));
+        .then(|| SharedString::from(tn!(url.len(), "This is a long address ({n} character). Scroll the box and check all of it.", "This is a long address ({n} characters). Scroll the box and check all of it.")));
     let url = SharedString::from(url);
     window.open_alert_dialog(cx, move |dialog, _, cx| {
         let t = tokens(cx);
@@ -139,8 +139,8 @@ pub fn open_url(host: Entity<ExtHost>, id: u64, name: &str, url: String, window:
         };
         // The focus starts on the first one.
         let footer = DialogFooter::new()
-            .child(answer("open-url-cancel", "취소", false))
-            .child(answer("open-url-open", "열기", true));
+            .child(answer("open-url-cancel", t!("Cancel"), false))
+            .child(answer("open-url-open", t!("Open"), true));
         let cancel = {
             let host = host.clone();
             move |cx: &mut App| host.update(cx, |host, cx| host.answer_dialog(id, Ok(Value::Bool(false)), cx))
@@ -160,7 +160,7 @@ pub fn open_url(host: Entity<ExtHost>, id: u64, name: &str, url: String, window:
                     .children(long.clone().map(|words| {
                         div().debug_selector(|| "open-url-long".into()).text_color(t.warn).child(words)
                     }))
-                    .child(div().text_color(t.text_2).child("주소에 내용을 실어 보낼 수 있어요. 모르는 주소라면 ‘취소’를 눌러 주세요.")),
+                    .child(div().text_color(t.text_2).child(t!("An address can carry data with it. If you don't know this one, choose “Cancel”."))),
             )
             .footer(footer)
             .on_ok(move |_, _, cx| {
@@ -174,12 +174,12 @@ pub fn open_url(host: Entity<ExtHost>, id: u64, name: &str, url: String, window:
 /// What becomes of a password. `readable`: the extension is allowed to read what it saves.
 fn secret_note(origin: Option<&str>, readable: bool) -> (String, bool) {
     let words = match (origin, readable) {
-        (Some(origin), false) => format!("이 값은 {origin}에만 보내요. 확장은 값을 볼 수 없어요."),
+        (Some(origin), false) => t!("This value is only sent to {origin}. The extension can't see it.", origin),
         (Some(origin), true) => {
-            format!("이 값은 {origin}에 보내는 요청에 넣어요. 이 확장은 비밀번호를 읽는 권한이 있어서 값을 볼 수도 있어요.")
+            t!("This value is added to requests to {origin}. This extension may read passwords, so it can also see the value.", origin)
         }
-        (None, true) => "이 확장은 비밀번호를 읽는 권한이 있어서 값을 보고 쓸 수 있어요.".to_owned(),
-        (None, false) => "보낼 주소가 정해지지 않은 값이에요. 비밀번호를 읽는 권한을 허락하지 않으면 확장은 값을 볼 수 없어요.".to_owned(),
+        (None, true) => t!("This extension may read passwords, so it can see and use this value.").to_owned(),
+        (None, false) => t!("This value has no set destination. The extension can't see it unless you allow it to read passwords.").to_owned(),
     };
     (words, readable)
 }
@@ -207,7 +207,7 @@ pub fn open_secret(
             emptied.update(cx, |input, cx| input.set_value("", window, cx));
         }
     });
-    let heading = SharedString::from(format!("‘{name}’ 확장이 쓸 비밀번호를 입력해 주세요"));
+    let heading = SharedString::from(t!("Enter a password for “{name}”", name));
     let title = SharedString::from(title);
     let (note, warn) = secret_note(origin.as_deref(), readable);
     let note = SharedString::from(note);
@@ -235,12 +235,12 @@ pub fn open_secret(
         };
         let (saved, cancelled) = (save.clone(), cancel.clone());
         let footer = DialogFooter::new()
-            .child(button("secret-cancel", "취소").on_click(move |_, window, cx| {
+            .child(button("secret-cancel", t!("Cancel")).on_click(move |_, window, cx| {
                 window.close_dialog(cx);
                 cancelled(window, cx);
             }))
             .child(
-                button("secret-save", "저장").primary().disabled(input.read(cx).value().is_empty()).on_click(
+                button("secret-save", t!("Save")).primary().disabled(input.read(cx).value().is_empty()).on_click(
                     move |_, window, cx| {
                         if saved(window, cx) {
                             window.close_dialog(cx);
@@ -263,10 +263,10 @@ pub fn open_secret(
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .child(div().text_size(text(11.5)).text_color(t.muted).child("확장이 적은 설명"))
+                            .child(div().text_size(text(11.5)).text_color(t.muted).child(t!("The extension's description")))
                             .child(div().text_color(t.text).child(title.clone())),
                     )
-                    .child(Input::new(&input).focus_bordered(false).aria_label("비밀번호"))
+                    .child(Input::new(&input).focus_bordered(false).aria_label(t!("Password")))
                     .child(
                         div()
                             .id("secret-note")
@@ -291,17 +291,17 @@ mod tests {
     #[test]
     fn a_server_is_told_from_a_web_address() {
         let words = |origin| origin_words("DB", origin);
-        assert_eq!(words("tcp://a.b:5432"), ("‘DB’ 확장이 이 서버에 직접 연결하려고 해요".into(), "a.b:5432".into()));
-        assert_eq!(words("https://a.b"), ("‘DB’ 확장이 이 주소로 요청을 보내려고 해요".into(), "https://a.b".into()));
+        assert_eq!(words("tcp://a.b:5432"), ("“DB” wants to connect directly to this server".into(), "a.b:5432".into()));
+        assert_eq!(words("https://a.b"), ("“DB” wants to send requests to this address".into(), "https://a.b".into()));
     }
 
     #[test]
     fn what_becomes_of_a_password_goes_by_the_address_and_the_permission() {
         let origin = Some("https://api.github.com");
-        assert_eq!(secret_note(origin, false), ("이 값은 https://api.github.com에만 보내요. 확장은 값을 볼 수 없어요.".into(), false));
+        assert_eq!(secret_note(origin, false), ("This value is only sent to https://api.github.com. The extension can't see it.".into(), false));
         for origin in [origin, None] {
             let (words, warn) = secret_note(origin, true);
-            assert!(warn && !words.contains("볼 수 없어요"), "{words}");
+            assert!(warn && !words.contains("can't see"), "{words}");
         }
         assert!(!secret_note(None, false).1);
     }

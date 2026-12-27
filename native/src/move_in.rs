@@ -29,9 +29,9 @@ use crate::{
     toast,
 };
 
-const TITLE: &str = "기존 Baton에서 옮기고 있어요";
-const EXPLANATION: &str = "대화와 계정, 팀을 가져오고 있어요. 원본은 그대로 남아요.";
-const HINT: &str = "메뉴의 ‘기존 Baton에서 가져오기’로 다시 가져올 수 있어요.";
+const TITLE: &str = mark!("Moving from the previous Baton");
+const EXPLANATION: &str = mark!("Importing chats, accounts, and teams. The originals stay as they are.");
+const HINT: &str = mark!("You can import again with “Import from the previous Baton” in the menu.");
 /// How often to look whether the store has read its files.
 const LOAD_STEP: Duration = Duration::from_millis(50);
 
@@ -41,15 +41,14 @@ pub fn before_backend(source: Option<Source>, dirs: &Dirs) {
         && let Err(error) = move_config(source.as_ref(), dirs)
     {
         // The app works without; the next start tries again.
-        eprintln!("기존 Baton의 설정을 모두 옮기지 못했어요: {error}");
+        eprintln!("Couldn't move all settings of the previous Baton: {error}");
     }
 }
 
-/// Imports the chats of the Tauri app. Call it when the window opens.
-pub fn with_window(frame: &Entity<Frame>, window: &mut Window, cx: &mut App) {
-    if edition::SHIPPING {
-        move_chats(frame, window, cx);
-    }
+/// Imports the chats of the Tauri app. Call it when the window opens. The task ends when all of it is over; dropping
+/// it would stop the import.
+pub fn with_window(frame: &Entity<Frame>, window: &mut Window, cx: &mut App) -> Task<()> {
+    if edition::SHIPPING { move_chats(frame, window, cx) } else { Task::ready(()) }
 }
 
 // ---- settings ----
@@ -96,16 +95,14 @@ fn change_json(path: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> io:
 
 // ---- chats, accounts and teams ----
 
-fn move_chats(frame: &Entity<Frame>, window: &mut Window, cx: &mut App) {
+fn move_chats(frame: &Entity<Frame>, window: &mut Window, cx: &mut App) -> Task<()> {
     let store = frame.read(cx).store.clone();
-    let Some(config) = store.read(cx).config_dir() else { return };
+    let Some(config) = store.read(cx).config_dir() else { return Task::ready(()) };
     let frame = frame.clone();
-    window
-        .spawn(cx, async move |cx| {
-            // Fails when the window is gone, and with it the app.
-            let _ = run(frame, store, config, cx).await;
-        })
-        .detach();
+    window.spawn(cx, async move |cx| {
+        // Fails when the window is gone, and with it the app.
+        let _ = run(frame, store, config, cx).await;
+    })
 }
 
 async fn run(frame: Entity<Frame>, store: Entity<Store>, config: PathBuf, cx: &mut AsyncWindowContext) -> Result<()> {
@@ -186,7 +183,7 @@ async fn import(
         let dialog = window.open_dialog(cx, |dialog, _, cx| {
             dialog
                 .w(px(400.))
-                .title(TITLE)
+                .title(baton_i18n::text(TITLE))
                 .close_button(false)
                 .overlay_closable(false)
                 .keyboard(false)
@@ -201,7 +198,7 @@ async fn import(
                         .text_size(text(13.))
                         .text_color(tokens(cx).muted)
                         .child(Spinner::new().small())
-                        .child(div().flex_1().min_w_0().line_height(relative(1.5)).child(EXPLANATION)),
+                        .child(div().flex_1().min_w_0().line_height(relative(1.5)).child(baton_i18n::text(EXPLANATION))),
                 )
         });
         (dialog, work)
@@ -214,7 +211,7 @@ async fn import(
 async fn finish(config: PathBuf, cx: &mut AsyncWindowContext) {
     let written = cx.background_spawn(async move { Marker::finish_chats(&config) }).await;
     if let Err(error) = written {
-        eprintln!("기존 Baton에서 옮긴 것을 기록하지 못했어요: {error}");
+        eprintln!("Couldn't record what was moved from the previous Baton: {error}");
     }
 }
 
@@ -242,10 +239,10 @@ fn summary(done: &Imported) -> Option<(String, Vec<String>)> {
     let left_out = done.folders.iter().any(|folder| folder.diverged > 0) || !done.failed.is_empty();
     let (title, mut more) = import_dialog::outcome(done);
     if !done.failed.is_empty() {
-        more.push(format!("가져오지 못한 항목이 {}개 있어요.", done.failed.len()));
+        more.push(tn!(done.failed.len(), "Couldn't import {n} item.", "Couldn't import {n} items."));
     }
     if left_out {
-        more.push(HINT.into());
+        more.push(baton_i18n::text(HINT).into());
     }
     let got = done.accounts + done.teams > 0 || done.folders.iter().any(|folder| folder.new + folder.updated > 0);
     (got || left_out).then_some((title, more))
@@ -255,15 +252,15 @@ fn tell(result: &Result<Imported, String>, window: &mut Window, cx: &mut App) {
     let note = match result {
         Ok(done) => {
             for line in &done.failed {
-                eprintln!("기존 Baton에서 가져오지 못했어요: {line}");
+                eprintln!("Couldn't import from the previous Baton: {line}");
             }
             let Some((title, more)) = summary(done) else { return };
-            let complete = !more.iter().any(|line| line == HINT);
+            let complete = !more.iter().any(|line| line == baton_i18n::text(HINT));
             let note = if complete { Notification::success(more.join(" ")) } else { Notification::warning(more.join(" ")) };
             // Stays until it was read if something is missing.
             note.title(title).autohide(complete)
         }
-        Err(error) => Notification::error(format!("{error} {HINT}")).title("기존 Baton에서 옮기지 못했어요.").autohide(false),
+        Err(error) => Notification::error(format!("{error} {}", baton_i18n::text(HINT))).title(t!("Couldn't move from the previous Baton.")).autohide(false),
     };
     toast::push(window, note, cx);
 }

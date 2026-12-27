@@ -58,22 +58,22 @@ fn click(selector: &'static str, cx: &mut VisualTestContext) {
 #[test]
 fn placeholder_matches_each_conversation_state() {
     let base = Session::default();
-    assert_eq!(placeholder(&base, Some("Claude Code")), "Claude Code 연결 중…");
-    assert_eq!(placeholder(&Session { archived: true, ..base.clone() }, None), "끝난 작업은 이어서 대화할 수 없어요");
+    assert_eq!(placeholder(&base, Some("Claude Code")), "Connecting to Claude Code…");
+    assert_eq!(placeholder(&Session { archived: true, ..base.clone() }, None), "This task is finished, so you can't reply");
     assert_eq!(
         placeholder(&Session { attach_error: Some("err".into()), ..base.clone() }, None),
-        "연결되지 않은 대화예요 · 위의 [다시 시도]를 눌러 주세요"
+        "Chat not connected · use “Try again” above"
     );
-    assert_eq!(placeholder(&Session { busy: true, ..base.clone() }, None), "응답 중에도 추가 메시지를 입력할 수 있어요");
+    assert_eq!(placeholder(&Session { busy: true, ..base.clone() }, None), "Add a follow-up while it responds");
     assert_eq!(
         placeholder(&Session { parent: Some(TaskParent { key: "claude:1".into(), task_id: "t1".into() }), ..base.clone() }, None),
-        "이 작업에 직접 지시하기 (총괄도 내용을 받아요)"
+        "Message this task (the lead sees it too)"
     );
     assert_eq!(
         placeholder(&Session { lead: Some(Lead { team_id: "auto".into() }), ..base.clone() }, None),
-        "총괄에게 지시하기"
+        "Message the lead"
     );
-    assert_eq!(placeholder(&base, None), "에이전트에게 메시지 보내기");
+    assert_eq!(placeholder(&base, None), "Message the agent");
 }
 
 #[test]
@@ -248,7 +248,7 @@ fn pasting_an_image_saves_it_or_reports_the_error(cx: &mut TestAppContext) {
     cx.run_until_parked();
     composer.read_with(cx, |c, _| {
         assert_eq!(c.attachments.len(), 2);
-        assert_eq!(c.attach_error.as_deref(), Some("붙여넣은 이미지를 저장하지 못했어요: 디스크가 꽉 찼어요"));
+        assert_eq!(c.attach_error.as_deref(), Some("Couldn't save the pasted image: 디스크가 꽉 찼어요"));
     });
 }
 

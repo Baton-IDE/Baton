@@ -30,7 +30,7 @@ const DEFAULT_USER_AGENT: &str = "Baton-extension";
 const SECRET_PREFIX: &str = "{{secret:";
 const SECRET_SUFFIX: &str = "}}";
 
-const RESPONSE_TOO_LARGE_ERROR: &str = "응답 본문이 5 MB를 넘어요.";
+const RESPONSE_TOO_LARGE_ERROR: &str = mark!("The response body is larger than 5 MB.");
 
 trait SecretLookup: Send + Sync {
     fn for_origin<'a>(
@@ -84,8 +84,8 @@ impl Http {
         let mut redirects = 0usize;
 
         loop {
-            let host = req.url.host().ok_or("요청 주소에 호스트가 없어요.")?;
-            let port = req.url.port_or_known_default().ok_or("요청 포트를 알 수 없어요.")?;
+            let host = req.url.host().ok_or(t!("The request URL has no host."))?;
+            let port = req.url.port_or_known_default().ok_or(t!("Couldn't determine the request port."))?;
             let Checked { addrs, private } = self.net.check(origins, asker, &mut budget, &req.origin, host, port).await?;
 
             // Expand secret templates once, just before the first hop is sent.
@@ -111,14 +111,14 @@ impl Http {
             if is_redirect_status(status.as_u16()) {
                 match (req.redirect, resp.headers().get(LOCATION)) {
                     (RedirectMode::Error, _) => {
-                        return Err("리디렉션을 따라가지 않도록 설정돼 있어요.".into());
+                        return Err(t!("The request is set not to follow redirects.").into());
                     }
                     (RedirectMode::Follow, Some(location)) => {
                         if redirects >= MAX_REDIRECTS {
-                            return Err("리디렉션이 너무 많아요.".into());
+                            return Err(t!("Too many redirects.").into());
                         }
                         let location =
-                            location.to_str().map_err(|_| "리디렉션 주소가 올바르지 않아요.".to_owned())?;
+                            location.to_str().map_err(|_| t!("The redirect URL isn't valid.").to_owned())?;
                         let (next_url, next_origin) = resolve_redirect_url(&req.url, location)?;
 
                         apply_redirect_method(status.as_u16(), &mut req.method, &mut req.body, &mut req.headers);
@@ -147,7 +147,7 @@ impl Http {
 
             // From Content-Length; nothing for HEAD.
             if resp.content_length().is_some_and(|len| len > MAX_BODY_BYTES as u64) {
-                return Err(RESPONSE_TOO_LARGE_ERROR.into());
+                return Err(baton_i18n::text(RESPONSE_TOO_LARGE_ERROR).into());
             }
 
             let bytes = budget.run(read_body_capped(resp)).await?;
@@ -195,15 +195,15 @@ struct FetchRequest {
 
 fn parse_request(params: &Value) -> Result<FetchRequest, String> {
     let Some(obj) = params.as_object() else {
-        return Err("요청의 형식이 올바르지 않아요.".into());
+        return Err(t!("The request isn't valid.").into());
     };
-    let raw_url = obj.get("url").and_then(Value::as_str).ok_or("요청 주소가 필요해요.")?;
+    let raw_url = obj.get("url").and_then(Value::as_str).ok_or(t!("A request URL is required."))?;
     let (url, origin) = parse_url(raw_url)?;
     let method = parse_method(obj.get("method"))?;
     let headers = parse_headers(obj.get("headers"))?;
     let body = parse_body(obj.get("body"))?;
     if body.is_some() && (method == Method::GET || method == Method::HEAD) {
-        return Err("GET이나 HEAD 요청에는 본문을 보낼 수 없어요.".into());
+        return Err(t!("GET and HEAD requests can't have a body.").into());
     }
     let redirect = parse_redirect(obj.get("redirect"))?;
     let timeout = parse_timeout(obj.get("timeout"))?;
@@ -211,25 +211,25 @@ fn parse_request(params: &Value) -> Result<FetchRequest, String> {
 }
 
 fn parse_url(raw: &str) -> Result<(Url, String), String> {
-    let url = Url::parse(raw).map_err(|_| "요청 주소가 올바르지 않아요.".to_owned())?;
+    let url = Url::parse(raw).map_err(|_| t!("The request URL isn't valid.").to_owned())?;
     validate_url(url)
 }
 
 fn validate_url(url: Url) -> Result<(Url, String), String> {
     if !url.username().is_empty() || url.password().is_some() {
-        return Err("주소에 사용자 이름이나 비밀번호를 넣을 수 없어요.".into());
+        return Err(t!("The URL can't contain a user name or password.").into());
     }
     let Some(origin) = origin_of(&url) else {
-        return Err("http 또는 https 주소만 요청할 수 있어요.".into());
+        return Err(t!("Only http and https URLs can be requested.").into());
     };
     Ok((url, origin))
 }
 
 fn resolve_redirect_url(current: &Url, location: &str) -> Result<(Url, String), String> {
-    let next = current.join(location).map_err(|_| "리디렉션 주소가 올바르지 않아요.".to_owned())?;
+    let next = current.join(location).map_err(|_| t!("The redirect URL isn't valid.").to_owned())?;
     let (next, origin) = validate_url(next)?;
     if current.scheme() == "https" && next.scheme() == "http" {
-        return Err("https에서 http로 리디렉션할 수 없어요.".into());
+        return Err(t!("An https URL can't redirect to http.").into());
     }
     Ok((next, origin))
 }
@@ -246,13 +246,13 @@ fn parse_method(val: Option<&Value>) -> Result<Method, String> {
     let raw = match val {
         None | Some(Value::Null) => "GET",
         Some(Value::String(s)) => s.as_str(),
-        Some(_) => return Err("요청 메서드가 올바르지 않아요.".into()),
+        Some(_) => return Err(t!("The request method isn't valid.").into()),
     };
     if raw.is_empty() || raw.len() > MAX_METHOD_LEN || !raw.bytes().all(is_http_token_byte) {
-        return Err("요청 메서드가 올바르지 않아요.".into());
+        return Err(t!("The request method isn't valid.").into());
     }
     if raw.eq_ignore_ascii_case("CONNECT") || raw.eq_ignore_ascii_case("TRACE") {
-        return Err("사용할 수 없는 요청 메서드예요.".into());
+        return Err(t!("This request method can't be used.").into());
     }
     // Normalize standard Fetch methods to uppercase so GET/HEAD/POST checks match reliably.
     let normalized = match raw.to_ascii_uppercase().as_str() {
@@ -264,7 +264,7 @@ fn parse_method(val: Option<&Value>) -> Result<Method, String> {
         "PUT" => "PUT",
         _ => raw,
     };
-    Method::from_bytes(normalized.as_bytes()).map_err(|_| "요청 메서드가 올바르지 않아요.".to_owned())
+    Method::from_bytes(normalized.as_bytes()).map_err(|_| t!("The request method isn't valid.").to_owned())
 }
 
 pub(crate) fn is_forbidden_header(lower_name: &str) -> bool {
@@ -286,10 +286,10 @@ fn parse_headers(val: Option<&Value>) -> Result<Vec<ReqHeader>, String> {
     let items = match val {
         None | Some(Value::Null) => &[][..],
         Some(Value::Array(arr)) => arr.as_slice(),
-        Some(_) => return Err("요청 헤더 형식이 올바르지 않아요.".into()),
+        Some(_) => return Err(t!("The request headers aren't valid.").into()),
     };
     if items.len() > MAX_HEADERS {
-        return Err("요청 헤더는 100개까지 보낼 수 있어요.".into());
+        return Err(t!("A request can have up to 100 headers.").into());
     }
 
     let mut total_bytes = 0usize;
@@ -298,19 +298,19 @@ fn parse_headers(val: Option<&Value>) -> Result<Vec<ReqHeader>, String> {
 
     for item in items {
         let Some(pair) = item.as_array().filter(|a| a.len() == 2) else {
-            return Err("요청 헤더 형식이 올바르지 않아요.".into());
+            return Err(t!("The request headers aren't valid.").into());
         };
         let (Some(raw_name), Some(raw_value)) = (pair[0].as_str(), pair[1].as_str()) else {
-            return Err("요청 헤더 형식이 올바르지 않아요.".into());
+            return Err(t!("The request headers aren't valid.").into());
         };
         total_bytes = total_bytes.saturating_add(raw_name.len()).saturating_add(raw_value.len());
         if total_bytes > MAX_HEADERS_BYTES {
-            return Err("요청 헤더 크기가 64 KB를 넘어요.".into());
+            return Err(t!("The request headers are larger than 64 KB.").into());
         }
         let name = HeaderName::from_bytes(raw_name.as_bytes())
-            .map_err(|_| "요청 헤더 이름이 올바르지 않아요.".to_owned())?;
+            .map_err(|_| t!("A request header name isn't valid.").to_owned())?;
         if is_forbidden_header(name.as_str()) {
-            return Err("직접 지정할 수 없는 요청 헤더가 들어 있어요.".into());
+            return Err(t!("The request has a header that can't be set directly.").into());
         }
         let had_secret = validate_header_template(raw_value)?;
         if name == USER_AGENT {
@@ -331,21 +331,21 @@ fn validate_header_template(raw: &str) -> Result<bool, String> {
     let mut had_secret = false;
     while let Some(start) = rest.find(SECRET_PREFIX) {
         let literal = &rest[..start];
-        HeaderValue::from_str(literal).map_err(|_| "요청 헤더 값이 올바르지 않아요.".to_owned())?;
+        HeaderValue::from_str(literal).map_err(|_| t!("A request header value isn't valid.").to_owned())?;
         let after = &rest[start + SECRET_PREFIX.len()..];
         let Some(end) = after.find(SECRET_SUFFIX) else {
             // Unclosed marker is treated as literal text.
-            HeaderValue::from_str(rest).map_err(|_| "요청 헤더 값이 올바르지 않아요.".to_owned())?;
+            HeaderValue::from_str(rest).map_err(|_| t!("A request header value isn't valid.").to_owned())?;
             return Ok(had_secret);
         };
         let name = &after[..end];
         if name.is_empty() {
-            return Err("비밀번호 이름이 비어 있어요.".into());
+            return Err(t!("The password name is empty.").into());
         }
         had_secret = true;
         rest = &after[end + SECRET_SUFFIX.len()..];
     }
-    HeaderValue::from_str(rest).map_err(|_| "요청 헤더 값이 올바르지 않아요.".to_owned())?;
+    HeaderValue::from_str(rest).map_err(|_| t!("A request header value isn't valid.").to_owned())?;
     Ok(had_secret)
 }
 
@@ -413,7 +413,7 @@ fn build_header_map(headers: &[ReqHeader]) -> Result<HeaderMap, String> {
     let mut map = HeaderMap::with_capacity(headers.len());
     for header in headers {
         let mut val = HeaderValue::from_str(&header.value)
-            .map_err(|_| "요청 헤더 값이 올바르지 않아요.".to_owned())?;
+            .map_err(|_| t!("A request header value isn't valid.").to_owned())?;
         if header.had_secret {
             val.set_sensitive(true);
         }
@@ -427,11 +427,11 @@ fn parse_body(val: Option<&Value>) -> Result<Option<Vec<u8>>, String> {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Object(map)) => {
             if map.len() != 1 {
-                return Err("요청 본문 형식이 올바르지 않아요.".into());
+                return Err(t!("The request body isn't valid.").into());
             }
             if let Some(text) = map.get("text").and_then(Value::as_str) {
                 if text.len() > MAX_BODY_BYTES {
-                    return Err("요청 본문이 5 MB를 넘어요.".into());
+                    return Err(t!("The request body is larger than 5 MB.").into());
                 }
                 return Ok(Some(text.as_bytes().to_vec()));
             }
@@ -439,19 +439,19 @@ fn parse_body(val: Option<&Value>) -> Result<Option<Vec<u8>>, String> {
                 // Reject oversized base64 before allocating a decode buffer.
                 let max_encoded = MAX_BODY_BYTES.div_ceil(3) * 4 + 4;
                 if b64.len() > max_encoded {
-                    return Err("요청 본문이 5 MB를 넘어요.".into());
+                    return Err(t!("The request body is larger than 5 MB.").into());
                 }
                 let decoded = STANDARD
                     .decode(b64)
-                    .map_err(|_| "요청 본문의 base64 형식이 올바르지 않아요.".to_owned())?;
+                    .map_err(|_| t!("The request body isn't valid base64.").to_owned())?;
                 if decoded.len() > MAX_BODY_BYTES {
-                    return Err("요청 본문이 5 MB를 넘어요.".into());
+                    return Err(t!("The request body is larger than 5 MB.").into());
                 }
                 return Ok(Some(decoded));
             }
-            Err("요청 본문 형식이 올바르지 않아요.".into())
+            Err(t!("The request body isn't valid.").into())
         }
-        Some(_) => Err("요청 본문 형식이 올바르지 않아요.".into()),
+        Some(_) => Err(t!("The request body isn't valid.").into()),
     }
 }
 
@@ -462,9 +462,9 @@ fn parse_redirect(val: Option<&Value>) -> Result<RedirectMode, String> {
             "follow" => Ok(RedirectMode::Follow),
             "error" => Ok(RedirectMode::Error),
             "manual" => Ok(RedirectMode::Manual),
-            _ => Err("redirect 설정이 올바르지 않아요.".into()),
+            _ => Err(t!("The redirect setting isn't valid.").into()),
         },
-        Some(_) => Err("redirect 설정이 올바르지 않아요.".into()),
+        Some(_) => Err(t!("The redirect setting isn't valid.").into()),
     }
 }
 
@@ -483,7 +483,7 @@ fn build_hop_client(url: &Url, addrs: &[SocketAddr], private: bool) -> Result<re
     if let Some(Host::Domain(domain)) = url.host() {
         builder = builder.resolve_to_addrs(domain, addrs);
     }
-    builder.build().map_err(|_| "네트워크 요청을 준비하지 못했어요.".to_owned())
+    builder.build().map_err(|_| t!("Couldn't prepare the network request.").to_owned())
 }
 
 fn is_redirect_status(status: u16) -> bool {
@@ -515,7 +515,7 @@ async fn read_body_capped(mut resp: reqwest::Response) -> Result<Vec<u8>, String
     let mut out = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(describe_reqwest_error)? {
         if out.len().saturating_add(chunk.len()) > MAX_BODY_BYTES {
-            return Err(RESPONSE_TOO_LARGE_ERROR.into());
+            return Err(baton_i18n::text(RESPONSE_TOO_LARGE_ERROR).into());
         }
         out.extend_from_slice(&chunk);
     }
@@ -538,15 +538,15 @@ pub(crate) fn answer_body(bytes: Vec<u8>) -> Value {
 fn describe_reqwest_error(err: reqwest::Error) -> String {
     let clean = err.without_url();
     if clean.is_timeout() {
-        return TIMEOUT_ERROR.into();
+        return baton_i18n::text(TIMEOUT_ERROR).into();
     }
     if clean.is_connect() {
-        return "서버에 연결하지 못했어요.".into();
+        return t!("Couldn't connect to the server.").into();
     }
     if clean.is_body() || clean.is_decode() {
-        return "응답을 읽지 못했어요.".into();
+        return t!("Couldn't read the response.").into();
     }
-    "요청에 실패했어요.".into()
+    t!("The request failed.").into()
 }
 
 #[cfg(test)]

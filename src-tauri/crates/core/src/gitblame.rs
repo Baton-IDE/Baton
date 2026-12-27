@@ -94,9 +94,9 @@ pub fn blame(root: &str, path: &str) -> Result<Vec<BlameHunk>, FsError> {
     let canon_root = files::canonical_root(root)?;
     let segments = files::parse_rel_segments(path, false)?;
     let repo = worktree::repo_root(&canon_root)
-        .ok_or_else(|| FsError::invalid_path("git 저장소가 아니에요."))?;
+        .ok_or_else(|| FsError::invalid_path(t!("Not a git repository.")))?;
     let canon_repo = std::fs::canonicalize(&repo)
-        .map_err(|e| FsError::io(format!("저장소 경로를 확인하지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't check the repository path: {e}", e)))?;
     let git_path = repo_relative_path(&canon_repo, &canon_root, &segments)?;
 
     // Untracked files have no history: nothing to show, and not an error.
@@ -104,7 +104,7 @@ pub fn blame(root: &str, path: &str) -> Result<Vec<BlameHunk>, FsError> {
         .env("GIT_LITERAL_PATHSPECS", "1")
         .args(["ls-files", "--error-unmatch", "--", &git_path])
         .output()
-        .map_err(|e| FsError::io(format!("git를 실행하지 못했어요: {e}")))?;
+        .map_err(|e| FsError::io(t!("Couldn't run git: {e}", e)))?;
     if !tracked.status.success() {
         return Ok(Vec::new());
     }
@@ -122,7 +122,7 @@ pub fn blame(root: &str, path: &str) -> Result<Vec<BlameHunk>, FsError> {
             if lower.contains("no such path") || lower.contains("no such ref") || lower.contains("bad revision") {
                 Ok(Vec::new())
             } else {
-                Err(FsError::io(format!("blame 정보를 읽지 못했어요: {msg}")))
+                Err(FsError::io(t!("Couldn't read blame information: {msg}", msg)))
             }
         }
     }
@@ -131,7 +131,7 @@ pub fn blame(root: &str, path: &str) -> Result<Vec<BlameHunk>, FsError> {
 pub async fn git_blame(root: String, path: String) -> Result<Vec<BlameHunk>, FsError> {
     tokio::task::spawn_blocking(move || blame(&root, &path))
         .await
-        .map_err(|e| FsError::io(format!("작업 실행에 실패했어요: {e}")))?
+        .map_err(|e| FsError::io(t!("Couldn't run the operation: {e}", e)))?
 }
 
 #[cfg(test)]

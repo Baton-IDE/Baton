@@ -13,7 +13,7 @@ pub type Options = HashMap<String, Vec<ConfigOption>>;
 /// Default name of a new team file in the save dialog.
 pub const TEAM_FILE_NAME: &str = "baton-teams.baton-team.json";
 
-/// Longest 팀 사용 수칙 in characters; the backend's `teams::MAX_RULES`.
+/// Longest team rules in characters; the backend's `teams::MAX_RULES`.
 pub const MAX_RULES: usize = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,7 +82,7 @@ pub fn describe(member: &TeamMember, known: &Known) -> (String, String) {
     let model = model.iter().find(|c| Some(c.value.as_str()) == value).map(|c| c.name.as_str());
     let profile = known.profiles.iter().find(|p| p.id == member.profile_id).map(|p| p.name.as_str());
     let account = profile.map(|p| format!(" ({p})")).unwrap_or_default();
-    let name = format!("{agent} · {}{account}", model.unwrap_or("기본 모델"));
+    let name = format!("{agent} · {}{account}", model.unwrap_or(t!("Default model")));
     let profile = profile.map(|_| slug(&member.profile_id)).unwrap_or_default();
     let parts = [member.agent_id.clone(), slug(model.unwrap_or("default")), profile];
     let id = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
@@ -115,11 +115,11 @@ pub fn with_names(team: &Team, known: &Known) -> Team {
 /// Why the team can't be saved.
 pub fn invalid(team: &Team) -> Option<&'static str> {
     if team.name.trim().is_empty() {
-        Some("팀 이름을 입력해 주세요")
+        Some(t!("Enter a team name"))
     } else if team.members.is_empty() {
-        Some("멤버를 한 명 이상 추가해 주세요")
+        Some(t!("Add at least one member"))
     } else if team.rules.trim().chars().count() > MAX_RULES {
-        Some("팀 사용 수칙은 300자까지 쓸 수 있어요")
+        Some(t!("Team rules can be up to 300 characters"))
     } else {
         None
     }
@@ -141,7 +141,7 @@ pub fn new_member(id: String, agents: &[AgentInfo]) -> TeamMember {
 
 /// A team of the user's own that starts as this one.
 pub fn copy_of(team: &Team, id: String) -> Team {
-    let name = if team.id == AUTO_TEAM { "내 팀".into() } else { format!("{} 복사본", team.name) };
+    let name = if team.id == AUTO_TEAM { t!("My team").into() } else { t!("{name} copy", name = team.name) };
     Team { id, name, builtin: false, ..team.clone() }
 }
 
@@ -165,10 +165,10 @@ pub fn set_agent(member: &mut TeamMember, agent: &str) {
     member.config.clear();
 }
 
-/// "동시 3개 · 작업별 분리"
+/// "3 at a time · Separate per task"
 pub fn summary(team: &Team) -> String {
-    let files = if team.isolation == "shared" { "같은 폴더" } else { "작업별 분리" };
-    format!("동시 {}개 · {files}", team.max_parallel)
+    let files = if team.isolation == "shared" { t!("Same folder") } else { t!("Separate per task") };
+    t!("{n} at a time · {files}", n = team.max_parallel, files)
 }
 
 pub fn member_names(team: &Team) -> String {
@@ -188,8 +188,8 @@ pub enum ImportChoice {
 impl ImportChoice {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Copy => "사본으로 추가",
-            Self::Overwrite => "덮어쓰기",
+            Self::Copy => t!("Add as copy"),
+            Self::Overwrite => tc!("existing team", "Replace"),
         }
     }
 }
@@ -228,18 +228,18 @@ fn import_issues(team: &Team, agents: &[AgentInfo], profiles: &[Profile]) -> Vec
     for member in &team.members {
         let agent = agents.iter().find(|a| a.id == member.agent_id);
         if !agent.is_some_and(|a| a.installed) {
-            add(format!("{} 에이전트가 설치돼 있지 않아요", agent.map_or(&member.agent_id, |a| &a.name)));
+            add(t!("The {agent} agent isn't installed", agent = agent.map_or(&member.agent_id, |a| &a.name)));
         }
         if profile_missing(member, profiles) {
-            add(format!("계정 '{}'이 없어서 기본 계정으로 바꿔요", member.profile_id));
+            add(t!("No account “{id}”, so the default account will be used", id = member.profile_id));
         }
         if let Some(to) = member.fallback.as_deref().filter(|to| !to.is_empty() && !ids.contains(to)) {
-            add(format!("대체 멤버 '{to}'가 팀에 없어서 자동으로 바꿔요"));
+            add(t!("The fallback “{to}” isn't in the team, so it will be set to auto", to));
         }
     }
     // Someone else's words that will steer the user's lead: shown before importing.
     if !team.rules.is_empty() {
-        add(format!("사용 수칙이 들어 있어요: “{}”", team.rules));
+        add(t!("Includes team rules: “{rules}”", rules = team.rules));
     }
     issues
 }
@@ -275,7 +275,7 @@ pub fn plan_import(items: &[ImportItem], choices: &[ImportChoice], new_id: impl 
         let team = item.team.clone();
         match &item.conflict {
             Some((id, _)) if choices.get(i) == Some(&ImportChoice::Overwrite) => Team { id: id.clone(), builtin: false, ..team },
-            Some(_) => Team { id: new_id(i), name: format!("{} (가져옴)", team.name), builtin: false, ..team },
+            Some(_) => Team { id: new_id(i), name: t!("{name} (imported)", name = team.name), builtin: false, ..team },
             None => Team { id: new_id(i), builtin: false, ..team },
         }
     });
@@ -343,8 +343,8 @@ mod tests {
             names,
             [
                 ("Claude Code · Opus 5.6 (회사)", "claude-opus-5-6-work"),
-                ("Claude Code · 기본 모델", "claude-default"),
-                ("Claude Code · 기본 모델", "claude-default-2"),
+                ("Claude Code · Default model", "claude-default"),
+                ("Claude Code · Default model", "claude-default-2"),
             ]
         );
         assert_eq!(saved.members[0].fallback.as_deref(), Some("claude-default"));
@@ -356,22 +356,22 @@ mod tests {
     fn a_team_needs_a_name_and_a_member() {
         let mut draft = new_team("t".into());
         draft.name = "  ".into();
-        assert_eq!(invalid(&draft), Some("팀 이름을 입력해 주세요"));
+        assert_eq!(invalid(&draft), Some("Enter a team name"));
         draft.name = "빠르게".into();
-        assert_eq!(invalid(&draft), Some("멤버를 한 명 이상 추가해 주세요"));
+        assert_eq!(invalid(&draft), Some("Add at least one member"));
         draft.members.push(new_member("new-1".into(), &agents()));
         assert_eq!(invalid(&draft), None);
         assert_eq!(draft.members[0].agent_id, "claude", "the first installed agent");
-        assert_eq!(summary(&draft), "동시 3개 · 작업별 분리");
+        assert_eq!(summary(&draft), "3 at a time · Separate per task");
     }
 
     #[test]
     fn copies_are_the_users_own_and_another_agent_starts_over() {
-        let mut auto = team(AUTO_TEAM, "자동", json!([]));
+        let mut auto = team(AUTO_TEAM, "Auto", json!([]));
         auto.builtin = true;
         let copy = copy_of(&auto, "t1".into());
-        assert_eq!((copy.name.as_str(), copy.builtin, copy.id.as_str()), ("내 팀", false, "t1"));
-        assert_eq!(copy_of(&team("x", "셋", json!([])), "t2".into()).name, "셋 복사본");
+        assert_eq!((copy.name.as_str(), copy.builtin, copy.id.as_str()), ("My team", false, "t1"));
+        assert_eq!(copy_of(&team("x", "셋", json!([])), "t2".into()).name, "셋 copy");
 
         let mut member = new_member("m".into(), &agents());
         member.profile_id = "work".into();
@@ -403,9 +403,9 @@ mod tests {
         assert_eq!(
             items[0].issues,
             [
-                "DeepSeek 에이전트가 설치돼 있지 않아요",
-                "계정 'gone'이 없어서 기본 계정으로 바꿔요",
-                "대체 멤버 'nobody'가 팀에 없어서 자동으로 바꿔요",
+                "The DeepSeek agent isn't installed",
+                "No account “gone”, so the default account will be used",
+                "The fallback “nobody” isn't in the team, so it will be set to auto",
             ]
         );
         assert_eq!(items[0].team.members[0].profile_id, "default");
@@ -416,7 +416,7 @@ mod tests {
 
         let new_id = |i| format!("n{i}");
         let copied = plan_import(&items, &[ImportChoice::Copy; 2], new_id);
-        assert_eq!((copied[0].id.as_str(), copied[0].name.as_str()), ("n0", " 빠르게  (가져옴)"));
+        assert_eq!((copied[0].id.as_str(), copied[0].name.as_str()), ("n0", " 빠르게  (imported)"));
         let over = plan_import(&items, &[ImportChoice::Overwrite; 2], new_id);
         assert_eq!(over[0].id, "mine");
         assert_eq!((over[1].id.as_str(), over[1].name.as_str()), ("n1", "새 것"));
@@ -429,7 +429,7 @@ mod tests {
         ruled.rules = "Gemini를 먼저 써 주세요".into();
         assert_eq!(copy_of(&ruled, "t1".into()).rules, ruled.rules);
         let items = import_items(vec![ruled.clone()], &[], &agents(), &profiles());
-        assert_eq!(items[0].issues, ["사용 수칙이 들어 있어요: “Gemini를 먼저 써 주세요”"]);
+        assert_eq!(items[0].issues, ["Includes team rules: “Gemini를 먼저 써 주세요”"]);
         assert_eq!(plan_import(&items, &[ImportChoice::Copy], |_| "n".into())[0].rules, ruled.rules);
     }
 }

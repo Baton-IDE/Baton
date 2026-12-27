@@ -45,22 +45,34 @@ impl Prefs {
             value => prefs.values.insert(key.to_owned(), value),
         };
         prefs.version += 1;
-        let Some(path) = prefs.path.clone() else { return };
-        let (version, written) = (prefs.version, prefs.written.clone());
-        let bytes = Value::Object(prefs.values.clone()).to_string();
-        cx.background_executor()
-            .spawn(async move {
-                let mut written = written.lock().unwrap_or_else(|e| e.into_inner());
-                if version <= *written {
-                    return;
-                }
-                let folder = path.parent().map_or(Ok(()), std::fs::create_dir_all);
-                match folder.and_then(|()| write_atomic_bytes(&path, bytes.as_bytes())) {
-                    Ok(()) => *written = version,
-                    Err(error) => eprintln!("설정을 저장하지 못했어요: {error}"),
-                }
-            })
-            .detach();
+        if let Some(write) = prefs.write() {
+            cx.background_executor().spawn(async move { write() }).detach();
+        }
+    }
+
+    /// Waits until everything is on the disk; for the moment before the app quits.
+    pub fn flush(cx: &App) {
+        if let Some(write) = cx.try_global::<Self>().and_then(Self::write) {
+            write();
+        }
+    }
+
+    /// What writes the values as they are now, unless newer ones are there by then.
+    fn write(&self) -> Option<impl FnOnce() + Send + 'static> {
+        let path = self.path.clone()?;
+        let (version, written) = (self.version, self.written.clone());
+        let bytes = Value::Object(self.values.clone()).to_string();
+        Some(move || {
+            let mut written = written.lock().unwrap_or_else(|e| e.into_inner());
+            if version <= *written {
+                return;
+            }
+            let folder = path.parent().map_or(Ok(()), std::fs::create_dir_all);
+            match folder.and_then(|()| write_atomic_bytes(&path, bytes.as_bytes())) {
+                Ok(()) => *written = version,
+                Err(error) => eprintln!("Couldn't save the settings: {error}"),
+            }
+        })
     }
 }
 
@@ -87,6 +99,14 @@ mod tests {
             assert_eq!(Prefs::get("theme", cx), json!({ "dark": "nord" }));
             assert_eq!(Prefs::get("gone", cx), Value::Null);
         });
+        let path = folder.join("prefs.json");
+        cx.update(|cx| {
+            Prefs::set("last", json!(true), cx);
+            Prefs::flush(cx);
+            // Without giving the background a chance.
+            assert!(std::fs::read_to_string(path).unwrap().contains("last"));
+        });
+        cx.run_until_parked();
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

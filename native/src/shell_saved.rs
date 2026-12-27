@@ -315,7 +315,7 @@ impl Writer {
         let folder = self.path.parent().map_or(Ok(()), fs::create_dir_all);
         match folder.and_then(|()| write_atomic_bytes(&self.path, format!("{value:#}\n").as_bytes())) {
             Ok(()) => *written = version,
-            Err(error) => eprintln!("{}을(를) 저장할 수 없어요: {error}", self.path.display()),
+            Err(error) => eprintln!("Couldn't save {}: {error}", self.path.display()),
         }
     }
 }

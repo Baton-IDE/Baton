@@ -561,7 +561,7 @@ fn bytes_of_five_megabytes_stay_within_the_limits() {
     );
     let (id, _, params) = host.request();
     host.answer(id, Ok(page(params["body"].clone())));
-    assert_eq!(host.result(), json!([["TypeError", "요청이 너무 커요."], LARGE, 255, 255]));
+    assert_eq!(host.result(), json!([["TypeError", "The request is too large."], LARGE, 255, 255]));
 }
 
 #[test]

@@ -644,11 +644,11 @@ impl Orchestra {
         let hub = self.app.state::<Hub>();
         let (current, lead_agent, lead_session, target) = {
             let tasks = self.tasks.lock().unwrap();
-            let task = tasks.get(task_id).ok_or("작업을 찾을 수 없어요.")?;
+            let task = tasks.get(task_id).ok_or(t!("Task not found."))?;
             if task.info.status != "running" || !task.movable || task.cancel_requested {
-                return Err("실행 중인 작업만 다른 팀원에게 넘길 수 있어요.".into());
+                return Err(t!("Only a running task can be handed to another member.").into());
             }
-            let session = task.info.session_id.clone().ok_or("작업이 아직 시작되지 않았어요.")?;
+            let session = task.info.session_id.clone().ok_or(t!("The task hasn't started yet."))?;
             (task.member.clone(), task.info.lead_agent_id.clone(), task.info.lead_session_id.clone(), (task.info.agent_id.clone(), session))
         };
         let team_id = self
@@ -658,15 +658,15 @@ impl Orchestra {
             .values()
             .find(|l| l.agent_id == lead_agent && l.session_id.as_deref() == Some(lead_session.as_str()))
             .map(|l| l.team_id.clone())
-            .ok_or("이 작업을 맡긴 리드를 찾을 수 없어요.")?;
+            .ok_or(t!("Couldn't find the lead that assigned this task."))?;
         let team = self.app.state::<Teams>().get(&team_id);
         let next = pick_reassign_target(&team, &current, member_id.as_deref(), |m| self.limited_until(&hub, m).is_some(), |a| installed(&hub, a))
-            .ok_or("넘길 수 있는 다른 팀원이 없어요.")?;
+            .ok_or(t!("No other member can take over."))?;
         {
             let mut tasks = self.tasks.lock().unwrap();
-            let task = tasks.get_mut(task_id).ok_or("작업을 찾을 수 없어요.")?;
+            let task = tasks.get_mut(task_id).ok_or(t!("Task not found."))?;
             if task.info.status != "running" {
-                return Err("실행 중인 작업만 다른 팀원에게 넘길 수 있어요.".into());
+                return Err(t!("Only a running task can be handed to another member.").into());
             }
             task.reassign_to = Some(next);
         }
@@ -1252,7 +1252,7 @@ impl Orchestra {
         Ok(json!({ "task_id": id, "merge_state": "discarded" }))
     }
 
-    /// End the 터미널 tab's shells left in a removed worktree. Off the async
+    /// End the Terminal tab's shells left in a removed worktree. Off the async
     /// runtime: closing a Windows pseudoconsole can wait on its output.
     async fn close_terminals_under(&self, path: std::path::PathBuf) {
         let app = self.app.clone();
@@ -1724,7 +1724,7 @@ async fn run_turn(app: Core, token: String, task_id: String, message: String, wr
             }
             let sb = match created {
                 Ok(Ok(sb)) => sb,
-                Ok(Err(e)) => return fail(&orch, &task_id, &format!("작업 폴더(worktree)를 만들지 못했어요: {e}")),
+                Ok(Err(e)) => return fail(&orch, &task_id, &t!("Couldn't create the task's worktree: {e}", e)),
                 Err(e) => return fail(&orch, &task_id, &e.to_string()),
             };
             let rel = std::path::Path::new(&cwd).strip_prefix(&sb.repo).map(|p| p.to_path_buf()).unwrap_or_default();
