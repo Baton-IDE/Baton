@@ -789,13 +789,14 @@ impl ExtensionPage {
         });
         let files = supported_files(one, cx);
         // One just made says nothing of itself yet.
-        if one.author.is_none() && one.license.is_none() && homepage.is_none() && files.is_empty() {
+        if one.author.is_none() && one.publisher.is_none() && one.license.is_none() && homepage.is_none() && files.is_empty() {
             return div();
         }
         section(t!("Details"), cx)
             .gap(px(0.))
             .text_size(text(12.5))
             .children(one.author.as_deref().map(|author| row(t!("Author"), words(author))))
+            .children(one.publisher.as_deref().map(|publisher| row(t!("Publisher"), words(publisher))))
             .children(one.license.as_deref().map(|license| row(t!("License"), words(license))))
             .children(homepage.map(|homepage| row(t!("Homepage"), homepage)))
             .children((!files.is_empty()).then(|| {
@@ -873,7 +874,6 @@ impl Render for ExtensionPage {
             let words = div().p(px(24.)).text_size(text(13.)).text_color(t.muted).child(words);
             return page.child(words.debug_selector(|| "page-missing".into()));
         };
-        let publisher = one.publisher.as_ref().map(|publisher| format!("{publisher} · "));
         let version = match &one.update {
             Some(next) => format!("v{} → v{next}", one.version),
             None => format!("v{}", one.version),
@@ -902,7 +902,7 @@ impl Render for ExtensionPage {
                         div()
                             .text_size(text(12.5))
                             .text_color(t.muted)
-                            .child(format!("{}{version}", publisher.unwrap_or_default())),
+                            .child(one.byline(&version)),
                     )
                     .child(self.actions(&one, cx)),
             );

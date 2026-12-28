@@ -309,10 +309,9 @@ impl ExtensionsView {
         let off = one.enabled == Some(false);
         let selector = format!("{}-{}", section.id(), one.id);
         let id = one.id.clone();
-        let publisher = one.publisher.as_ref().map(|publisher| format!("{publisher} · "));
         // Ahead of the rest, so that a narrow side bar cuts the version off and not this.
         let state_words = if off { t!("Disabled · ") } else { "" };
-        let version = format!("{state_words}{}v{}", publisher.unwrap_or_default(), one.version);
+        let version = format!("{state_words}{}", one.byline(&format!("v{}", one.version)));
         let actions = match busy {
             Some(busy) => progress(busy, cx).into_any_element(),
             None => {

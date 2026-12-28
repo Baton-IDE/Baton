@@ -211,9 +211,18 @@ impl Extension {
         version_notice(self.baton.as_deref(), env!("CARGO_PKG_VERSION"))
     }
 
-    /// Whether the name, the description, the publisher or a keyword has `query` (in lower case).
+    /// The version, or `version`, after who made it: the author, or whoever published it if that isn't known.
+    pub fn byline(&self, version: &str) -> String {
+        let named = |name: &&String| !name.trim().is_empty();
+        match self.author.as_ref().filter(named).or(self.publisher.as_ref().filter(named)) {
+            Some(maker) => format!("{maker} · {version}"),
+            None => version.to_owned(),
+        }
+    }
+
+    /// Whether the name, the description, the author, the publisher or a keyword has `query` (in lower case).
     pub fn matches(&self, query: &str) -> bool {
-        let more = [&self.description, &self.publisher].into_iter().flatten();
+        let more = [&self.description, &self.author, &self.publisher].into_iter().flatten();
         query.is_empty() || [&self.name].into_iter().chain(more).chain(&self.keywords).any(|text| text.to_lowercase().contains(query))
     }
 
@@ -1141,9 +1150,8 @@ mod tests {
         assert!(!is_newer("1.0.0", "1.0.0") && !is_newer("1.0", "0.1.0") && !is_newer("2.0.0", "next") && !is_newer("1.0.0.1", "0.1.0"));
     }
 
-    #[test]
-    fn keywords_recommend_by_file_name_or_ending() {
-        let mut one = ExtensionsStore::from_listed(&RegistryEntry {
+    fn listed() -> Extension {
+        ExtensionsStore::from_listed(&RegistryEntry {
             id: "x".into(),
             name: "X".into(),
             version: "1.0.0".into(),
@@ -1158,7 +1166,25 @@ mod tests {
             permissions: None,
             translations: Vec::new(),
             files: Vec::new(),
-        });
+        })
+    }
+
+    #[test]
+    fn the_author_comes_before_the_publisher() {
+        let mut one = listed();
+        assert_eq!(one.byline("v1.0.0"), "v1.0.0");
+        one.publisher = Some("baton".into());
+        assert_eq!(one.byline("v1.0.0"), "baton · v1.0.0");
+        one.author = Some(" ".into());
+        assert_eq!(one.byline("v1.0.0"), "baton · v1.0.0");
+        one.author = Some("Catppuccin".into());
+        assert_eq!(one.byline("v1.0.0 → v1.1.0"), "Catppuccin · v1.0.0 → v1.1.0");
+        assert!(one.matches("catppuccin") && one.matches("baton") && !one.matches("dracula"));
+    }
+
+    #[test]
+    fn keywords_recommend_by_file_name_or_ending() {
+        let mut one = listed();
         let files = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
         assert!(one.recommended_for(&files(&["a.txt", "Main.RS"])) && one.recommended_for(&files(&["cargo.toml"])));
         assert!(!one.recommended_for(&files(&["rs", "a.rust", "Cargo.lock"])) && !one.recommended_for(&[]));
