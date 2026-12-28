@@ -144,7 +144,9 @@ fn writes_go_one_after_another_in_pieces() {
         r##"
         const socket = await open();
         const data = new Uint8Array(2 * 1024 * 1024 + 3);
-        for (let i = 0; i < data.length; i++) data[i] = i % 251;
+        // Doubled by the engine: a loop over every byte can go past the turn limit on a slow computer.
+        for (let i = 0; i < 251; i++) data[i] = i;
+        for (let n = 251; n < data.length; n *= 2) data.copyWithin(n, 0, n);
         const done = [];
         const all = [
             socket.write(data).then(() => done.push("big")),
