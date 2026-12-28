@@ -37,7 +37,7 @@ Baton is a desktop app that runs Claude Code, Codex, Antigravity and DeepSeek si
 **Extensions**
 
 - Install themes, file icons, languages and language servers from inside the app.
-- Write your own extensions in JavaScript. They run in a sandbox, can't start programs on your computer, and ask before they get access to anything.
+- Write your own extensions in JavaScript; the [extension guide](native/crates/ext/GUIDE.md) shows how. They run in a sandbox, can't start programs on your computer, and ask before they get access to anything.
 - The app is in English; other languages, such as Korean, are installed as language packs.
 
 ## Install
