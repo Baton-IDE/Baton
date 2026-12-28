@@ -32,6 +32,7 @@ use crate::{
 
 type StartRecord = (String, String, Option<String>, Later<Result<(), String>>);
 type CallRecord = (String, Call, Later<Result<Value, String>>);
+type SaveRecord = (String, Option<Value>, Later<Result<(), String>>);
 
 #[derive(Default)]
 pub struct FakeExtApi {
@@ -42,6 +43,11 @@ pub struct FakeExtApi {
     replies: RefCell<Vec<(u64, Result<Value, String>)>>,
     answers: RefCell<Vec<(u64, Answer)>>,
     events: RefCell<Vec<(String, Value)>>,
+    /// What [`ExtHostApi::settings`] gives.
+    pub values: RefCell<Map<String, Value>>,
+    pub setting_reads: Cell<usize>,
+    /// The settings that were to be saved: id, value and the reply.
+    pub saves: RefCell<Vec<SaveRecord>>,
 }
 
 impl FakeExtApi {
@@ -62,9 +68,19 @@ impl FakeExtApi {
         let calls = self.calls.borrow();
         let command = |call: &CallRecord| match &call.1 {
             Call::Command { command, args, values } => Some((command.clone(), args.clone(), values.clone().into())),
-            Call::View { .. } => None,
+            Call::View { .. } | Call::Decorate { .. } => None,
         };
         calls.iter().filter_map(command).collect()
+    }
+
+    /// The files that were to be painted: the number of the call, the decorator and the file.
+    pub fn decorated(&self) -> Vec<(usize, String, DecoratedFile)> {
+        let calls = self.calls.borrow();
+        let one = |(at, call): (usize, &CallRecord)| match &call.1 {
+            Call::Decorate { decorator, file } => Some((at, decorator.clone(), file.clone())),
+            _ => None,
+        };
+        calls.iter().enumerate().filter_map(one).collect()
     }
 
     pub fn resolve_call(&self, index: usize, result: Result<Value, String>) {
@@ -133,6 +149,18 @@ impl ExtHostApi for FakeExtApi {
 
     fn event(&self, name: &str, data: Value) {
         self.events.borrow_mut().push((name.to_owned(), data));
+    }
+
+    fn settings(&self, _: &str) -> Reply<Result<Map<String, Value>, String>> {
+        self.setting_reads.set(self.setting_reads.get() + 1);
+        let values = self.values.borrow().clone();
+        Box::pin(async move { Ok(values) })
+    }
+
+    fn set_setting(&self, _: &str, id: &str, value: Option<Value>) -> Reply<Result<(), String>> {
+        let later = Later::new();
+        self.saves.borrow_mut().push((id.to_owned(), value, later.clone()));
+        Box::pin(later)
     }
 }
 
@@ -211,6 +239,27 @@ fn list_page(title: Option<&str>, row_title: &str) -> Value {
             "rows": [{ "id": "1", "title": row_title }]
         }
     })
+}
+
+/// One that paints in files, with this granted.
+pub fn painter(granted: Value) -> InstalledExtension {
+    let manifest = json!({
+        "id": "painter",
+        "name": "Painter",
+        "version": "1.0.0",
+        "contributes": {
+            "code": { "api": 1, "main": "main.js", "permissions": { "editor.active": true, "files.read": ["**"] } },
+            "decorations": [{ "id": "rainbow", "title": "Indent rainbow" }]
+        }
+    });
+    InstalledExtension {
+        manifest: serde_json::from_value(manifest).unwrap(),
+        enabled: true,
+        installed_at: 1,
+        source: String::new(),
+        granted: granted.as_object().unwrap().clone(),
+        origins: Default::default(),
+    }
 }
 
 struct Harness {

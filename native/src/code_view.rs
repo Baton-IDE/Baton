@@ -38,6 +38,7 @@ use crate::{
     code_text::{self, Hunk, Mark, MarkKind, blame_line, from_disk, language, marks_in, offset_of, to_disk},
     code_words,
     composer_menu::shadow,
+    ext_host::ExtHost,
     prefs::Prefs,
     run_commands,
     shell_menu::{Trigger, icon_button},
@@ -47,6 +48,8 @@ use crate::{
 #[cfg(target_os = "macos")]
 use crate::shell_menu::ShowSearch;
 
+#[path = "code_view_decorations.rs"]
+mod decorations;
 #[path = "code_view_run.rs"]
 mod run;
 #[path = "code_view_lsp.rs"]
@@ -198,6 +201,10 @@ struct Buffer {
     bracket_shown: Option<Pair>,
     bracket_color: Option<Rgba>,
     bracket_marks: Option<RangeDecorationCollection>,
+    /// What extensions paint in it.
+    decorations: decorations::Decorations,
+    /// As the editor was told.
+    indent: code_indent::Indent,
     soft_wrap: bool,
     /// Same-word / same-selection highlights.
     word_target: Option<code_words::Target>,
@@ -259,6 +266,8 @@ impl Buffer {
             bracket_shown: None,
             bracket_color: None,
             bracket_marks: None,
+            decorations: Default::default(),
+            indent: code_indent::default_for(""),
             soft_wrap: false,
             word_target: None,
             word_edits: None,
@@ -341,22 +350,30 @@ fn reload(
     scroll
 }
 
+fn bracket_look(accent: Rgba) -> (RangeDecorationStyle, Hsla) {
+    (RangeDecorationStyle::Frame, Hsla::from(accent).opacity(0.55))
+}
+
 /// Frames the two brackets of a matched pair.
 fn bracket_decorations(pair: Pair, accent: Rgba) -> Vec<RangeDecoration> {
-    let frame = Hsla::from(accent).opacity(0.55);
+    let (style, frame) = bracket_look(accent);
     vec![
-        RangeDecoration::new(pair.open..pair.open + 1).with_style(RangeDecorationStyle::Frame).with_color(frame),
-        RangeDecoration::new(pair.close..pair.close + 1).with_style(RangeDecorationStyle::Frame).with_color(frame),
+        RangeDecoration::new(pair.open..pair.open + 1).with_style(style).with_color(frame),
+        RangeDecoration::new(pair.close..pair.close + 1).with_style(style).with_color(frame),
     ]
+}
+
+fn word_look(text: Rgba) -> (RangeDecorationStyle, Hsla) {
+    (RangeDecorationStyle::Fill, Hsla::from(text).opacity(0.10))
 }
 
 /// Builds neutral fills for matching word/selection occurrences.
 fn word_decorations(ranges: &[Range<usize>], text: Rgba) -> Vec<RangeDecoration> {
-    let fill = Hsla::from(text).opacity(0.10);
+    let (style, fill) = word_look(text);
     ranges
         .iter()
         .cloned()
-        .map(|range| RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(fill))
+        .map(|range| RangeDecoration::new(range).with_style(style).with_color(fill))
         .collect()
 }
 
@@ -468,6 +485,7 @@ impl EventEmitter<CodeViewEvent> for CodeView {}
 pub struct CodeView {
     code: Entity<Code>,
     terminals: Option<Entity<Terminals>>,
+    ext_host: Option<Entity<ExtHost>>,
     /// Snapshot of `runCommands` pref so changes redraw open headers.
     run_prefs: serde_json::Value,
     /// Has the keyboard while there is no text that could.
@@ -522,6 +540,7 @@ impl CodeView {
                     this.recolor_words(id, cx);
                     this.recolor_problems(id, cx);
                 }
+                this.recolor_decorations(cx);
             }),
             cx.observe_global_in::<Prefs>(window, |this, window, cx| {
                 this.sync_wrap(window, cx);
@@ -540,6 +559,7 @@ impl CodeView {
         let mut this = Self {
             code,
             terminals,
+            ext_host: None,
             run_prefs,
             focus: cx.focus_handle(),
             buffers: Vec::new(),
@@ -726,6 +746,7 @@ impl CodeView {
                 }
             }
         }
+        self.refresh_decorations(cx);
     }
 
     fn on_code(&mut self, event: &CodeEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -787,6 +808,7 @@ impl CodeView {
                     if lang_changed || default_changed {
                         let text = editor.read(cx).text().to_string();
                         let indent = code_indent::detect(&text, &buffer.path);
+                        buffer.indent = indent;
                         editor.update(cx, |editor, cx| {
                             editor.set_tab_size(TabSize { tab_size: indent.size, hard_tabs: indent.hard_tabs }, cx);
                         });
@@ -808,6 +830,7 @@ impl CodeView {
         unread.into_iter().for_each(|id| self.read(id, false, window, cx));
         rebracket.into_iter().for_each(|id| self.compute_brackets(id, cx));
         self.servers_follow(folder, from, to, cx);
+        self.refresh_decorations(cx);
         self.notify_all(cx);
     }
 
@@ -868,6 +891,7 @@ impl CodeView {
                 }));
                 if code_indent::detect_from_text(&buffer.saved).is_none() {
                     let indent = code_indent::detect(&text, &buffer.path);
+                    buffer.indent = indent;
                     editor.update(cx, |editor, cx| {
                         editor.set_tab_size(TabSize { tab_size: indent.size, hard_tabs: indent.hard_tabs }, cx);
                     });
@@ -886,6 +910,7 @@ impl CodeView {
                 state.set_tab_size(TabSize { tab_size: indent.size, hard_tabs: indent.hard_tabs }, cx);
                 state
             });
+            buffer.indent = indent;
             buffer.soft_wrap = wrap;
             let marks = Rc::new(buffer.marks.clone());
             let (bracket_marks, word_marks) = editor.update(cx, |editor, cx| {
@@ -1063,6 +1088,7 @@ impl CodeView {
         self.compute_marks(id, marks_delay, cx);
         self.compute_brackets(id, cx);
         self.sync_words(id, cx);
+        self.decorate_later(id, cx);
     }
 
     /// Finds out whether there are unsaved changes.

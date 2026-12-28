@@ -1,6 +1,6 @@
 //! Extensions with code: starts the helper process when it is needed and passes messages on.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -8,12 +8,14 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use baton_core::{Core, extensions};
+use baton_core::extensions::{self, InstalledExtension};
+use baton_core::Core;
+use baton_ext::decorations::{DecoratedFile, MAX_TEXT};
 use baton_ext::host::LANGUAGE_PACK;
 use baton_ext::manifest::Contributions;
 use baton_ext::permissions::Permissions;
 use baton_ext::protocol::{Call, Folder, Level, MAX_LINE, ToApp, ToHost};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot};
@@ -27,6 +29,7 @@ use crate::ext_ipc::Apps;
 use crate::ext_net::{Net, Origins};
 use crate::ext_secrets::{self, Owner, Secrets};
 use crate::ext_server::Servers;
+use crate::ext_settings::{self, Settings};
 use crate::ext_socket::Sockets;
 use crate::ext_storage::StorageManager;
 
@@ -60,6 +63,7 @@ const ALLOWED_WINDOW_METHODS: &[&str] = &[
     "ui.input",
     "ui.openUrl",
     "editor.open",
+    "editor.decorations.refresh",
 ];
 
 /// For the window as well, with the permission of the same name.
@@ -67,6 +71,12 @@ const EDITOR_ACTIVE: &str = "editor.active";
 
 /// Tells the helper of a request to a web server of its script.
 const SERVER_REQUEST: &str = "server.request";
+
+/// A script changes one of its own settings.
+const SETTINGS_SET: &str = "settings.set";
+
+/// Tells an extension the value of every setting after a change.
+const SETTINGS_CHANGED: &str = "settings.changed";
 
 const STORAGE_METHODS: &[&str] = &[
     "storage.get",
@@ -81,7 +91,7 @@ pub enum ExtEvent {
     Started { ext: String },
     /// Its script failed, was stopped by a limit, or the helper process ended.
     Stopped { ext: String, error: String },
-    /// Something only the window can do; answer with [`ExtBackend::reply`]. `storage.*` and what [`ext_access`] does
+    /// Something only the window can do; answer with [`ExtBackend::reply`]. `storage.*`, `settings.set` and what [`ext_access`] does
     /// never come here, and `editor.active` only with the permission.
     Request { id: u64, ext: String, method: String, params: Value },
     Log { ext: String, level: Level, text: String },
@@ -90,6 +100,8 @@ pub enum ExtEvent {
     Servers { ext: String, ports: Vec<u16> },
     /// Baton itself, not the extension, needs the user or the key store; answer with [`ExtBackend::answer`].
     Ask { id: u64, ext: String, ask: Ask },
+    /// The user or the extension changed one of its settings; `values` has all of them. It knows of it already if it runs.
+    Settings { ext: String, values: Map<String, Value> },
 }
 
 /// Commands to the helper process; cheap to clone.
@@ -98,6 +110,7 @@ pub struct ExtBackend {
     core: Core,
     handle: tokio::runtime::Handle,
     cmd_tx: mpsc::UnboundedSender<Cmd>,
+    storage: Arc<StorageManager>,
     /// How often each extension was stopped: one stopped while its script is still being read must not start.
     stops: Arc<Mutex<HashMap<String, u64>>>,
 }
@@ -137,9 +150,10 @@ impl ExtBackend {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (events_tx, events_rx) = async_channel::unbounded();
         let mgr_core = core.clone();
-        handle.spawn(run_manager(mgr_core, launcher, cmd_rx, events_tx));
+        let storage = Arc::new(StorageManager::default());
+        handle.spawn(run_manager(mgr_core, launcher, storage.clone(), cmd_rx, events_tx));
         (
-            Self { core, handle: handle.clone(), cmd_tx, stops: Arc::default() },
+            Self { core, handle: handle.clone(), cmd_tx, storage, stops: Arc::default() },
             ExtReceiver { rx: events_rx },
         )
     }
@@ -148,6 +162,7 @@ impl ExtBackend {
     /// `folder`: the open folder's path, of which the script only gets the name.
     pub fn start(&self, ext: String, main: String, folder: Option<String>) -> impl Future<Output = Result<(), String>> + Send + 'static {
         let core = self.core.clone();
+        let storage = self.storage.clone();
         let cmd_tx = self.cmd_tx.clone();
         let stops = self.stops.clone();
         let stop_count = move |ext: &str| stops.lock().unwrap_or_else(|e| e.into_inner()).get(ext).copied();
@@ -155,7 +170,7 @@ impl ExtBackend {
         let (tx, rx) = async_channel::bounded(1);
         self.handle.spawn(async move {
             let outcome = async {
-                let loaded = load_verified_script(&core, &ext, &main).await?;
+                let loaded = load_verified_script(&core, &storage, &ext, &main).await?;
                 if stop_count(&ext) != before {
                     return Err(baton_i18n::text(STOPPED_ERROR).to_owned());
                 }
@@ -211,6 +226,29 @@ impl ExtBackend {
         let _ = self.cmd_tx.send(Cmd::Event { name: name.to_owned(), data });
     }
 
+    /// The value of every setting of an installed extension, whether it runs or not.
+    pub fn settings(&self, ext: String) -> impl Future<Output = Result<Map<String, Value>, String>> + Send + 'static {
+        let (core, storage) = (self.core.clone(), self.storage.clone());
+        let (tx, rx) = async_channel::bounded(1);
+        self.handle.spawn(async move {
+            let outcome = async {
+                let specs = ext_settings::specs(&core, &ext).await?;
+                Ok(ext_settings::read(&core, &storage, &ext, specs).await?.values)
+            }
+            .await;
+            let _ = tx.try_send(outcome);
+        });
+        async move { rx.recv().await.unwrap_or_else(|_| Err(baton_i18n::text(SHUTDOWN_MESSAGE).to_owned())) }
+    }
+
+    /// Changes one setting, `None` to its default; [`ExtEvent::Settings`] follows.
+    pub fn set_setting(&self, ext: String, id: String, value: Option<Value>) -> impl Future<Output = Result<(), String>> + Send + 'static {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let change = SettingChange { ext, id, value, by: ChangedBy::Window(reply_tx) };
+        let _ = self.cmd_tx.send(Cmd::SetSetting { change });
+        async move { reply_rx.await.unwrap_or_else(|_| Err(baton_i18n::text(SHUTDOWN_MESSAGE).to_owned())) }
+    }
+
     pub fn reply(&self, id: u64, result: Result<Value, String>) {
         let _ = self.cmd_tx.send(Cmd::Reply { id, result });
     }
@@ -243,13 +281,32 @@ struct Loaded {
     source: String,
     /// See `InstalledExtension::origins`.
     origins: BTreeMap<String, bool>,
+    /// Can't change until the manager has them; from then on it tells of changes.
+    settings: Settings,
 }
 
-async fn load_verified_script(core: &Core, ext: &str, main: &str) -> Result<Loaded, String> {
+/// A change of a setting that is to be made.
+pub(crate) struct SettingChange {
+    ext: String,
+    id: String,
+    /// `None` for the default.
+    value: Option<Value>,
+    by: ChangedBy,
+}
+
+/// Who gets the answer.
+enum ChangedBy {
+    Window(oneshot::Sender<Result<(), String>>),
+    Script { proc_epoch: u64, run_id: u64, host_id: u64 },
+}
+
+pub(crate) async fn find_installed(core: &Core, ext: &str) -> Result<InstalledExtension, String> {
     let installed = extensions::ext_list_installed(core).await.map_err(|e| e.message)?;
-    let Some(entry) = installed.into_iter().find(|item| item.manifest.id == ext) else {
-        return Err(t!("Couldn't find the installed extension.").into());
-    };
+    installed.into_iter().find(|item| item.manifest.id == ext).ok_or_else(|| t!("Couldn't find the installed extension.").into())
+}
+
+async fn load_verified_script(core: &Core, storage: &StorageManager, ext: &str, main: &str) -> Result<Loaded, String> {
+    let entry = find_installed(core, ext).await?;
     if !entry.enabled {
         return Err(t!("A disabled extension can't run.").into());
     }
@@ -261,7 +318,8 @@ async fn load_verified_script(core: &Core, ext: &str, main: &str) -> Result<Load
     }
     let allowed = contrib.code.permissions.allowed_by(&Permissions::read_granted(&entry.granted));
     let script = extensions::ext_read_file(core, ext.to_owned(), main.to_owned()).await.map_err(|e| e.message)?;
-    Ok(Loaded { script, allowed, source: entry.source, origins: entry.origins })
+    let settings = ext_settings::read(core, storage, ext, contrib.settings).await?;
+    Ok(Loaded { script, allowed, source: entry.source, origins: entry.origins, settings })
 }
 
 enum HostLauncher {
@@ -308,6 +366,9 @@ enum Cmd {
         name: String,
         data: Value,
     },
+    SetSetting {
+        change: SettingChange,
+    },
     Reply {
         id: u64,
         result: Result<Value, String>,
@@ -338,6 +399,10 @@ pub(crate) enum HostMsg {
     ServerStarted { proc_epoch: u64, ext: String, run_id: u64, host_id: u64, id: u64, result: Result<u16, String> },
     /// [`SERVER_REQUEST`] and its data.
     ServerRequest { proc_epoch: u64, ext: String, run_id: u64, data: Value },
+    /// Whether the extension may have the file of the pending call `call_id`; `folder` is where it was looked for.
+    DecorateChecked { call_id: u64, decorator: String, file: DecoratedFile, folder: String, readable: bool },
+    /// All settings, if the change made a difference.
+    SettingDone { change: SettingChange, result: Result<Option<Settings>, String> },
     Ask(Question),
 }
 
@@ -575,6 +640,9 @@ struct Manager {
     pending_app_requests: HashMap<u64, PendingAppRequest>,
     /// Requests to [`ext_access`] that run, by extension; those of earlier runs too, until they end.
     access_running: HashMap<String, usize>,
+    /// Changes of settings that wait, by extension: one after another, so that the last one counts. An extension is in here
+    /// as long as one is being made.
+    setting_changes: HashMap<String, VecDeque<SettingChange>>,
 }
 
 impl Manager {
@@ -605,7 +673,7 @@ impl Manager {
         folder: Option<String>,
         reply: oneshot::Sender<Result<(), String>>,
     ) {
-        let Loaded { script, allowed, source, origins } = loaded;
+        let Loaded { script, allowed, source, origins, settings } = loaded;
         let folder = self.folder.clone().unwrap_or(folder);
         // Fail any previous instance of this extension cleanly before restarting.
         self.clear_ext_waiters(&ext, baton_i18n::text(STOPPED_ERROR));
@@ -619,7 +687,7 @@ impl Manager {
         };
 
         let wire_folder = folder.as_deref().map(folder_name);
-        let msg = ToHost::Start { ext: ext.clone(), script, folder: wire_folder };
+        let msg = ToHost::Start { ext: ext.clone(), script, folder: wire_folder, settings: settings.values };
         if let Err(err) = self.process.as_ref().unwrap().send(&msg) {
             self.handle_process_closed(proc_epoch);
             let _ = reply.send(Err(err));
@@ -700,10 +768,15 @@ impl Manager {
         let id = self.next_call_id;
         self.next_call_id += 1;
         let limit = match &call {
-            Call::View { .. } => CALL_TIMEOUT,
+            Call::View { .. } | Call::Decorate { .. } => CALL_TIMEOUT,
             Call::Command { .. } => COMMAND_TIMEOUT,
         };
-        if let Err(err) = proc.send(&ToHost::Call { id, ext: ext.clone(), call }) {
+        let sent = match call {
+            // Sent once its file is checked; the call is pending already, so that a stop or too long a check ends it.
+            Call::Decorate { decorator, file } => self.check_decorate(id, entry, decorator, file),
+            call => proc.send(&ToHost::Call { id, ext: ext.clone(), call }),
+        };
+        if let Err(err) = sent {
             let _ = reply.send(Err(err));
             return;
         }
@@ -711,6 +784,45 @@ impl Manager {
             id,
             PendingCall { ext, proc_epoch, run_id, reply, deadline: Instant::now() + limit },
         );
+    }
+
+    /// The extension gets the text of the file, so it needs the permissions to read it. Whether they open this one is
+    /// checked on a blocking thread.
+    fn check_decorate(&self, call_id: u64, entry: &ExtEntry, decorator: String, file: DecoratedFile) -> Result<(), String> {
+        entry.access.require(EDITOR_ACTIVE)?;
+        entry.access.require("files.read")?;
+        let folder = entry.folder.clone().filter(|path| !path.is_empty()).ok_or(baton_i18n::text(ext_access::NO_FOLDER))?;
+        if file.text.len() > MAX_TEXT {
+            return Err(t!("Files larger than 1 MB can't be read: {path}", path = file.path));
+        }
+        let (access, root, path) = (entry.access.clone(), folder.clone(), file.path.clone());
+        let work = tokio::task::spawn_blocking(move || {
+            std::fs::canonicalize(root).is_ok_and(|root| access.readable(&root, &path).is_some())
+        });
+        let host_tx = self.host_tx.clone();
+        tokio::spawn(async move {
+            let readable = work.await.unwrap_or(false);
+            let _ = host_tx.send(HostMsg::DecorateChecked { call_id, decorator, file, folder, readable });
+        });
+        Ok(())
+    }
+
+    fn handle_decorate_checked(&mut self, call_id: u64, decorator: String, file: DecoratedFile, folder: &str, readable: bool) {
+        // Not there anymore if it took too long or that run of the extension is over; then it was answered.
+        let Some(pending) = self.pending_calls.get(&call_id) else { return };
+        let (ext, proc_epoch, run_id) = (pending.ext.clone(), pending.proc_epoch, pending.run_id);
+        let same_folder = self.run_of(proc_epoch, &ext, run_id).map(|entry| entry.folder.as_deref() == Some(folder));
+        let sent = match (same_folder, &self.process) {
+            (Some(true), Some(_)) if !readable => Err(t!("Couldn't show this file to the extension: {path}", path = file.path)),
+            (Some(true), Some(proc)) => proc.send(&ToHost::Call { id: call_id, ext, call: Call::Decorate { decorator, file } }),
+            (Some(false), _) => Err(baton_i18n::text(FOLDER_CHANGED_ERROR).into()),
+            _ => Err(baton_i18n::text(NOT_RUNNING_ERROR).into()),
+        };
+        if let Err(error) = sent
+            && let Some(pending) = self.pending_calls.remove(&call_id)
+        {
+            let _ = pending.reply.send(Err(error));
+        }
     }
 
     fn handle_event(&mut self, name: &str, data: Value) {
@@ -733,6 +845,57 @@ impl Manager {
             }
         }
         self.tell_files_changed(Instant::now());
+    }
+
+    fn set_setting(&mut self, change: SettingChange) {
+        if let Some(waiting) = self.setting_changes.get_mut(&change.ext) {
+            waiting.push_back(change);
+        } else {
+            self.setting_changes.insert(change.ext.clone(), VecDeque::new());
+            self.make_change(change);
+        }
+    }
+
+    fn make_change(&self, change: SettingChange) {
+        let (core, storage, host_tx) = (self.core.clone(), self.storage.clone(), self.host_tx.clone());
+        tokio::spawn(async move {
+            let result = ext_settings::set(&core, &storage, &change.ext, &change.id, change.value.clone()).await;
+            let _ = host_tx.send(HostMsg::SettingDone { change, result });
+        });
+    }
+
+    fn handle_setting_done(&mut self, change: SettingChange, result: Result<Option<Settings>, String>) {
+        let SettingChange { ext, by, .. } = change;
+        let result = result.map(|changed| {
+            if let Some(settings) = changed {
+                self.tell_settings(&ext, settings.values);
+            }
+        });
+        match by {
+            ChangedBy::Window(reply) => {
+                let _ = reply.send(result);
+            }
+            ChangedBy::Script { proc_epoch, run_id, host_id } => {
+                self.handle_storage_done(proc_epoch, ext.clone(), run_id, host_id, result.map(|()| Value::Null));
+            }
+        }
+        match self.setting_changes.get_mut(&ext).and_then(VecDeque::pop_front) {
+            Some(next) => self.make_change(next),
+            None => {
+                self.setting_changes.remove(&ext);
+            }
+        }
+    }
+
+    /// One that is starting is told at once too: the helper keeps it until the script has run, and an answer to
+    /// [`SETTINGS_SET`] must not come before it.
+    fn tell_settings(&self, ext: &str, values: Map<String, Value>) {
+        if let Some(proc) = &self.process
+            && self.extensions.get(ext).is_some_and(|entry| entry.proc_epoch == proc.epoch)
+        {
+            let _ = proc.send(&ToHost::Event { ext: ext.to_owned(), name: SETTINGS_CHANGED.into(), data: values.clone().into() });
+        }
+        let _ = self.events_tx.try_send(ExtEvent::Settings { ext: ext.to_owned(), values });
     }
 
     fn tell_files_changed(&mut self, now: Instant) {
@@ -852,6 +1015,16 @@ impl Manager {
                         let result = storage.handle(data_dir, ext.clone(), folder, method, params).await;
                         let _ = host_tx.send(HostMsg::StorageDone { proc_epoch, ext, run_id, host_id, result });
                     });
+                    return;
+                }
+
+                if method == SETTINGS_SET {
+                    let Some(id) = params["id"].as_str().map(str::to_owned) else {
+                        self.answer(host_id, Err(t!("The request isn't valid.").into()));
+                        return;
+                    };
+                    let value = params.get("value").filter(|value| !value.is_null()).cloned();
+                    self.set_setting(SettingChange { ext, id, value, by: ChangedBy::Script { proc_epoch, run_id, host_id } });
                     return;
                 }
 
@@ -1190,6 +1363,7 @@ impl Manager {
 async fn run_manager(
     core: Core,
     launcher: HostLauncher,
+    storage: Arc<StorageManager>,
     mut cmd_rx: mpsc::UnboundedReceiver<Cmd>,
     events_tx: async_channel::Sender<ExtEvent>,
 ) {
@@ -1206,7 +1380,7 @@ async fn run_manager(
         language_pack: None,
         events_tx,
         host_tx,
-        storage: Arc::new(StorageManager::default()),
+        storage,
         process: None,
         folder: None,
         next_proc_epoch: 1,
@@ -1217,6 +1391,7 @@ async fn run_manager(
         pending_calls: HashMap::new(),
         pending_app_requests: HashMap::new(),
         access_running: HashMap::new(),
+        setting_changes: HashMap::new(),
     };
 
     loop {
@@ -1241,6 +1416,7 @@ async fn run_manager(
                     Cmd::SetLanguagePack { path } => mgr.language_pack = Some(path),
                     Cmd::Call { ext, call, reply } => mgr.handle_call(ext, call, reply),
                     Cmd::Event { name, data } => mgr.handle_event(&name, data),
+                    Cmd::SetSetting { change } => mgr.set_setting(change),
                     Cmd::Reply { id, result } => mgr.handle_app_reply(id, result),
                     Cmd::Answer { id, answer } => mgr.handle_answer(id, answer),
                     Cmd::Shutdown { done } => {
@@ -1277,6 +1453,10 @@ async fn run_manager(
                     HostMsg::ServerRequest { proc_epoch, ext, run_id, data } => {
                         mgr.handle_server_request(proc_epoch, ext, run_id, data);
                     }
+                    HostMsg::DecorateChecked { call_id, decorator, file, folder, readable } => {
+                        mgr.handle_decorate_checked(call_id, decorator, file, &folder, readable);
+                    }
+                    HostMsg::SettingDone { change, result } => mgr.handle_setting_done(change, result),
                     HostMsg::Ask(question) => mgr.handle_question(question),
                     HostMsg::AccessDone { proc_epoch, ext, run_id, host_id, folder, result } => {
                         mgr.handle_access_done(proc_epoch, ext, run_id, host_id, folder, result);
@@ -1368,7 +1548,8 @@ mod tests {
 
     fn loaded(allowed: Value) -> Loaded {
         let allowed = Permissions::read(allowed.as_object().unwrap()).unwrap();
-        Loaded { script: String::new(), allowed, source: "https://list".into(), origins: BTreeMap::new() }
+        let settings = Settings { values: Map::new(), _lock: Arc::new(tokio::sync::Mutex::new(())).try_lock_owned().unwrap() };
+        Loaded { script: String::new(), allowed, source: "https://list".into(), origins: BTreeMap::new(), settings }
     }
 
     fn manager(tmp: &TempDir) -> (Manager, async_channel::Receiver<ExtEvent>, mpsc::UnboundedReceiver<HostMsg>) {
@@ -1398,6 +1579,7 @@ mod tests {
             pending_calls: HashMap::new(),
             pending_app_requests: HashMap::new(),
             access_running: HashMap::new(),
+            setting_changes: HashMap::new(),
         };
         (mgr, events_rx, host_rx)
     }
@@ -1487,6 +1669,10 @@ mod tests {
             panic!("expected ExtEvent::Request");
         };
         assert_eq!((ext.as_str(), method.as_str()), ("demo", "ui.toast"));
+
+        let refresh = "editor.decorations.refresh";
+        mgr.handle_host_line(1, request(7, "demo", refresh, json!({ "id": null })));
+        assert!(matches!(events_rx.try_recv(), Ok(ExtEvent::Request { method, .. }) if method == refresh));
 
         // Wrong id is ignored.
         mgr.handle_app_reply(app_req_id + 100, Ok(json!(null)));
@@ -1680,6 +1866,122 @@ mod tests {
         mgr.shutdown().await;
     }
 
+    fn decorate(mgr: &mut Manager, ext: &str, path: &str, text: String) -> oneshot::Receiver<Result<Value, String>> {
+        let file = DecoratedFile { path: path.into(), language: None, text, tab_size: 4, insert_spaces: true };
+        let (tx, rx) = oneshot::channel();
+        mgr.handle_call(ext.into(), Call::Decorate { decorator: "d".into(), file }, tx);
+        rx
+    }
+
+    async fn decorate_checked(mgr: &mut Manager, host_rx: &mut mpsc::UnboundedReceiver<HostMsg>) {
+        let Some(HostMsg::DecorateChecked { call_id, decorator, file, folder, readable }) = host_rx.recv().await else {
+            panic!("expected DecorateChecked");
+        };
+        mgr.handle_decorate_checked(call_id, decorator, file, &folder, readable);
+    }
+
+    #[tokio::test]
+    async fn only_files_an_extension_may_read_are_given_to_its_decorators() {
+        let tmp = TempDir::new("decorate");
+        let folder = tmp.0.join("one");
+        std::fs::create_dir_all(&folder).unwrap();
+        for path in [folder.join("a.txt"), folder.join("a.rs"), folder.join(".env"), tmp.0.join("x.txt")] {
+            std::fs::write(path, "saved").unwrap();
+        }
+        let folder = folder.to_string_lossy().into_owned();
+        let (mut mgr, events_rx, mut host_rx) = manager(&tmp);
+        let (proc, mut out_rx) = make_fake_process(1);
+        mgr.process = Some(proc);
+        for (ext, allowed) in [
+            ("some", json!({ "files.read": ["*.txt", "**/*.txt", ".env"], "editor.active": true })),
+            ("no-editor", json!({ "files.read": ["**"] })),
+            ("no-files", json!({ "editor.active": true })),
+        ] {
+            mgr.handle_start(ext.into(), loaded(allowed), Some(folder.clone()), oneshot::channel().0);
+            read_sent(&mut out_rx);
+            if ext == "some" {
+                let error = decorate(&mut mgr, ext, "a.txt", String::new()).await.unwrap();
+                assert_eq!(error, Err(NOT_RUNNING_ERROR.into()));
+            }
+            mgr.handle_host_line(1, ToApp::Started { ext: ext.into() });
+            events_rx.try_recv().unwrap();
+        }
+
+        // It gets the text of the editor, of any length up to the limit, and its answer comes back.
+        let text = "x".repeat(MAX_TEXT);
+        let answer = decorate(&mut mgr, "some", "a.txt", text.clone());
+        assert!(out_rx.try_recv().is_err());
+        decorate_checked(&mut mgr, &mut host_rx).await;
+        let ToHost::Call { id, ext, call: Call::Decorate { decorator, file } } = read_sent(&mut out_rx) else { panic!() };
+        assert_eq!((ext.as_str(), decorator.as_str(), file.path.as_str()), ("some", "d", "a.txt"));
+        assert!(file.text == text);
+        mgr.handle_host_line(1, ToApp::Reply { id, result: Ok(json!([])) });
+        assert_eq!(answer.await.unwrap(), Ok(json!([])));
+
+        // Refused without looking for the file.
+        for (ext, permission) in [("no-editor", "editor.active"), ("no-files", "files.read")] {
+            let error = decorate(&mut mgr, ext, "a.txt", String::new()).await.unwrap().unwrap_err();
+            assert!(error.starts_with(&format!("The {permission} permission is required.")), "{error}");
+        }
+        let error = decorate(&mut mgr, "some", "a.txt", text + "x").await.unwrap().unwrap_err();
+        assert!(error.contains("larger than 1 MB"), "{error}");
+        assert!(host_rx.try_recv().is_err());
+
+        for path in ["a.rs", ".env", "../x.txt", "missing.txt"] {
+            let answer = decorate(&mut mgr, "some", path, String::new());
+            decorate_checked(&mut mgr, &mut host_rx).await;
+            assert_eq!(answer.await.unwrap(), Err(format!("Couldn't show this file to the extension: {path}")));
+        }
+
+        mgr.handle_set_folder(None);
+        for _ in 0..3 {
+            read_sent(&mut out_rx);
+        }
+        assert_eq!(decorate(&mut mgr, "some", "a.txt", String::new()).await.unwrap(), Err(ext_access::NO_FOLDER.into()));
+        assert!(out_rx.try_recv().is_err() && host_rx.try_recv().is_err() && mgr.pending_calls.is_empty());
+        mgr.shutdown().await;
+    }
+
+    /// Whatever happens during the check, the window gets one answer and the helper nothing.
+    #[tokio::test]
+    async fn a_file_isnt_given_to_a_decorator_when_things_changed_during_the_check() {
+        let tmp = TempDir::new("decorate-end");
+        std::fs::write(tmp.0.join("a.txt"), "x").unwrap();
+        let folder = tmp.0.to_string_lossy().into_owned();
+        let (mut mgr, _events_rx, mut host_rx) = manager(&tmp);
+        for (change, expected) in [
+            ("stop", STOPPED_ERROR), ("restart", STOPPED_ERROR), ("stopped", "x"), ("died", PROCESS_DIED_ERROR),
+            ("folder", FOLDER_CHANGED_ERROR), ("too long", CALL_TIMEOUT_ERROR),
+        ] {
+            let (process, mut sent) = make_fake_process(2);
+            mgr.process = Some(process);
+            mgr.folder = None;
+            let start = |mgr: &mut Manager| {
+                let allowed = json!({ "files.read": ["**"], "editor.active": true });
+                mgr.handle_start("demo".into(), loaded(allowed), Some(folder.clone()), oneshot::channel().0);
+                mgr.handle_host_line(2, ToApp::Started { ext: "demo".into() });
+            };
+            start(&mut mgr);
+            let answer = decorate(&mut mgr, "demo", "a.txt", String::new());
+            match change {
+                "stop" => mgr.handle_stop("demo"),
+                "restart" => start(&mut mgr),
+                "stopped" => mgr.handle_host_line(2, ToApp::Stopped { ext: "demo".into(), error: "x".into() }),
+                "died" => mgr.handle_process_closed(2),
+                "folder" => mgr.handle_set_folder(Some("/other".into())),
+                _ => mgr.handle_timeouts(Instant::now() + CALL_TIMEOUT),
+            }
+            decorate_checked(&mut mgr, &mut host_rx).await;
+            assert_eq!(answer.await.unwrap(), Err(expected.into()), "{change}");
+            assert!(mgr.pending_calls.is_empty(), "{change}");
+            while let Ok(bytes) = sent.try_recv() {
+                let message = serde_json::from_slice(&bytes).unwrap();
+                assert!(!matches!(message, ToHost::Call { .. }), "{change}");
+            }
+        }
+        mgr.shutdown().await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn events_go_to_those_with_the_permission_and_not_too_often() {
         let tmp = TempDir::new("events");
@@ -1745,12 +2047,167 @@ mod tests {
         std::fs::write(dir.join("extension.json"), manifest.to_string()).unwrap();
         std::fs::write(dir.join("main.js"), "1").unwrap();
         extensions::ext_set_enabled(&core, "demo".into(), true).await.unwrap();
-        assert!(load_verified_script(&core, "demo", "main.js").await.unwrap().allowed.is_empty());
+        let storage = StorageManager::default();
+        assert!(load_verified_script(&core, &storage, "demo", "main.js").await.unwrap().allowed.is_empty());
 
         let granted = json!({ "files.read": ["b", "**"], "history.read": true });
         extensions::ext_set_granted(&core, "demo".into(), granted.as_object().unwrap().clone()).await.unwrap();
-        let Loaded { script, allowed, .. } = load_verified_script(&core, "demo", "main.js").await.unwrap();
+        let Loaded { script, allowed, .. } = load_verified_script(&core, &storage, "demo", "main.js").await.unwrap();
         assert_eq!((script.as_str(), Value::Object(allowed.to_map())), ("1", json!({ "files.read": ["b"] })));
+    }
+
+    fn install_with_settings(tmp: &TempDir, ext: &str) -> PathBuf {
+        let dir = tmp.dirs().data.join("extensions").join(ext);
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = json!([
+            { "id": "on", "title": "On", "type": "boolean", "default": true },
+            { "id": "size", "title": "Size", "type": "number", "default": 4, "max": 8 },
+            { "id": "color", "title": "Color", "type": "color", "default": "#FF0000" },
+        ]);
+        let contributes = json!({ "code": { "api": 1, "main": "main.js" }, "settings": settings });
+        let manifest = json!({ "id": ext, "name": ext, "version": "1.0.0", "contributes": contributes });
+        std::fs::write(dir.join("extension.json"), manifest.to_string()).unwrap();
+        std::fs::write(dir.join("main.js"), "1").unwrap();
+        tmp.dirs().data.join("extension-storage").join(ext).join("settings.json")
+    }
+
+    #[tokio::test]
+    async fn settings_are_kept_and_checked_whether_the_extension_runs_or_not() {
+        let tmp = TempDir::new("settings");
+        let file = install_with_settings(&tmp, "demo");
+        let core = test_core(&tmp);
+        extensions::ext_set_enabled(&core, "demo".into(), false).await.unwrap();
+        // The script isn't needed.
+        std::fs::remove_file(tmp.dirs().data.join("extensions/demo/main.js")).unwrap();
+        let backend = || {
+            let program = PathBuf::from("/nonexistent-helper-must-not-spawn");
+            ExtBackend::start_manager_with_host(core.clone(), &tokio::runtime::Handle::current(), program, vec![])
+        };
+        let (ext, events) = backend();
+        let values = |on: bool, size: Value, color: &str| json!({ "on": on, "size": size, "color": color }).as_object().unwrap().clone();
+        let set = |id: &str, value: Option<Value>| ext.set_setting("demo".into(), id.into(), value);
+        assert_eq!(ext.settings("demo".into()).await, Ok(values(true, json!(4), "#FF0000")));
+
+        // Refused, or already so: nothing is written.
+        for (id, value) in [("on", json!("no")), ("on", Value::Null), ("size", json!(9)), ("color", json!("red")), ("other", json!(1)), ("__proto__", json!(1))] {
+            assert!(set(id, Some(value)).await.is_err(), "{id}");
+        }
+        assert!(ext.set_setting("missing".into(), "on".into(), None).await.is_err());
+        for (id, value) in [("on", None), ("on", Some(json!(true))), ("size", Some(json!(4.0))), ("color", Some(json!("#ff0000")))] {
+            assert_eq!(set(id, value).await, Ok(()), "{id}");
+        }
+        assert!(events.rx.is_empty() && !file.exists());
+
+        // At once, without losing one, and of the same setting the last one counts.
+        let (a, b, c) = (set("on", Some(json!(false))), set("size", Some(json!(5))), set("size", Some(json!(2.5))));
+        assert_eq!((a.await, b.await, c.await), (Ok(()), Ok(()), Ok(())));
+        for (on, size) in [(false, json!(4)), (false, json!(5)), (false, json!(2.5))] {
+            assert_eq!(events.rx.try_recv(), Ok(ExtEvent::Settings { ext: "demo".into(), values: values(on, size, "#FF0000") }));
+        }
+        let kept = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(kept(), json!({ "on": false, "size": 2.5 }));
+        assert_eq!(set("size", Some(json!(2.5))).await, Ok(()));
+        assert!(events.rx.is_empty());
+        ext.shutdown().await;
+        assert!(set("on", None).await.is_err());
+
+        // Another manager finds them; the default isn't kept.
+        let (ext, events) = backend();
+        assert_eq!(ext.settings("demo".into()).await, Ok(values(false, json!(2.5), "#FF0000")));
+        ext.set_setting("demo".into(), "size".into(), None).await.unwrap();
+        ext.set_setting("demo".into(), "on".into(), Some(json!(true))).await.unwrap();
+        assert_eq!((events.rx.len(), kept()), (2, json!({})));
+
+        // What doesn't fit any more is the default, and a broken file is set aside.
+        std::fs::write(&file, json!({ "size": 9, "gone": 1 }).to_string()).unwrap();
+        assert_eq!(ext.settings("demo".into()).await, Ok(values(true, json!(4), "#FF0000")));
+        std::fs::write(&file, "{broken").unwrap();
+        assert_eq!(ext.settings("demo".into()).await, Ok(values(true, json!(4), "#FF0000")));
+        assert_eq!(std::fs::read_to_string(file.with_file_name("settings.json.broken")).unwrap(), "{broken");
+        ext.set_setting("demo".into(), "size".into(), Some(json!(5))).await.unwrap();
+        assert_eq!(kept(), json!({ "size": 5 }));
+
+        let theme = tmp.dirs().data.join("extensions/theme");
+        std::fs::create_dir_all(&theme).unwrap();
+        std::fs::write(theme.join("extension.json"), json!({ "id": "theme", "name": "T", "version": "1.0.0" }).to_string()).unwrap();
+        assert_eq!(ext.settings("theme".into()).await, Ok(Map::new()));
+        assert!(ext.settings("missing".into()).await.is_err());
+        ext.shutdown().await;
+    }
+
+    async fn setting_done(mgr: &mut Manager, host_rx: &mut mpsc::UnboundedReceiver<HostMsg>) {
+        let Some(HostMsg::SettingDone { change, result }) = host_rx.recv().await else { panic!("expected SettingDone") };
+        mgr.handle_setting_done(change, result);
+    }
+
+    #[tokio::test]
+    async fn a_changed_setting_is_told_to_its_extension_then_the_window_then_who_changed_it() {
+        let tmp = TempDir::new("settings-told");
+        install_with_settings(&tmp, "demo");
+        let (mut mgr, events_rx, mut host_rx) = manager(&tmp);
+        let (process, mut sent) = make_fake_process(2);
+        mgr.process = Some(process);
+        mgr.handle_start("other".into(), loaded(json!({ "editor.active": true, "files.read": ["**"] })), None, oneshot::channel().0);
+        read_sent(&mut sent);
+        let values = |on: bool, size: i64| json!({ "on": on, "size": size, "color": "#FF0000" });
+        let by_window = |id: &str, value: Value| {
+            let (tx, rx) = oneshot::channel();
+            (SettingChange { ext: "demo".into(), id: id.into(), value: Some(value), by: ChangedBy::Window(tx) }, rx)
+        };
+
+        // Changed after the start has read the values and before the manager has it: the change comes after the start.
+        let (core, storage) = (mgr.core.clone(), mgr.storage.clone());
+        let start = load_verified_script(&core, &storage, "demo", "main.js").await.unwrap();
+        let (change, mut answer) = by_window("size", json!(5));
+        mgr.set_setting(change);
+        assert!(tokio::time::timeout(Duration::from_millis(100), host_rx.recv()).await.is_err());
+        mgr.handle_start("demo".into(), start, None, oneshot::channel().0);
+        let ToHost::Start { settings, .. } = read_sent(&mut sent) else { panic!("expected a start") };
+        assert_eq!(Value::Object(settings), values(true, 4));
+        let Some(HostMsg::SettingDone { change, result }) = host_rx.recv().await else { panic!("expected SettingDone") };
+        assert!(sent.try_recv().is_err() && events_rx.is_empty() && answer.try_recv().is_err());
+        mgr.handle_setting_done(change, result);
+        assert_eq!(read_sent(&mut sent), event("demo", SETTINGS_CHANGED, values(true, 5)));
+        let told = |on, size| ExtEvent::Settings { ext: "demo".into(), values: values(on, size).as_object().unwrap().clone() };
+        assert_eq!(events_rx.try_recv(), Ok(told(true, 5)));
+        assert_eq!(answer.await.unwrap(), Ok(()));
+
+        // By the script, before it has run to its end too: the new value is there when the answer comes, and only one answer does.
+        mgr.handle_host_line(2, request(7, "demo", SETTINGS_SET, json!({ "id": "on", "value": false })));
+        setting_done(&mut mgr, &mut host_rx).await;
+        assert_eq!(read_sent(&mut sent), event("demo", SETTINGS_CHANGED, values(false, 5)));
+        assert_eq!(read_sent(&mut sent), ToHost::Reply { id: 7, result: Ok(Value::Null) });
+        assert_eq!(events_rx.try_recv(), Ok(told(false, 5)));
+        mgr.handle_host_line(2, ToApp::Started { ext: "demo".into() });
+        events_rx.try_recv().unwrap();
+
+        // The same again, and what is refused: only the answer.
+        for (params, ok) in [
+            (json!({ "id": "on", "value": false }), true), (json!({ "id": "size", "value": 9 }), false),
+            (json!({ "id": "other", "value": 1 }), false), (json!({ "id": 1, "value": 1 }), false),
+        ] {
+            mgr.handle_host_line(2, request(8, "demo", SETTINGS_SET, params.clone()));
+            if params["id"].is_string() {
+                setting_done(&mut mgr, &mut host_rx).await;
+            }
+            let ToHost::Reply { id: 8, result } = read_sent(&mut sent) else { panic!("expected an answer") };
+            assert_eq!(result.is_ok(), ok, "{params}");
+        }
+        assert!(sent.try_recv().is_err() && events_rx.is_empty() && mgr.setting_changes.is_empty());
+
+        // Null is the default. The next start has what is kept, and no answer comes to a run that is over.
+        mgr.handle_host_line(2, request(9, "demo", SETTINGS_SET, json!({ "id": "on", "value": null })));
+        mgr.handle_stop("demo");
+        assert_eq!(read_sent(&mut sent), ToHost::Stop { ext: "demo".into() });
+        setting_done(&mut mgr, &mut host_rx).await;
+        assert_eq!(events_rx.try_recv(), Ok(told(true, 5)));
+        assert!(sent.try_recv().is_err());
+        assert_eq!(Value::Object(load_verified_script(&core, &storage, "demo", "main.js").await.unwrap().settings.values), values(true, 5));
+
+        // Not something the window can send to all.
+        mgr.handle_event(SETTINGS_CHANGED, json!({}));
+        assert!(sent.try_recv().is_err());
+        mgr.shutdown().await;
     }
 
     #[tokio::test]

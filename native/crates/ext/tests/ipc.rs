@@ -142,7 +142,7 @@ const GUIDE: &str = include_str!("../GUIDE.md");
 
 /// The script of the guide's Discord example.
 fn example() -> &'static str {
-    let section = &GUIDE[GUIDE.find("### 예제: Discord 활동 표시").expect("the example")..];
+    let section = &GUIDE[GUIDE.find("### Example: Discord activity status").expect("the example")..];
     // The manifest's block comes first, and `json` starts with `js` too.
     let script = section.split("```js").find(|part| part.starts_with(['\r', '\n'])).expect("its script");
     &script[..script.find("```").unwrap()]
@@ -186,7 +186,7 @@ fn the_guides_reader_puts_split_and_joined_frames_together() {
         host.answer(id, Ok(chunk(&piece)));
     }
     accept(&mut host, "socket.close");
-    let got = json!([[1, "{\"name\":\"한글\"}"], [3, ""], [2, "끝"], "Discord의 답이 너무 커요."]);
+    let got = json!([[1, "{\"name\":\"한글\"}"], [3, ""], [2, "끝"], "Discord's answer is too big."]);
     assert_eq!(host.result(), json!([got, true]));
 }
 

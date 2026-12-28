@@ -38,7 +38,7 @@ impl StorageManager {
         .map_err(|e| t!("Couldn't complete the storage operation: {e}", e))?
     }
 
-    fn file_lock(&self, path: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    pub(crate) fn file_lock(&self, path: &Path) -> Arc<tokio::sync::Mutex<()>> {
         let mut guard = self.locks.lock().unwrap_or_else(|e| e.into_inner());
         guard.entry(path.to_path_buf()).or_default().clone()
     }
@@ -116,7 +116,7 @@ fn require_key(params: &Value) -> Result<&str, String> {
         .ok_or_else(|| t!("A storage key is required.").to_owned())
 }
 
-fn load_map(path: &Path) -> Result<Map<String, Value>, String> {
+pub(crate) fn load_map(path: &Path) -> Result<Map<String, Value>, String> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
@@ -141,7 +141,7 @@ fn preserve_broken(path: &Path) {
     let _ = std::fs::rename(path, PathBuf::from(broken));
 }
 
-fn save_map(path: &Path, map: &Map<String, Value>) -> Result<(), String> {
+pub(crate) fn save_map(path: &Path, map: &Map<String, Value>) -> Result<(), String> {
     let bytes = serde_json::to_vec(map).map_err(|e| t!("Couldn't serialize the storage data: {e}", e))?;
     if bytes.len() > MAX_STORAGE_BYTES {
         return Err(baton_i18n::text(LIMIT_ERROR).into());

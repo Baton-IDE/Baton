@@ -257,7 +257,7 @@ fn run_io<R: BufRead>(mut reader: R, out: Arc<OutWriter>, turns: Arc<Turns>, lim
         };
 
         match msg {
-            ToHost::Start { ext, script, folder } => {
+            ToHost::Start { ext, script, folder, settings } => {
                 stop_existing(&mut extensions, &pending_requests, &ext);
                 let epoch = next_epoch;
                 next_epoch += 1;
@@ -277,6 +277,7 @@ fn run_io<R: BufRead>(mut reader: R, out: Arc<OutWriter>, turns: Arc<Turns>, lim
                         epoch,
                         script,
                         folder,
+                        settings: Value::Object(settings).to_string(),
                         limits,
                         cancel: worker_cancel,
                         rx,
@@ -364,6 +365,8 @@ struct WorkerConfig {
     epoch: u64,
     script: String,
     folder: Option<Folder>,
+    /// The value of every setting, as JSON.
+    settings: String,
     limits: Limits,
     cancel: Arc<AtomicBool>,
     rx: mpsc::Receiver<WorkerMsg>,
@@ -666,6 +669,9 @@ fn run_extension_worker(cfg: WorkerConfig) {
                     let (kind, name, key, payload, values) = match call {
                         Call::View { view, key, params } => ("view", view, key, params, Default::default()),
                         Call::Command { command, args, values } => ("command", command, String::new(), args, values),
+                        Call::Decorate { decorator, file } => {
+                            ("decorate", decorator, String::new(), serde_json::to_value(file).unwrap_or_default(), Default::default())
+                        }
                     };
                     let values_json = Value::Object(values).to_string();
                     let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "null".into());
@@ -756,6 +762,8 @@ fn install_prelude(ctx: &Context, cfg: &WorkerConfig, state: &Rc<WorkerState>) -
             Function::new(ctx.clone(), move || init_folder.clone()).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
+
+        host.set("initialSettings", cfg.settings.as_str()).map_err(|e| e.to_string())?;
 
         host.set("language", baton_i18n::language()).map_err(|e| e.to_string())?;
 
@@ -1636,6 +1644,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decorations::DecoratedFile;
     use serde_json::json;
 
     /// In-memory duplex stream pair driving `run_io` in a background thread.
@@ -1777,6 +1786,7 @@ mod tests {
                             Object.isFrozen(baton.git),
                             Object.isFrozen(baton.history),
                             Object.isFrozen(baton.secrets),
+                            Object.isFrozen(baton.settings),
                         ],
                         mutateThrew,
                         replaceGlobalThrew,
@@ -1786,6 +1796,7 @@ mod tests {
             "#
             .into(),
             folder: None,
+            settings: Default::default(),
         });
         assert_eq!(host.recv(), ToApp::Started { ext: "sec".into() });
 
@@ -1799,7 +1810,7 @@ mod tests {
         assert_eq!(val["direct"], json!(["undefined", "undefined", "undefined", "undefined", "undefined", "undefined", "undefined", "undefined"]));
         assert_eq!(val["viaEval"], val["direct"]);
         assert_eq!(val["viaFn"], val["direct"]);
-        assert_eq!(val["frozen"], json!(vec![true; 12]));
+        assert_eq!(val["frozen"], json!(vec![true; 13]));
         assert_eq!(val["mutateThrew"], true);
         assert_eq!(val["replaceGlobalThrew"], true);
         assert_eq!(val["globalKeysLeak"], json!([]));
@@ -1828,6 +1839,7 @@ mod tests {
             "#
             .into(),
             folder: Some(Folder { name: "init".into() }),
+            settings: Default::default(),
         });
         assert_eq!(host.recv(), ToApp::Started { ext: "tamper".into() });
 
@@ -1872,6 +1884,7 @@ mod tests {
             "#
             .into(),
             folder: None,
+            settings: Default::default(),
         });
         assert_eq!(host.recv(), ToApp::Started { ext: "esm".into() });
         host.send(&ToHost::Call {
@@ -1886,6 +1899,7 @@ mod tests {
             ext: "bad-import".into(),
             script: r#"import * as os from "os"; console.log(os);"#.into(),
             folder: None,
+            settings: Default::default(),
         });
         let (stopped, _) = host.recv_until(|m| matches!(m, ToApp::Stopped { ext, .. } if ext == "bad-import"));
         assert!(matches!(stopped, ToApp::Stopped { .. }));
@@ -1905,6 +1919,7 @@ mod tests {
             "#
             .into(),
             folder: None,
+            settings: Default::default(),
         });
         assert_eq!(host.recv(), ToApp::Started { ext: "dyn-import".into() });
         host.send(&ToHost::Call {
@@ -1951,6 +1966,7 @@ mod tests {
             "#
             .into(),
             folder: None,
+            settings: Default::default(),
         });
         assert_eq!(host.recv(), ToApp::Started { ext: "api".into() });
 
@@ -2030,6 +2046,7 @@ mod tests {
         let host = TestHost::start(Limits::default());
         host.send(&ToHost::Start {
             ext: "form".into(),
+            settings: Default::default(),
             script: r#"
                 baton.commands.on("got", (args, context) => ({ args, context }));
                 baton.commands.on("pass", () => baton.commands.run("got", 2));
@@ -2058,6 +2075,76 @@ mod tests {
     }
 
     #[test]
+    fn decorators_get_the_file_and_can_be_taken_back() {
+        let host = TestHost::start(Limits::default());
+        host.send(&ToHost::Start {
+            ext: "deco".into(),
+            settings: Default::default(),
+            script: r##"
+                baton.editor.decorate("echo", (...all) => all);
+                baton.editor.decorate("later", async (file) => [{ line: 1, start: 0, end: file.tabSize, color: "#ff0000" }]);
+                baton.editor.decorate("nothing", () => null);
+                baton.editor.decorate("throws", () => { throw new Error("no color"); });
+                const old = baton.editor.decorate("twice", () => "old");
+                const last = baton.editor.decorate("twice", () => "new");
+                baton.commands.on("old", old);
+                baton.commands.on("last", last);
+                baton.commands.on("refresh", async () => {
+                    await baton.editor.refreshDecorations("echo");
+                    await baton.editor.refreshDecorations();
+                    return baton.editor.refreshDecorations(1).catch((e) => e instanceof TypeError);
+                });
+                baton.commands.on("wrong", () => [["", () => null], [1, () => null], ["a", null]].map(([id, fn]) => {
+                    try { baton.editor.decorate(id, fn); return false; } catch (e) { return e instanceof TypeError; }
+                }));
+                Map.prototype.get = Map.prototype.set = Map.prototype.delete = () => { throw new Error("tampered map"); };
+            "##
+            .into(),
+            folder: None,
+        });
+        assert_eq!(host.recv(), ToApp::Started { ext: "deco".into() });
+
+        let decorate = |id: &str| {
+            let file = DecoratedFile { path: "src/a.txt".into(), language: None, text: "\ta\n".into(), tab_size: 4, insert_spaces: true };
+            Call::Decorate { decorator: id.into(), file }
+        };
+        let command = |id: &str| Call::Command { command: id.into(), args: json!(null), values: Default::default() };
+        let run = |id: u64, call: Call| {
+            host.send(&ToHost::Call { id, ext: "deco".into(), call });
+            let mut asked = Vec::new();
+            loop {
+                match host.recv() {
+                    ToApp::Request { id, method, params, .. } => {
+                        asked.push((method, params));
+                        host.send(&ToHost::Reply { id, result: Ok(json!(null)) });
+                    }
+                    ToApp::Reply { id: of, result } if of == id => return (result, asked),
+                    // The error of a call is in the log too.
+                    ToApp::Log { level: Level::Error, .. } => {}
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        };
+
+        let file = json!({ "path": "src/a.txt", "language": null, "text": "\ta\n", "tabSize": 4, "insertSpaces": true });
+        assert_eq!(run(1, decorate("echo")).0, Ok(json!([file])));
+        assert_eq!(run(2, decorate("later")).0, Ok(json!([{ "line": 1, "start": 0, "end": 4, "color": "#ff0000" }])));
+        assert_eq!(run(3, decorate("nothing")).0, Ok(json!(null)));
+        assert!(run(4, decorate("throws")).0.unwrap_err().contains("no color"));
+        assert_eq!(run(5, decorate("missing")).0, Err("Unknown decorator: missing".into()));
+
+        // Only its own registration is taken back.
+        run(6, command("old")).0.unwrap();
+        assert_eq!(run(7, decorate("twice")).0, Ok(json!("new")));
+        run(8, command("last")).0.unwrap();
+        assert_eq!(run(9, decorate("twice")).0, Err("Unknown decorator: twice".into()));
+
+        let refresh = |id: Value| ("editor.decorations.refresh".to_owned(), json!({ "id": id }));
+        assert_eq!(run(10, command("refresh")), (Ok(json!(true)), vec![refresh(json!("echo")), refresh(json!(null))]));
+        assert_eq!(run(11, command("wrong")).0, Ok(json!([true, true, true])));
+    }
+
+    #[test]
     fn waiting_for_reply_does_not_count_toward_turn_limit() {
         let limits = Limits { turn_time: Duration::from_millis(120), ..Limits::default() };
         let host = TestHost::start(limits);
@@ -2071,6 +2158,7 @@ mod tests {
             "#
             .into(),
             folder: None,
+            settings: Default::default(),
         });
         assert_eq!(host.recv(), ToApp::Started { ext: "wait".into() });
 
@@ -2113,6 +2201,7 @@ mod tests {
             "#
             .into(),
             folder: None,
+            settings: Default::default(),
         });
 
         let mut logs = Vec::new();
@@ -2144,6 +2233,7 @@ mod tests {
             "#
             .into(),
             folder: None,
+            settings: Default::default(),
         });
         assert_eq!(host.recv(), ToApp::Started { ext: "big".into() });
 
@@ -2229,6 +2319,7 @@ mod tests {
             "#
             .into(),
             folder: None,
+            settings: Default::default(),
         });
         assert_eq!(host.recv(), ToApp::Started { ext: "perm".into() });
 
@@ -2299,6 +2390,7 @@ mod tests {
             "#
             .into(),
             folder: None,
+            settings: Default::default(),
         });
         assert_eq!(host.recv(), ToApp::Started { ext: "many".into() });
         host.send(&ToHost::Call { id: 1, ext: "many".into(), call: Call::Command { command: "all".into(), args: json!(null), values: Default::default() } });
@@ -2329,6 +2421,7 @@ mod tests {
         let host = TestHost::start(Limits::default());
         host.send(&ToHost::Start {
             ext: "events".into(),
+            settings: Default::default(),
             script: r#"
                 const seen = [];
                 baton.files.onChange(() => { throw new Error("listener-boom"); });
@@ -2370,6 +2463,62 @@ mod tests {
     }
 
     #[test]
+    fn settings_are_there_at_once_and_follow_the_event() {
+        let host = TestHost::start(Limits::default());
+        let settings = json!({ "on": true, "size": 4, "name": "가", "constructor": "own" });
+        host.send(&ToHost::Start {
+            ext: "set".into(),
+            script: r#"
+                const all = () => ["on", "size", "name", "constructor", "gone", "__proto__", "toString", 1].map((id) => {
+                    const value = baton.settings.get(id);
+                    return value === undefined ? "none" : value;
+                });
+                const seen = [all()];
+                // What a script does to the built-ins changes nothing for it.
+                Map.prototype.get = () => "BROKEN";
+                Object.keys = () => [];
+                JSON.parse = () => ({});
+                baton.settings.onChange((...args) => seen.push([args.length, all()]));
+                const stop = baton.settings.onChange(() => seen.push("stopped"));
+                stop();
+                baton.commands.on("seen", () => seen);
+                baton.commands.on("set", async () => {
+                    const name = (promise) => promise.then(() => "ok", (e) => e.name + ": " + e.message);
+                    const wrong = [];
+                    for (const [id, value] of [[1, true], ["on", {}], ["on", undefined], ["on", NaN], ["on", 1n]]) {
+                        wrong.push((await name(baton.settings.set(id, value))).split(":")[0]);
+                    }
+                    return [wrong, await name(baton.settings.set("on", null)), await name(baton.settings.set("size", 9)), baton.settings.get("size")];
+                });
+            "#
+            .into(),
+            folder: None,
+            settings: settings.as_object().unwrap().clone(),
+        });
+        assert_eq!(host.recv(), ToApp::Started { ext: "set".into() });
+        let call = |id, command: &str| {
+            let call = Call::Command { command: command.into(), args: json!(null), values: Default::default() };
+            host.send(&ToHost::Call { id, ext: "set".into(), call });
+        };
+
+        call(1, "set");
+        for (sent, answer) in [(json!({ "id": "on", "value": null }), Ok(Value::Null)), (json!({ "id": "size", "value": 9 }), Err("no".to_owned()))] {
+            let ToApp::Request { id, method, params, .. } = host.recv() else { panic!("expected a request") };
+            assert_eq!((method.as_str(), params), ("settings.set", sent));
+            host.send(&ToHost::Reply { id, result: answer });
+        }
+        // Only the event changes a value.
+        let wrong = vec!["TypeError"; 5];
+        assert_eq!(host.recv(), ToApp::Reply { id: 1, result: Ok(json!([wrong, "ok", "Error: no", 4])) });
+
+        host.send(&ToHost::Event { ext: "set".into(), name: "settings.changed".into(), data: json!({ "on": false, "size": 5 }) });
+        call(2, "seen");
+        let before = json!([true, 4, "가", "own", "none", "none", "none", "none"]);
+        let after = json!([false, 5, "none", "none", "none", "none", "none", "none"]);
+        assert_eq!(host.recv(), ToApp::Reply { id: 2, result: Ok(json!([before, [0, after]])) });
+    }
+
+    #[test]
     fn an_event_listener_has_the_turn_limit() {
         let limits = Limits { turn_time: Duration::from_millis(120), ..Limits::default() };
         let host = TestHost::start(limits);
@@ -2377,6 +2526,7 @@ mod tests {
             ext: "loop".into(),
             script: "baton.files.onChange(() => { for (;;) {} });".into(),
             folder: None,
+            settings: Default::default(),
         });
         assert_eq!(host.recv(), ToApp::Started { ext: "loop".into() });
         host.send(&ToHost::Event { ext: "loop".into(), name: "files.changed".into(), data: Value::Null });

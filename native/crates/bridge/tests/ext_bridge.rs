@@ -42,6 +42,7 @@ fn main() {
         test_process_killed_emits_stopped_and_restarts().await;
         test_files_and_events_with_permission().await;
         test_language_of_the_helper().await;
+        test_settings_of_a_script().await;
     });
 
     let _ = std::fs::remove_file(pid_file_path());
@@ -196,6 +197,44 @@ async fn test_language_of_the_helper() {
         assert_eq!(ext.call("lang", run).await.unwrap(), json!(language), "{file:?}");
         backend.shutdown();
     }
+}
+
+async fn test_settings_of_a_script() {
+    let tmp = TempDir::new("settings");
+    let dirs = tmp.dirs();
+    // Changed while it starts: the new value is there when the answer comes.
+    let script = r#"
+        const seen = [baton.settings.get("size")];
+        baton.settings.onChange(() => seen.push("changed"));
+        const first = baton.settings.set("size", 5).then(() => seen.push(baton.settings.get("size")));
+        baton.commands.on("run", async () => {
+            await first;
+            await baton.settings.set("size", 9).catch((e) => seen.push(e.message));
+            return [...seen, await baton.storage.keys()];
+        });
+    "#;
+    install_code_ext(&dirs.data, "set", script);
+    let manifest_path = dirs.data.join("extensions/set/extension.json");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["contributes"]["settings"] = json!([{ "id": "size", "title": "Size", "type": "number", "default": 4, "max": 8 }]);
+    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+
+    let (backend, _events) = Backend::start(dirs, "0.3.4").unwrap();
+    let (ext, rx) = backend.extensions();
+    let run = || ext.call("set", Call::Command { command: "run".into(), args: json!(null), values: Default::default() });
+    ext.start("set".into(), "main.js".into(), None).await.unwrap();
+    assert_eq!(run().await.unwrap(), json!([4, "changed", 5, "“Size” can't have this value.", []]));
+    let mut events = [recv_event(&rx).await, recv_event(&rx).await];
+    events.sort_by_key(|event| matches!(event, ExtEvent::Settings { .. }));
+    let values = json!({ "size": 5 }).as_object().unwrap().clone();
+    assert_eq!(events, [ExtEvent::Started { ext: "set".into() }, ExtEvent::Settings { ext: "set".into(), values }]);
+
+    // Of the user, and at the next start.
+    ext.set_setting("set".into(), "size".into(), Some(json!(6))).await.unwrap();
+    assert_eq!(run().await.unwrap()[4], "changed");
+    ext.start("set".into(), "main.js".into(), None).await.unwrap();
+    assert_eq!(run().await.unwrap()[0], 6);
+    backend.shutdown();
 }
 
 async fn recv_event(rx: &baton_bridge::ExtReceiver) -> ExtEvent {

@@ -33,6 +33,7 @@ mod ext_ipc;
 mod ext_net;
 mod ext_secrets;
 mod ext_server;
+mod ext_settings;
 mod ext_socket;
 mod ext_storage;
 pub mod lsp;

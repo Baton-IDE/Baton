@@ -19,6 +19,7 @@ use crate::{
     ext_permissions,
     ext_view::icon_by_name,
     extension_dev::short_path,
+    extension_settings::ExtSettings,
     extensions_panel::{NOT_ALLOWED, UNLIST, dev_pill, install_button, problem, progress, tile},
     extensions_store::{Extension, ExtensionsStore, FILE_ICONS, THEMES, server_specs, size_text, source_text},
     file_icons::{self, FileIconManifest, FileIcons},
@@ -70,6 +71,8 @@ pub struct ExtensionPage {
     /// The last log entry that was drawn.
     last_log: Option<u64>,
     asked: bool,
+    /// Only while the extension is enabled and has settings.
+    settings: Option<Entity<ExtSettings>>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -91,6 +94,7 @@ impl ExtensionPage {
             log_scroll: ScrollHandle::new(),
             last_log: None,
             asked: false,
+            settings: None,
             _subscriptions: subscriptions,
         }
     }
@@ -498,7 +502,7 @@ impl ExtensionPage {
         Some(section(t!("Languages"), cx).children(rows).children(choose))
     }
 
-    /// Code extension status, contributed views/commands, and manifest errors.
+    /// Code extension status, contributed views/commands/decorations, and manifest errors.
     fn code_section(&self, one: &Extension, cx: &App) -> Option<Div> {
         let ext_host = self.frame.read(cx).ext_host.clone();
         let host = ext_host.read(cx);
@@ -643,6 +647,24 @@ impl ExtensionPage {
                         .children(rows),
                 );
             }
+            if !contrib.decorations.is_empty() {
+                let rows = contrib.decorations.iter().map(|one| {
+                    div()
+                        .debug_selector(|| format!("page-decoration-{}", one.id))
+                        .py(px(3.))
+                        .text_size(text(12.5))
+                        .truncate()
+                        .child(one.title.clone())
+                });
+                out = out.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().text_size(text(12.)).font_weight(FontWeight::MEDIUM).text_color(t.text_2).child(t!("Editor decorations")))
+                        .children(rows),
+                );
+            }
         }
         Some(out)
     }
@@ -704,6 +726,17 @@ impl ExtensionPage {
             .line_height(text(16.))
             .children(lines);
         Some(div().flex().flex_col().gap(px(8.)).child(head).child(content))
+    }
+
+    /// The settings belong to one extension. Those left save what was typed.
+    fn sync_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.frame.read(cx).ext_host.clone();
+        if host.read(cx).setting_specs(&self.id).is_empty() {
+            self.settings = None;
+        } else if self.settings.as_ref().is_none_or(|settings| settings.read(cx).ext() != self.id) {
+            let id = self.id.clone();
+            self.settings = Some(cx.new(|cx| ExtSettings::new(host, id, window, cx)));
+        }
     }
 
     /// Follows the newest log entry, unless the user has scrolled up to read.
@@ -776,7 +809,7 @@ fn section_title(title: &'static str, cx: &App) -> Div {
     div().text_size(text(13.)).font_weight(FontWeight::MEDIUM).text_color(tokens(cx).muted).child(title)
 }
 
-fn section(title: &'static str, cx: &App) -> Div {
+pub fn section(title: &'static str, cx: &App) -> Div {
     div().flex().flex_col().gap(px(8.)).child(section_title(title, cx))
 }
 
@@ -805,8 +838,9 @@ fn note(words: &'static str, cx: &App) -> Div {
 }
 
 impl Render for ExtensionPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
+        self.sync_settings(window, cx);
         if !std::mem::replace(&mut self.asked, true) {
             let store = self.store.clone();
             cx.defer(move |cx| store.update(cx, |store, cx| store.ensure_catalog(cx)));
@@ -894,6 +928,7 @@ impl Render for ExtensionPage {
             .children(self.not_allowed(&one, cx))
             .children(one.description.clone().map(|words| div().text_size(text(13.5)).child(words)))
             .children(self.dev_folder(&one, cx))
+            .children(self.settings.clone().filter(|_| one.enabled == Some(true)))
             .children(self.permissions(&one, cx))
             .children(self.origins(&one, cx))
             .children(self.code_section(&one, cx))

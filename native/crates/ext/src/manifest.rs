@@ -5,13 +5,16 @@ use std::collections::HashSet;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::decorations::DecoratorSpec;
 use crate::permissions::Permissions;
+use crate::settings::{self, SettingSpec};
 
 /// The version of the interface this Baton offers.
 pub const API: u32 = 1;
 
 const MAX_VIEWS: usize = 16;
 const MAX_COMMANDS: usize = 100;
+const MAX_DECORATORS: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct CodeSpec {
@@ -57,6 +60,9 @@ pub struct Contributions {
     pub views: Vec<ViewSpec>,
     /// Those the command palette lists; buttons and rows may use others.
     pub commands: Vec<CommandSpec>,
+    /// What it paints in the editor.
+    pub decorations: Vec<DecoratorSpec>,
+    pub settings: Vec<SettingSpec>,
 }
 
 impl Contributions {
@@ -72,17 +78,26 @@ impl Contributions {
             serde_json::from_value(list("views")).map_err(|e| t!("Couldn't read contributes.views: {e}", e))?;
         let commands: Vec<CommandSpec> =
             serde_json::from_value(list("commands")).map_err(|e| t!("Couldn't read contributes.commands: {e}", e))?;
+        let decorations: Vec<DecoratorSpec> =
+            serde_json::from_value(list("decorations")).map_err(|e| t!("Couldn't read contributes.decorations: {e}", e))?;
+        if decorations.len() > MAX_DECORATORS || !unique_ids(decorations.iter().map(|one| one.id.as_str())) {
+            return Err(t!("The extension's contributes.decorations isn't valid.").into());
+        }
         if views.len() > MAX_VIEWS || commands.len() > MAX_COMMANDS {
             return Err(t!("The extension adds too many views or commands.").into());
         }
-        let unique = |ids: Vec<&str>| ids.iter().all(|id| valid_id(id)) && ids.iter().collect::<HashSet<_>>().len() == ids.len();
-        if !unique(views.iter().map(|view| view.id.as_str()).collect())
-            || !unique(commands.iter().map(|command| command.id.as_str()).collect())
+        if !unique_ids(views.iter().map(|view| view.id.as_str())) || !unique_ids(commands.iter().map(|command| command.id.as_str()))
         {
             return Err(t!("A view or command id of the extension isn't valid.").into());
         }
-        Ok(Some(Self { code, views, commands }))
+        Ok(Some(Self { code, views, commands, decorations, settings: settings::read(list("settings"))? }))
     }
+}
+
+/// Whether all are valid and none is there twice.
+fn unique_ids<'a>(mut ids: impl Iterator<Item = &'a str>) -> bool {
+    let mut seen = HashSet::new();
+    ids.all(|id| valid_id(id) && seen.insert(id))
 }
 
 /// Letters, digits, `.`, `-` and `_`; not a path and without `/`, which separates it from the extension's id.
@@ -110,6 +125,25 @@ mod tests {
         let found = read_one.unwrap().unwrap();
         assert_eq!((found.views[0].place, found.views[1].place), (Place::Side, Place::Tab));
         assert_eq!(found.commands[0].id, "todos.refresh");
+    }
+
+    #[test]
+    fn reads_decorations() {
+        let with = |decorations: Value| read(json!({ "code": { "api": 1, "main": "main.js" }, "decorations": decorations }));
+        let one = |id: &str| json!({ "id": id, "title": "Colors" });
+        let found = with(json!([one("indent"), one("b.2")])).unwrap().unwrap().decorations;
+        assert_eq!(found[0], DecoratorSpec { id: "indent".into(), title: "Colors".into() });
+        assert_eq!(found[1].id, "b.2");
+        assert!(read(json!({ "code": { "api": 1, "main": "main.js" } })).unwrap().unwrap().decorations.is_empty());
+
+        let many = |count: usize| (0..count).map(|i| one(&format!("d{i}"))).collect::<Value>();
+        assert_eq!(with(many(8)).unwrap().unwrap().decorations.len(), 8);
+        assert!(with(many(9)).is_err());
+        for id in ["", "a/b", "한글", "a b"] {
+            assert!(with(json!([one(id)])).is_err(), "{id}");
+        }
+        assert!(with(json!([one("a"), one("a")])).is_err());
+        assert!(with(json!([{ "id": "a" }])).is_err() && with(json!("a")).is_err());
     }
 
     #[test]

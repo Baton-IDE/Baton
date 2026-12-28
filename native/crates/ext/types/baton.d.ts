@@ -1,16 +1,16 @@
-// Baton 코드 확장이 쓸 수 있는 전역(baton, console, 타이머, fetch 등)의 타입이에요. api 1.
+// Types of the globals that a Baton code extension can use (baton, console, timers, fetch and so on). api 1.
 //
-// 이 파일은 편집기의 자동 완성과 검사에만 쓰이고, 실행되지 않아요. 고치지 마세요.
-// - 표준 JavaScript(ES2023)와 여기 적힌 것만 있어요. DOM, Node.js, FormData, Blob, import, require는 없어요.
-// - 파일, Git, 수정 기록, 지금 연 파일, 웹 요청, 소켓, 비밀번호는 extension.json에 권한을 적고 사용자가 허락해야 쓸 수 있어요.
-// - 한 번에 2초 넘게 계산하거나 메모리를 64 MB 넘게 쓰면 Baton이 확장을 멈춰요.
-// - 기록과 요청(저장, 알림, 새로고침 등)이 합쳐서 1초에 1,000번을 넘어도 멈춰요.
-// - 한 번에 주고받는 데이터(화면 하나, 저장하는 값 하나 등)는 JSON으로 8 MB까지예요.
+// This file is only used by your editor for autocomplete and checks. It never runs. Don't change it.
+// - There is only standard JavaScript (ES2023) and what is written here. No DOM, Node.js, FormData, Blob, import or require.
+// - Files, Git, the edit history, the open file, web requests, sockets and passwords need a permission in extension.json that the user allows.
+// - Baton stops your extension if it computes for more than 2 seconds at once or uses more than 64 MB of memory.
+// - It also stops it if log entries and requests (storage, notices, refresh and so on) add up to more than 1,000 per second.
+// - Data sent or received at once (one view, one stored value and so on) can be up to 8 MB as JSON.
 //
-// 안내서: https://github.com/Baton-IDE/Baton/blob/main/native/crates/ext/GUIDE.md
+// Guide: https://github.com/Baton-IDE/Baton/blob/main/native/crates/ext/GUIDE.md
 
 /**
- * Baton에 들어 있는 아이콘 이름이에요. 다른 이름을 쓰면 `"blocks"` 아이콘이 나와요.
+ * The names of the icons that come with Baton. Any other name shows the `"blocks"` icon.
  */
 type IconName =
   | "a-large-small"
@@ -167,816 +167,879 @@ type IconName =
   | (string & {});
 
 /**
- * 색의 뜻이에요. 실제 색은 사용자의 테마에 맞춰 Baton이 정해요.
- * 여기 없는 값을 화면에 쓰면 그 화면 전체가 오류로 나와요.
+ * The meaning of a color. Baton picks the actual color to fit the user's theme.
+ * If a view uses a value that is not listed here, the whole view shows an error.
  */
 type Tone = "normal" | "muted" | "accent" | "ok" | "warn" | "danger";
 
-/** 실행할 명령이에요. `baton.commands.on`으로 등록한 것이면 돼요. */
+/** A command to run. Any command registered with `baton.commands.on` will do. */
 interface Invoke {
-  /** 이 확장의 명령 id예요. */
+  /** The id of a command of this extension. */
   command: string;
-  /** 명령 함수가 받을 값이에요(JSON으로 바꿀 수 있는 값). 없으면 `null`을 받아요. */
+  /** The value the command function gets (anything that can be turned into JSON). It gets `null` without it. */
   args?: unknown;
 }
 
 /**
- * 버튼이나 메뉴 항목이에요. 실행할 `command`와 `args`를 버튼에 바로 적어요.
- * 명령이 끝날 때까지 다시 누를 수 없고, 명령이 실패하면 Baton이 오류 알림을 띄워요.
+ * A button or a menu item. Write the `command` to run and its `args` right on the button.
+ * It can't be clicked again until the command is done, and Baton shows an error notice if the command fails.
  */
 interface Button extends Invoke {
-  /** 이름이에요(1,000자까지). 아이콘만 보이는 곳에서는 마우스를 올리면 나와요. */
+  /** The name (up to 1,000 characters). Where only the icon is shown, the name appears on hover. */
   label: string;
   /**
-   * 도구 모음(`toolbar`)과 행 버튼(`actions`)의 아이콘이에요. 거기서는 이름 없이 아이콘만 보이니 꼭 적으세요.
-   * 메뉴와 안내 화면에서는 이름만 보여요.
+   * The icon in the toolbar (`toolbar`) and in row buttons (`actions`). Only the icon is shown there, so always set it.
+   * Menus and message views only show the name.
    */
   icon?: IconName;
-  /** 삭제처럼 되돌리기 어려운 일을 빨갛게 보여줘요. 도구 모음과 `actions`의 아이콘 버튼에는 적용되지 않아요. */
+  /** Shows something hard to undo, such as deleting, in red. Does not apply to icon buttons of the toolbar and `actions`. */
   danger?: boolean;
-  /** `true`면 누를 수 없어요. 기본값은 `false`예요. */
+  /** If `true`, it can't be clicked. `false` by default. */
   disabled?: boolean;
-  /** `true`면 입력 양식의 주 버튼이에요. 기본값은 `false`예요. */
+  /** If `true`, this is the main button of a form. `false` by default. */
   primary?: boolean;
 }
 
-/** 열린 폴더 안의 파일이에요. */
+/** A file in the open folder. */
 interface OpenFile {
-  /** 폴더부터의 경로예요. `/`로 나눠요. 예: `"src/main.rs"` */
+  /** The path from the folder, with `/` between the parts. Example: `"src/main.rs"` */
   path: string;
-  /** 이동할 줄이에요. 1부터 세는 정수예요. */
+  /** The line to go to. A whole number, counted from 1. */
   line?: number;
 }
 
-/** 이 확장의 탭 화면이에요. */
+/** A tab view of this extension. */
 interface OpenView {
-  /** extension.json에서 `"place": "tab"`인 화면의 id예요. */
+  /** The id of a view with `"place": "tab"` in extension.json. */
   view: string;
-  /** 같은 화면의 탭을 구분해요(256바이트까지, 기본값 `""`). 이미 열린 key면 새로 열지 않고 그 탭으로 가요. */
+  /**
+   * Tells apart the tabs of one view (up to 256 bytes, `""` by default). If a tab with this key is open, Baton goes to it instead of opening another.
+   */
   key?: string;
-  /** 화면을 받기 전까지 보일 탭 이름이에요. 그 뒤에는 {@link Page.title}이 먼저예요. */
+  /** The tab name shown until the view arrives. After that, {@link Page.title} comes first. */
   title?: string;
   /**
-   * 화면 함수가 받을 값이에요(JSON으로 바꿀 수 있는 값). Baton을 다시 켤 때 탭과 함께 되살아나요.
-   * 64 KB를 넘으면 그 탭은 되살아나지 않으니, 내용은 저장소에 두고 id만 넘기세요.
+   * The value the view function gets (anything that can be turned into JSON). It comes back with the tab when Baton starts again.
+   * A tab with more than 64 KB does not come back, so keep the content in storage and pass only the id.
    */
   params?: unknown;
 }
 
-/** 행을 누르면 열 것: 파일(`path`) 또는 이 확장의 탭(`view`)이에요. */
+/** What a click on a row opens: a file (`path`) or a tab of this extension (`view`). */
 type Target = OpenFile | OpenView;
 
-/** 목록의 행 하나예요. 글은 모두 한 줄로 보이고 1,000자에서 잘려요. */
+/** One row of a list. All its texts are shown on one line and cut off at 1,000 characters. */
 interface Row {
   /**
-   * 화면 안에서 겹치지 않는 id예요. 새로 그려도 선택과 접힘이 이 id로 이어지니, 순서 번호 대신
-   * 바뀌지 않는 값을 쓰세요.
+   * An id that is unique within the view. The selection and the collapsed state follow this id when the view is drawn again,
+   * so use a value that does not change, not a position number.
    */
   id: string;
   title: string;
-  /** 제목 바로 뒤에 흐리게 나와요. */
+  /** Shown faintly right after the title. */
   subtitle?: string;
-  /** 오른쪽 끝에 흐리게 나와요. 줄 번호나 개수처럼 짧은 것에 좋아요. */
+  /** Shown faintly at the right end. Good for short things such as a line number or a count. */
   detail?: string;
   icon?: IconName;
-  /** 파일 경로예요. `icon` 대신 그 파일 종류의 아이콘이 나와요. 누르면 열리게 하려면 `open`도 적으세요. */
+  /** A file path. The icon of that file type is shown instead of `icon`. To open the file on click, set `open` too. */
   file?: string;
-  /** 제목과 아이콘의 색이에요. 기본값은 `"normal"`이에요. */
+  /** The color of the title and icon. `"normal"` by default. */
   tone?: Tone;
-  /** 마우스를 올리면 나오는 설명이에요. */
+  /** A description shown on hover. */
   tooltip?: string;
-  /** 마우스를 올리면 오른쪽에 나오는 버튼이에요. 3개까지고, 나머지는 빠져요. */
+  /** Buttons shown at the right on hover. Up to 3; the rest are left out. */
   actions?: Button[];
-  /** 오른쪽 클릭 메뉴예요. 30개까지고, 나머지는 빠져요. */
+  /** The right-click menu. Up to 30 items; the rest are left out. */
   menu?: Button[];
-  /** 누르면 열어요. `command`도 있으면 `open`만 써요. */
+  /** Opens on click. If there is `command` too, only `open` is used. */
   open?: Target;
-  /** 누르면 실행해요. */
+  /** Runs on click. */
   command?: Invoke;
-  /** 아래에 접히는 행이에요. 16단계까지예요. `open`과 `command`가 없으면 행을 눌러 펴고 접어요. */
+  /** Rows below this one that can be collapsed. Up to 16 levels. Without `open` and `command`, a click on the row opens and closes them. */
   children?: Row[];
-  /** `true`면 `children`이 처음에 접혀 있어요. 그 뒤에는 사용자가 정한 대로예요. */
+  /** If `true`, `children` are collapsed at first. After that, they stay as the user left them. */
   collapsed?: boolean;
 }
 
-/** 접을 수 있는 구역이에요. 제목 옆에 행 개수가 나와요. */
+/** A section that can be collapsed. The number of rows is shown next to its title. */
 interface Section {
-  /** 화면 안에서 겹치지 않는 id예요. 새로 그려도 접힘이 이 id로 이어져요. */
+  /** An id that is unique within the view. The collapsed state follows this id when the view is drawn again. */
   id: string;
   title: string;
-  /** `true`면 처음에 접혀 있어요. 그 뒤에는 사용자가 정한 대로예요. */
+  /** If `true`, it is collapsed at first. After that, it stays as the user left it. */
   collapsed?: boolean;
   rows?: Row[];
 }
 
-/** 목록이에요. 행은 `children`과 화면의 다른 목록, 표까지 모두 합쳐 20,000개까지고, 나머지는 빠져요. */
+/** A list. Up to 20,000 rows, counting `children` and the other lists and tables of the view; the rest are left out. */
 interface ListBody {
   type: "list";
-  /** 구역에 들지 않는 행이에요. `sections`보다 위에 나와요. */
+  /** Rows that are in no section. Shown above `sections`. */
   rows?: Row[];
   sections?: Section[];
 }
 
-/** 보여줄 것이 없을 때의 안내예요. 가운데에 나와요. */
+/** A message for when there is nothing to show. Shown in the middle. */
 interface MessageBody {
   type: "message";
-  /** 안내 글이에요. 한 줄로 합쳐지고 1,000자까지예요. */
+  /** The text. Joined into one line, up to 1,000 characters. */
   text: string;
-  /** 글의 색이에요. 기본값은 `"normal"`이고, 흐린 글자로 보여요. */
+  /** The color of the text. `"normal"` by default, shown as faint text. */
   tone?: Tone;
-  /** 글 아래의 버튼이에요. */
+  /** A button below the text. */
   button?: Button;
 }
 
-/** 입력 양식이에요. 입력한 값은 명령이 {@link CommandContext.values}로 받아요. */
+/** A form. Commands get the typed values in {@link CommandContext.values}. */
 interface FormBody {
   type: "form";
-  /** 위에서부터 차례로 나오는 입력이에요. `row` 안의 것까지 합쳐 100개까지고, 나머지는 빠져요. */
+  /** The inputs, from top to bottom. Up to 100, counting those inside a `row`; the rest are left out. */
   fields: Field[];
-  /** 입력 아래의 버튼이에요. 6개까지고, 나머지는 빠져요. */
+  /** Buttons below the inputs. Up to 6; the rest are left out. */
   buttons?: Button[];
-  /** 한 줄 입력에서 Enter를 누르거나, 어느 입력에서든 ⌘/Ctrl+Enter를 누르면 실행해요. 없으면 아무 일도 없어요. */
+  /** Runs on Enter in a one-line input, or on ⌘/Ctrl+Enter in any input. Nothing happens without it. */
   submit?: Invoke;
 }
 
-/** 글 입력이에요. */
+/** A text input. */
 interface TextField {
   type: "text";
-  /** 값의 이름이에요. 화면의 다른 입력, `code`와 겹치면 안 돼요. 겹치면 앞의 것만 값이 와요. */
+  /** The name of the value. It must not be the same as that of another input or `code` in the view. If it is, only the first one gets a value. */
   id: string;
-  /** 입력의 이름이에요. 1,000자까지고, 없으면 나오지 않아요. */
+  /** The name of the input. Up to 1,000 characters; not shown without it. */
   label?: string;
   /**
-   * 들어 있는 글이에요. 기본값은 `""`예요. 100,000자까지고, 한 줄 입력에는 1,000자까지 한 줄로 합쳐 넣어요.
-   * 전에 보낸 것과 다를 때만 사용자가 적은 글을 바꿔요. {@link Page.version}도 보세요.
+   * The text in the input. `""` by default. Up to 100,000 characters; a one-line input takes up to 1,000, joined into one line.
+   * It only replaces what the user typed when it differs from what you sent before. See also {@link Page.version}.
    */
   value?: string;
-  /** 비어 있을 때 흐리게 보이는 글이에요. 1,000자까지예요. */
+  /** Text shown faintly while the input is empty. Up to 1,000 characters. */
   placeholder?: string;
-  /** `true`면 여러 줄 입력이에요. 기본값은 `false`예요. */
+  /** If `true`, the input has several lines. `false` by default. */
   multiline?: boolean;
-  /** `true`면 글자가 점으로 보여요. 기본값은 `false`예요. 확장은 값을 그대로 읽어요. */
+  /** If `true`, the letters are shown as dots. `false` by default. Your extension reads the value as it is. */
   password?: boolean;
-  /** `true`면 `row` 안에서 짧은 말이 들어갈 만큼만 차지해요. 기본값은 `false`예요. */
+  /** If `true`, it takes only as much room as a short word needs inside a `row`. `false` by default. */
   small?: boolean;
-  /** `true`면 고칠 수 없어요. 기본값은 `false`예요. 값은 그대로 `values`에 와요. */
+  /** If `true`, it can't be edited. `false` by default. The value still comes in `values`. */
   disabled?: boolean;
 }
 
-/** 선택 입력의 항목 하나예요. */
+/** One option of a select input. */
 interface Choice {
-  /** 골랐을 때 `values`에 오는 값이에요. */
+  /** The value that comes in `values` when this is chosen. */
   value: string;
-  /** 보이는 이름이에요. 1,000자까지고, 없으면 `value`가 보여요. */
+  /** The name that is shown. Up to 1,000 characters; `value` is shown without it. */
   label?: string;
 }
 
-/** 여럿 중 하나를 고르는 입력이에요. */
+/** An input that picks one of several options. */
 interface SelectField {
   type: "select";
-  /** 값의 이름이에요. 화면의 다른 입력, `code`와 겹치면 안 돼요. */
+  /** The name of the value. It must not be the same as that of another input or `code` in the view. */
   id: string;
-  /** 입력의 이름이에요. 1,000자까지고, 없으면 나오지 않아요. */
+  /** The name of the input. Up to 1,000 characters; not shown without it. */
   label?: string;
-  /** 고른 항목의 `value`예요. 없거나 `options`에 없는 값이면 첫 항목이에요. */
+  /** The `value` of the chosen option. The first option if it is missing or not in `options`. */
   value?: string;
-  /** 고를 항목이에요. 1,000개까지고, 나머지는 빠져요. */
+  /** The options to choose from. Up to 1,000; the rest are left out. */
   options: Choice[];
-  /** 사용자가 다른 항목을 고르면 실행해요. */
+  /** Runs when the user chooses another option. */
   change?: Invoke;
-  /** `true`면 `row` 안에서 짧은 말이 들어갈 만큼만 차지해요. 기본값은 `false`예요. */
+  /** If `true`, it takes only as much room as a short word needs inside a `row`. `false` by default. */
   small?: boolean;
-  /** `true`면 고를 수 없어요. 기본값은 `false`예요. */
+  /** If `true`, nothing can be chosen. `false` by default. */
   disabled?: boolean;
 }
 
-/** 켜고 끄는 입력이에요. */
+/** An input that is on or off. */
 interface CheckField {
   type: "check";
-  /** 값의 이름이에요. 화면의 다른 입력, `code`와 겹치면 안 돼요. */
+  /** The name of the value. It must not be the same as that of another input or `code` in the view. */
   id: string;
-  /** 옆에 나오는 이름이에요. 1,000자까지예요. */
+  /** The name shown next to it. Up to 1,000 characters. */
   label: string;
-  /** 켜져 있는지예요. 기본값은 `false`예요. */
+  /** Whether it is on. `false` by default. */
   value?: boolean;
-  /** 사용자가 켜거나 끄면 실행해요. */
+  /** Runs when the user turns it on or off. */
   change?: Invoke;
-  /** `true`면 바꿀 수 없어요. 기본값은 `false`예요. */
+  /** If `true`, it can't be changed. `false` by default. */
   disabled?: boolean;
 }
 
-/** 입력 사이에 넣는 설명 글이에요. 값은 없어요. */
+/** Explanatory text between inputs. It has no value. */
 interface NoteField {
   type: "note";
-  /** 1,000자까지예요. */
+  /** Up to 1,000 characters. */
   text: string;
-  /** 글의 색이에요. 기본값은 `"normal"`이에요. */
+  /** The color of the text. `"normal"` by default. */
   tone?: Tone;
 }
 
-/** 입력을 옆으로 나란히 놓아요. 자리가 모자라면 그만큼은 나란히 놓지 않아요. */
+/** Puts inputs side by side. Where there is not enough room, they are not all kept side by side. */
 interface RowField {
   type: "row";
-  /** 나란히 놓을 입력이에요. `row` 안에 `row`는 넣을 수 없어요. */
+  /** The inputs to put side by side. A `row` can't be put inside a `row`. */
   fields: Exclude<Field, RowField>[];
 }
 
-/** 입력 양식의 한 칸이에요. */
+/** One entry of a form. */
 type Field = TextField | SelectField | CheckField | NoteField | RowField;
 
-/** 문법 색이 있는 글이에요. `id`가 있으면 사용자가 고칠 수 있어요. */
+/** Text with syntax colors. With an `id`, the user can edit it. */
 interface CodeBody {
   type: "code";
   /**
-   * 보여줄 글이에요. 1,000,000자까지고, 나머지는 잘려요. `id`가 있으면 입력의 `value`처럼, 전에 보낸 것과 다를
-   * 때만 사용자가 고친 글을 바꿔요.
+   * The text to show. Up to 1,000,000 characters; the rest is cut off. With an `id`, it works like the `value` of an input:
+   * it only replaces what the user edited when it differs from what you sent before.
    */
   text: string;
-  /** 언어의 이름(`"rust"`)이나 파일 확장자(`"rs"`)예요. */
+  /** The name of a language (`"rust"`) or a file extension (`"rs"`). */
   language?: string;
-  /** 적으면 고칠 수 있고, 명령이 이 이름으로 글을 받아요. 화면의 입력과 겹치면 안 돼요. 없거나 `""`면 읽기만 해요. */
+  /**
+   * With it, the text can be edited, and commands get it under this name. It must not be the same as an input of the view. Without it or with `""`, the text is read-only.
+   */
   id?: string;
-  /** 비어 있을 때 흐리게 보이는 글이에요. 1,000자까지예요. */
+  /** Text shown faintly while it is empty. Up to 1,000 characters. */
   placeholder?: string;
-  /** ⌘/Ctrl+Enter를 누르면 실행해요. */
+  /** Runs on ⌘/Ctrl+Enter. */
   submit?: Invoke;
-  /** `true`면 긴 줄을 접어 보여요. 기본값은 `false`예요. */
+  /** If `true`, long lines are wrapped. `false` by default. */
   wrap?: boolean;
 }
 
-/** 표의 열 하나예요. */
+/** One column of a table. */
 interface Column {
-  /** 열 제목이에요. 1,000자까지예요. */
+  /** The column title. Up to 1,000 characters. */
   title: string;
-  /** 처음 너비(픽셀)예요. 40에서 1,000 사이로 맞춰요. 없으면 Baton이 정하고, 사용자가 바꿀 수 있어요. */
+  /** The width at first, in pixels. Kept between 40 and 1,000. Baton decides without it, and the user can change it. */
   width?: number;
-  /** 글을 붙이는 쪽이에요. 기본값은 `"left"`예요. 숫자는 `"right"`가 읽기 좋아요. */
+  /** The side the text is aligned to. `"left"` by default. Numbers read better with `"right"`. */
   align?: "left" | "right";
 }
 
-/** 표의 칸 하나예요. 글은 1,000자까지예요. `null`은 흐린 `NULL`로 보여요. 객체나 배열을 넣으면 JSON 글로 보여요. */
+/** One cell of a table. Text is up to 1,000 characters. `null` is shown as a faint `NULL`. An object or array is shown as JSON text. */
 type Cell = string | number | boolean | null;
 
-/** 표의 행 하나예요. */
+/** One row of a table. */
 interface TableRow {
-  /** 화면을 새로 보내도 선택이 이어지게 하는 값이에요. */
+  /** A value that keeps the selection when the view is sent again. */
   id?: string;
-  /** 열 순서대로예요. 모자라면 빈칸이고, 열보다 많으면 빠져요. */
+  /** In the order of the columns. Missing cells are empty, and cells beyond the columns are left out. */
   cells: Cell[];
-  /** 행의 색이에요. 기본값은 `"normal"`이에요. */
+  /** The color of the row. `"normal"` by default. */
   tone?: Tone;
-  /** 오른쪽 클릭 메뉴예요. 30개까지고, 나머지는 빠져요. */
+  /** The right-click menu. Up to 30 items; the rest are left out. */
   menu?: Button[];
-  /** 더블 클릭하거나 Enter를 누르면 열어요. `command`도 있으면 `open`만 써요. */
+  /** Opens on double-click or Enter. If there is `command` too, only `open` is used. */
   open?: Target;
-  /** 더블 클릭하거나 Enter를 누르면 실행해요. */
+  /** Runs on double-click or Enter. */
   command?: Invoke;
 }
 
-/** 표예요. 정렬, 열 너비, 복사는 Baton이 해요. */
+/** A table. Baton does the sorting, the column widths and the copying. */
 interface TableBody {
   type: "table";
-  /** 100개까지고, 나머지는 빠져요. */
+  /** Up to 100; the rest are left out. */
   columns: Column[];
-  /** 화면의 다른 표, 목록까지 모두 합쳐 20,000개까지고, 나머지는 빠져요. */
+  /** Up to 20,000, counting the other tables and lists of the view; the rest are left out. */
   rows?: TableRow[];
-  /** 마지막 행 아래의 버튼이에요. 행을 더 불러올 때 써요. */
+  /** A button below the last row. Use it to load more rows. */
   more?: Button;
-  /** 행이 없을 때 대신 보이는 글이에요. 1,000자까지예요. */
+  /** Text shown when there are no rows. Up to 1,000 characters. */
   empty?: string;
 }
 
-/** 마크다운 글이에요. */
+/** Markdown text. */
 interface MarkdownBody {
   type: "markdown";
-  /** 200,000자까지고, 나머지는 잘려요. 이미지는 불러오지 않아요. */
+  /** Up to 200,000 characters; the rest is cut off. Images are not loaded. */
   text: string;
 }
 
-/** 기다리는 중이라는 표시예요. */
+/** Shows that something is being waited for. */
 interface LoadingBody {
   type: "loading";
-  /** 함께 보일 글이에요. 1,000자까지예요. */
+  /** Text shown along with it. Up to 1,000 characters. */
   text?: string;
 }
 
-/** 화면을 둘로 나눠요. 세 겹까지 나눌 수 있고, 더 깊이 나눈 곳은 보이지 않아요. */
+/** Splits the view in two. Up to three levels; anything split deeper is not shown. */
 interface SplitBody {
   type: "split";
-  /** `"down"`(기본값)이면 `second`가 `first` 아래에, `"right"`면 오른쪽에 있어요. */
+  /** With `"down"` (the default) `second` is below `first`; with `"right"` it is to the right. */
   direction?: "down" | "right";
   first: Body;
   second: Body;
-  /** 처음에 `first`가 차지하는 비율이에요. 기본값은 0.5고, 0.1에서 0.9 사이로 맞춰요. 사용자가 바꿀 수 있어요. */
+  /** The share that `first` takes at first. 0.5 by default, kept between 0.1 and 0.9. The user can change it. */
   size?: number;
 }
 
-/** 화면의 내용이에요. */
+/** The content of a view. */
 type Body = ListBody | MessageBody | FormBody | CodeBody | TableBody | MarkdownBody | LoadingBody | SplitBody;
 
-/** 화면 위쪽의 알림이에요. 예: 왜 실패했는지. */
+/** A notice at the top of a view. For example: why something failed. */
 interface Banner {
-  /** 1,000자까지예요. */
+  /** Up to 1,000 characters. */
   text: string;
-  /** 알림의 색이에요. 기본값은 `"normal"`이에요. */
+  /** The color of the notice. `"normal"` by default. */
   tone?: Tone;
-  /** 알림의 버튼이에요. */
+  /** The button of the notice. */
   button?: Button;
 }
 
-/** 화면 함수가 돌려주는 값이에요. */
+/** What a view function returns. */
 interface Page {
-  /** 탭 이름이에요. 사이드바 화면에서는 쓰지 않아요. */
+  /** The tab name. Not used by sidebar views. */
   title?: string;
-  /** 화면 위쪽의 아이콘 버튼이에요. 6개까지고, 나머지는 빠져요. */
+  /** Icon buttons at the top of the view. Up to 6; the rest are left out. */
   toolbar?: Button[];
-  /** `body` 위의 알림이에요. */
+  /** A notice above `body`. */
   banner?: Banner;
   /**
-   * 화면을 새로 보내도 사용자가 입력한 값은 그대로예요. 이 값(JSON으로 바꿀 수 있는 값)을 전과 다르게 보내면
-   * 모든 입력과 `code`가 보낸 값으로 돌아가요. 보낸 뒤에 입력을 비울 때 써요.
+   * What the user typed stays when you send the view again. If you send a value here (anything that can be turned into JSON)
+   * that differs from before, all inputs and `code` go back to the values you sent. Use it to empty inputs after sending.
    */
   version?: unknown;
   body: Body;
 }
 
-/** 화면 함수가 받는 값이에요. */
+/** What a view function gets. */
 interface ViewContext {
-  /** 탭을 열 때 준 key예요. 사이드바 화면에서는 `""`예요. */
+  /** The key given when the tab was opened. `""` in a sidebar view. */
   key: string;
-  /** 탭을 열 때 준 params예요. 주지 않았거나 사이드바 화면이면 `null`이에요. */
+  /** The params given when the tab was opened. `null` if none were given, or in a sidebar view. */
   params: any;
 }
 
 interface ToastOptions {
-  /** `"ok"`, `"warn"`, `"danger"`는 아이콘이 달라요. 나머지는 모두 같은 모양이에요. */
+  /** `"ok"`, `"warn"` and `"danger"` have their own icons. All others look the same. */
   tone?: Tone;
 }
 
 interface ConfirmOptions {
-  /** 제목이에요. 앞에 확장 이름이 붙어요. */
+  /** The title. It starts with the extension's name. */
   title: string;
-  /** 제목 아래의 설명이에요. 1,000자까지예요. */
+  /** An explanation below the title. Up to 1,000 characters. */
   text?: string;
-  /** 확인 버튼의 이름이에요. 기본값은 `"확인"`이에요. */
+  /** The name of the confirm button. `"OK"` by default. */
   ok?: string;
-  /** `true`면 확인 버튼이 빨개요. */
+  /** If `true`, the confirm button is red. */
   danger?: boolean;
 }
 
 interface InputOptions {
-  /** 제목이에요. 앞에 확장 이름이 붙어요. */
+  /** The title. It starts with the extension's name. */
   title: string;
-  /** 처음에 들어 있는 글이에요. */
+  /** The text that is in the input at first. */
   value?: string;
-  /** 비어 있을 때 흐리게 보이는 글이에요. */
+  /** Text shown faintly while the input is empty. */
   placeholder?: string;
 }
 
 interface OpenFileOptions {
-  /** 이동할 줄이에요. 1부터 세는 정수예요. */
+  /** The line to go to. A whole number, counted from 1. */
   line?: number;
 }
 
-/** 열린 폴더예요. */
+/** The open folder. */
 interface BatonWorkspace {
-  /** 폴더의 이름이에요. 경로는 알 수 없어요. 열린 폴더가 없으면 `null`이에요. */
+  /** The name of the folder. The path is not given. `null` if no folder is open. */
   readonly name: string | null;
   /**
-   * 다른 폴더를 열거나 폴더를 닫으면 불러요. 돌려받은 함수를 부르면 더는 알리지 않아요.
-   * 보이는 화면은 Baton이 알아서 다시 물어보니 여기서 `refresh`하지 않아도 돼요.
+   * Called when another folder is opened or the folder is closed. Call the returned function to stop being told.
+   * Baton asks the visible views again by itself, so you don't need to `refresh` here.
    */
   onChange(listener: (name: string | null) => void): () => void;
 }
 
-/** 이 확장의 화면이에요. 화면은 extension.json의 `contributes.views`에도 적어야 해요. */
+/** The views of this extension. A view must also be listed in `contributes.views` of extension.json. */
 interface BatonViews {
   /**
-   * 화면이 무엇을 보여줄지 정해요. 화면이 보일 때와 `refresh`할 때 불러요. 30초 안에 답해야 해요.
-   * 확장이 시작될 때 바로 등록하세요.
+   * Decides what a view shows. Called when the view is shown and on `refresh`. It has to answer within 30 seconds.
+   * Register it right when the extension starts.
    */
   provide(view: string, render: (context: ViewContext) => Page | Promise<Page>): void;
   /**
-   * 화면을 다시 물어보게 해요. 보이지 않는 화면은 다음에 보일 때 물어봐요. 자주 불러도 되고, 0.1초에 한 번으로 모아요.
-   * `key`를 주면 그 탭만, 주지 않으면 그 화면의 탭을 모두 다시 물어봐요.
+   * Asks for a view again. A hidden view is asked when it is next shown. You may call it often; calls are collected into one per 0.1 seconds.
+   * With `key`, only that tab is asked again; without it, all tabs of the view.
    */
   refresh(view: string, key?: string): Promise<void>;
   /**
-   * 이 확장의 탭 화면을 열거나, 이미 열려 있으면 그 탭으로 가요. 열린 폴더가 있어야 해요.
-   * `views.open`, `editor.open`, `ui.confirm`, `ui.input`은 합쳐서 30초에 15번까지예요.
+   * Opens a tab view of this extension, or goes to its tab if it is already open. A folder must be open.
+   * `views.open`, `editor.open`, `ui.confirm` and `ui.input` are limited to 15 in 30 seconds together.
    */
   open(target: OpenView): Promise<void>;
 }
 
-/** 명령 함수가 두 번째로 받는 값이에요. */
+/** What a command function gets as its second argument. */
 interface CommandContext {
   /**
-   * 명령을 실행한 화면의 입력과 `id` 있는 `code`에 지금 들어 있는 값이에요. 이름은 `id`예요. `text`, `select`,
-   * `code`는 글이고 `check`는 `true`나 `false`예요. 명령 팔레트나 {@link BatonCommands.run}으로 실행하면 `{}`예요.
+   * The current values of the inputs and of the `code` parts with an `id` in the view that ran the command, named by `id`. `text`, `select`
+   * and `code` are strings, and `check` is `true` or `false`. `{}` when run from the command palette or with {@link BatonCommands.run}.
    */
   values: Record<string, any>;
 }
 
-/** 이 확장의 명령이에요. 명령 팔레트에 나오게 하려면 extension.json의 `contributes.commands`에도 적으세요. */
+/** The commands of this extension. To show one in the command palette, also list it in `contributes.commands` of extension.json. */
 interface BatonCommands {
   /**
-   * 명령을 등록해요. 버튼이나 행에 적은 `args`를 받고, 없거나 명령 팔레트에서 실행했으면 `null`을 받아요.
-   * 두 번째로는 화면에 입력한 값 등({@link CommandContext})을 받아요.
-   * 대화 상자를 기다리는 시간까지 10분 안에 끝나야 해요. 돌려받은 함수를 부르면 등록을 지워요.
+   * Registers a command. It gets the `args` written on the button or row, or `null` if there are none or it was run from the command palette.
+   * As the second argument it gets what was typed into the view and so on ({@link CommandContext}).
+   * It has to end within 10 minutes, including the time spent waiting for dialogs. Call the returned function to remove it.
    */
   on(command: string, run: (args: any, context: CommandContext) => unknown): () => void;
-  /** 이 확장이 등록한 명령을 실행하고, 그 함수가 돌려준 값을 받아요. */
+  /** Runs a command that this extension registered, and gives what its function returned. */
   run(command: string, args?: unknown): Promise<any>;
 }
 
-/** 값을 이름(key)으로 저장해요. 값은 JSON으로 바꿀 수 있어야 하고, 저장소 하나에 모두 합쳐 5 MB까지예요. */
+/** Stores values by name (key). A value must be something that can be turned into JSON, and one store holds up to 5 MB in total. */
 interface StorageArea {
-  /** 저장한 값이에요. 없으면 `null`이에요. */
+  /** The stored value. `null` if there is none. */
   get<T = any>(key: string): Promise<T | null>;
-  /** 저장해요. 5 MB를 넘으면 실패하고, 전에 저장한 값은 그대로예요. */
+  /** Stores a value. Fails over 5 MB, and the value stored before stays. */
   set(key: string, value: unknown): Promise<void>;
   delete(key: string): Promise<void>;
-  /** 저장한 이름을 모두 알려줘요. */
+  /** Gives all the stored names. */
   keys(): Promise<string[]>;
 }
 
-/** 이 확장만 쓰는 저장소예요. 모든 폴더에서 같은 값이 보여요. */
+/** The storage of this extension alone. All folders see the same values. */
 interface BatonStorage extends StorageArea {
-  /** 열린 폴더마다 따로인 저장소예요. 폴더마다 5 MB까지고, 열린 폴더가 없으면 실패해요. */
+  /** A separate store for each open folder. Up to 5 MB per folder. Fails when no folder is open. */
   readonly workspace: StorageArea;
 }
 
-/** 알림과 대화 상자예요. 어느 확장이 띄웠는지 항상 이름이 함께 나와요. */
+/** Notices and dialogs. The name of the extension that shows them is always included. */
 interface BatonUi {
-  /** 알림을 띄워요. 한 줄로 1,000자까지예요. 10초에 3번까지고, 넘으면 띄우지 않고 기록에만 남겨요. */
+  /** Shows a notice. One line of up to 1,000 characters. Up to 3 in 10 seconds; more are not shown and only kept in the log. */
   toast(text: string, options?: ToastOptions): Promise<void>;
   /**
-   * 물어보고 기다려요. 확인하면 `true`, 취소하거나 닫으면 `false`예요. 열린 폴더가 있어야 해요.
-   * 앞의 대화 상자가 닫힐 때까지 5개가 기다릴 수 있어요. 횟수는 {@link BatonViews.open}과 함께 세요.
+   * Asks and waits. `true` if confirmed, `false` if canceled or closed. A folder must be open.
+   * Up to 5 can wait for the dialog before them to close. Counted together with {@link BatonViews.open}.
    */
   confirm(options: ConfirmOptions): Promise<boolean>;
   /**
-   * 한 줄을 입력받아요. 취소하거나 닫으면 `null`, 비워 두고 확인하면 `""`예요. 열린 폴더가 있어야 해요.
-   * 한도는 `confirm`과 같아요.
+   * Asks for one line of input. `null` if canceled or closed, `""` if confirmed while empty. A folder must be open.
+   * Same limits as `confirm`.
    */
   input(options: InputOptions): Promise<string | null>;
   /**
-   * 주소를 기본 브라우저로 열어요. 권한이 필요 없고 `http`, `https` 주소만 돼요. 이 확장이 연 서버는 바로 열고,
-   * 다른 주소는 Baton이 주소를 보여주며 매번 물어봐요. 열면 `true`, 취소하면 `false`예요.
+   * Opens an address in the default browser. Needs no permission; only `http` and `https` addresses. A server this extension opened opens right away;
+   * for other addresses, Baton shows the address and asks every time. `true` if opened, `false` if canceled.
    */
   openUrl(url: string | URL): Promise<boolean>;
 }
 
-/** 편집기에서 앞에 보이는 파일이에요. 내용은 없어요. */
+/** The file in front in the editor. Without its content. */
 interface ActiveFile {
-  /** 폴더부터의 경로예요. `/`로 나눠요. */
+  /** The path from the folder, with `/` between the parts. */
   path: string;
-  /** 파일 이름으로 정한 언어예요. 예: `"rust"`, `"typescript"`. 모르는 종류면 `null`이에요. */
+  /** The language, decided by the file name. Example: `"rust"`, `"typescript"`. `null` for an unknown kind. */
   language: string | null;
 }
 
 interface FileListOptions {
-  /** 이 패턴에 맞는 파일만 받아요. 예: `"src/**"` */
+  /** Only get files that match this pattern. Example: `"src/**"` */
   glob?: string;
-  /** 받을 개수예요. 기본값은 5,000, 최대 20,000이에요. */
+  /** How many to get. 5,000 by default, 20,000 at most. */
   limit?: number;
 }
 
 interface FileSearchOptions {
-  /** 찾을 글이에요. */
+  /** The text to look for. */
   query: string;
-  /** `true`면 `query`가 정규식이에요. */
+  /** If `true`, `query` is a regular expression. */
   regex?: boolean;
-  /** `true`면 대소문자를 구분해요. */
+  /** If `true`, upper and lower case must match. */
   matchCase?: boolean;
-  /** `true`면 낱말 전체가 맞아야 해요. */
+  /** If `true`, whole words must match. */
   wholeWord?: boolean;
-  /** 이 패턴에 맞는 파일에서만 찾아요. */
+  /** Only search files that match this pattern. */
   glob?: string;
-  /** 받을 개수예요. 기본값은 200, 최대 2,000이에요. */
+  /** How many to get. 200 by default, 2,000 at most. */
   limit?: number;
 }
 
-/** 찾은 줄 하나예요. */
+/** One line that was found. */
 interface SearchHit {
   path: string;
-  /** 1부터 세는 줄 번호예요. */
+  /** The line number, counted from 1. */
   line: number;
-  /** 그 줄의 글이에요. 500자까지예요. */
+  /** The text of the line. Up to 500 characters. */
   text: string;
 }
 
 interface FileStat {
-  /** 바이트 수예요. */
+  /** The number of bytes. */
   size: number;
-  /** 마지막으로 바뀐 때예요(1970년부터의 밀리초). */
+  /** When it was last changed (milliseconds since 1970). */
   modified: number;
 }
 
 /**
- * 열린 폴더의 파일이에요. 경로는 폴더부터 `/`로 나눠 적어요.
- * 읽는 함수는 `files.read` 권한, 바꾸는 함수는 `files.write` 권한이 있어야 하고, 권한에 적은 경로만 돼요.
- * `.env*`, 개인 키, `.git/`, `.baton/`처럼 늘 막힌 파일은 권한이 있어도 안 돼요.
+ * The files of the open folder. Write paths from the folder, with `/` between the parts.
+ * Reading functions need the `files.read` permission and changing functions the `files.write` permission, and only the paths listed in the permission work.
+ * Files that are always blocked, such as `.env*`, private keys, `.git/` and `.baton/`, don't work even with a permission.
  */
 interface BatonFiles {
-  /** 파일의 글(UTF-8)을 읽어요. 1 MB까지예요. `files.read` 권한이 필요해요. */
+  /** Reads the text (UTF-8) of a file. Up to 1 MB. Needs the `files.read` permission. */
   read(path: string): Promise<string>;
-  /** 파일 경로 목록이에요. `.gitignore`를 따르고 `.`으로 시작하는 이름은 빼요. `files.read` 권한이 필요해요. */
+  /** A list of file paths. Follows `.gitignore` and leaves out names that start with `.`. Needs the `files.read` permission. */
   list(options?: FileListOptions): Promise<string[]>;
-  /** 파일 안에서 글을 찾아요. `files.read` 권한이 필요해요. */
+  /** Searches for text in files. Needs the `files.read` permission. */
   search(options: FileSearchOptions): Promise<SearchHit[]>;
-  /** 파일의 크기와 바뀐 때예요. 없으면 `null`이에요. `files.read` 권한이 필요해요. */
+  /** The size of a file and when it changed. `null` if it does not exist. Needs the `files.read` permission. */
   stat(path: string): Promise<FileStat | null>;
-  /** 파일을 만들거나 내용을 바꿔요. 없는 폴더도 만들어요. 1 MB까지예요. `files.write` 권한이 필요해요. */
+  /** Creates a file or replaces its content. Also creates missing folders. Up to 1 MB. Needs the `files.write` permission. */
   write(path: string, text: string): Promise<void>;
-  /** 파일 하나의 이름이나 위치를 바꿔요. 있는 파일은 덮어쓰지 않아요. `files.write` 권한이 필요해요. */
+  /** Renames or moves one file. Does not overwrite a file that exists. Needs the `files.write` permission. */
   rename(from: string, to: string): Promise<void>;
-  /** 파일 하나를 휴지통으로 보내요. `files.write` 권한이 필요해요. */
+  /** Moves one file to the trash. Needs the `files.write` permission. */
   trash(path: string): Promise<void>;
   /**
-   * 폴더의 파일이 바뀌면 불러요. 무엇이 바뀌었는지는 알려주지 않아요. 돌려받은 함수를 부르면 더는 알리지 않아요.
-   * `files.read` 권한이 없으면 부르지 않아요.
+   * Called when a file of the folder changes. You are not told what changed. Call the returned function to stop being told.
+   * Not called without the `files.read` permission.
    */
   onChange(listener: () => void): () => void;
 }
 
 interface GitStatusFile {
   path: string;
-  /** git의 상태 글자예요. 예: `"M"`(수정), `"A"`(추가), `"D"`(삭제), `"R"`(이름 바꿈), `"?"`(추적 안 함), `"U"`(충돌) */
+  /** Git's status letter. Example: `"M"` (modified), `"A"` (added), `"D"` (deleted), `"R"` (renamed), `"?"` (untracked), `"U"` (conflict) */
   status: string;
-  /** `true`면 스테이지에 올린 변경이에요. */
+  /** If `true`, this is a staged change. */
   staged: boolean;
 }
 
 interface GitStatus {
-  /** 지금 브랜치의 이름이에요. */
+  /** The name of the current branch. */
   branch: string;
-  /** 원격보다 앞선 커밋 수예요. */
+  /** How many commits ahead of the remote. */
   ahead: number;
-  /** 원격보다 뒤처진 커밋 수예요. */
+  /** How many commits behind the remote. */
   behind: number;
   files: GitStatusFile[];
 }
 
 interface GitLogOptions {
-  /** 건너뛸 개수예요. */
+  /** How many to skip. */
   skip?: number;
-  /** 받을 개수예요. 기본값은 50, 최대 200이에요. */
+  /** How many to get. 50 by default, 200 at most. */
   limit?: number;
 }
 
 interface GitCommit {
   hash: string;
-  /** 부모 커밋의 hash예요. */
+  /** The hashes of the parent commits. */
   parents: string[];
-  /** 커밋 메시지의 첫 줄이에요. */
+  /** The first line of the commit message. */
   subject: string;
   author: string;
-  /** 커밋한 때예요(1970년부터의 밀리초). */
+  /** When it was committed (milliseconds since 1970). */
   time: number;
-  /** 이 커밋을 가리키는 브랜치와 태그예요. */
+  /** The branches and tags that point to this commit. */
   refs: string[];
 }
 
 interface GitCommitFile {
   path: string;
-  /** git의 상태 글자예요. */
+  /** Git's status letter. */
   status: string;
 }
 
 interface GitDiffOptions {
-  /** `true`면 스테이지에 올린 변경을 봐요. */
+  /** If `true`, shows the staged change. */
   staged?: boolean;
-  /** 이 커밋의 변경을 봐요. */
+  /** Shows the change of this commit. */
   commit?: string;
 }
 
-/** 한 파일의 바뀌기 전과 후의 글이에요. 그쪽에 파일이 없으면 `null`이에요. */
+/** The text of one file before and after the change. `null` if the file does not exist on that side. */
 interface GitDiff {
   before: string | null;
   after: string | null;
 }
 
-/** 열린 폴더의 Git 기록이에요. 모두 `git.read` 권한이 필요해요. 바꾸는 것은 없어요. */
+/** The Git log of the open folder. All of it needs the `git.read` permission. Nothing changes anything. */
 interface BatonGit {
-  /** 지금 상태예요. Git 저장소가 아니면 `null`이에요. `git.read` 권한이 필요해요. */
+  /** The current status. `null` if this is not a Git repository. Needs the `git.read` permission. */
   status(): Promise<GitStatus | null>;
-  /** 커밋 목록이에요. 새것부터예요. `git.read` 권한이 필요해요. */
+  /** The list of commits, newest first. Needs the `git.read` permission. */
   log(options?: GitLogOptions): Promise<GitCommit[]>;
-  /** 커밋에서 바뀐 파일이에요. `git.read` 권한이 필요해요. */
+  /** The files changed in a commit. Needs the `git.read` permission. */
   commitFiles(hash: string): Promise<GitCommitFile[]>;
-  /** 파일 하나의 변경 내용이에요. `git.read` 권한이 필요해요. */
+  /** The changes of one file. Needs the `git.read` permission. */
   diff(path: string, options?: GitDiffOptions): Promise<GitDiff>;
 }
 
 interface HistoryOptions {
-  /** 받을 개수예요. 기본값은 50, 최대 200이에요. */
+  /** How many to get. 50 by default, 200 at most. */
   limit?: number;
 }
 
-/** 히스토리 탭의 수정 기록 하나예요. 누가 고쳤는지는 알려주지 않아요. */
+/** One entry of the edit history of the History tab. It does not say who made the change. */
 interface HistoryEntry {
   path: string;
-  /** 고친 때예요(1970년부터의 밀리초). */
+  /** When the file was changed (milliseconds since 1970). */
   time: number;
   kind: "added" | "modified" | "deleted";
-  /** 늘어난 줄 수예요. 모르면 `null`이거나 없어요. */
+  /** The number of lines added. `null` or missing if unknown. */
   added?: number | null;
-  /** 줄어든 줄 수예요. 모르면 `null`이거나 없어요. */
+  /** The number of lines removed. `null` or missing if unknown. */
   removed?: number | null;
 }
 
-/** 열린 폴더의 수정 기록이에요. */
+/** The edit history of the open folder. */
 interface BatonHistory {
-  /** 최근 수정 기록이에요. `history.read` 권한이 필요해요. */
+  /** The latest entries of the edit history. Needs the `history.read` permission. */
   list(options?: HistoryOptions): Promise<HistoryEntry[]>;
 }
 
-/** 편집기예요. */
+/** A file shown in the editor. Includes what is not saved yet. */
+interface DecoratedFile {
+  /** The path from the folder, with `/` between the parts. */
+  path: string;
+  /** The language (for example `"rust"`). `null` if unknown. */
+  language: string | null;
+  /** The content of the file. Lines end with `\n`. */
+  text: string;
+  /** The number of columns of one level of indentation. */
+  tabSize: number;
+  /** Whether the file indents with spaces instead of tabs. */
+  insertSpaces: boolean;
+}
+
+/** `"#rrggbb"`, or `"#rrggbbaa"` with transparency. */
+type DecorationColor = `#${string}`;
+
+/** A part of one line to paint. Up to 20,000 per `id` in one file. */
+interface Decoration {
+  /** The line number, counted from 1. */
+  line: number;
+  /** Where it starts in the line. Counted from 0, the same as positions in a JavaScript string. */
+  start: number;
+  /** Where it ends. The character at this position is not painted. */
+  end: number;
+  /** The color. You may set separate colors for light and dark themes. Keep it transparent so that the text stays visible. */
+  color: DecorationColor | { light: DecorationColor; dark: DecorationColor };
+  /** `"fill"` fills (the default), `"frame"` only draws a border. */
+  style?: "fill" | "frame";
+}
+
+/** The editor. */
 interface BatonEditor {
   /**
-   * 열린 폴더 안의 파일을 탭으로 열어요. 경로는 폴더부터 `/`로 나눠 적어요. 없는 파일이나 폴더 밖이면 실패해요.
-   * 횟수는 {@link BatonViews.open}과 함께 세요.
+   * Opens a file of the open folder in a tab. Write the path from the folder, with `/` between the parts. Fails for a missing file or one outside the folder.
+   * Counted together with {@link BatonViews.open}.
    */
   open(path: string, options?: OpenFileOptions): Promise<void>;
-  /** 앞에 보이는 파일이에요. 없으면 `null`이에요. `editor.active` 권한이 필요해요. */
+  /** The file in front. `null` if there is none. Needs the `editor.active` permission. */
   active(): Promise<ActiveFile | null>;
   /**
-   * 앞에 보이는 파일이 바뀌면 불러요. 돌려받은 함수를 부르면 더는 알리지 않아요.
-   * `editor.active` 권한이 없으면 부르지 않아요.
+   * Called when the file in front changes. Call the returned function to stop being told.
+   * Not called without the `editor.active` permission.
    */
   onChange(listener: (file: ActiveFile | null) => void): () => void;
+  /**
+   * Paints behind the text of the files shown in the editor. `id` is the one listed in `contributes.decorations` of extension.json.
+   * Baton calls the function when a file is shown, when you pause after editing, and when you call {@link BatonEditor.refreshDecorations}.
+   * The list you return replaces everything painted before under this `id`. `null` paints nothing.
+   * Needs the `editor.active` permission, and a `files.read` permission that can read the file. Not called for files over 1 MB.
+   * Call the returned function to remove it.
+   */
+  decorate(id: string, provide: (file: DecoratedFile) => Decoration[] | null | Promise<Decoration[] | null>): () => void;
+  /** Paints the shown files again. Call it when a setting changes. Without `id`, all of them. */
+  refreshDecorations(id?: string): Promise<void>;
+}
+
+/**
+ * The settings in `contributes.settings` of extension.json. The user changes them on the extension's page.
+ * After a change, Baton asks for the visible views and decorations again by itself.
+ */
+interface BatonSettings {
+  /** The value of a setting: what the user chose, or the default. `undefined` if there is no such setting. */
+  get(id: string): any;
+  /** Changes a setting, as the user would. `null` goes back to the default. Fails if the value doesn't fit the setting. */
+  set(id: string, value: boolean | number | string | null): Promise<void>;
+  /** Called after a setting changed. Call the function you get back to stop listening. */
+  onChange(listener: () => void): () => void;
 }
 
 interface SecretAskOptions {
-  /** 비밀번호의 이름이에요. 요청 헤더에 `{{secret:이름}}`처럼 적을 때 써요. */
+  /** The name of the password. Used when you write something like `{{secret:name}}` in a request header. */
   name: string;
-  /** 입력 창에 보일 제목이에요. 없으면 `name`을 써요. */
+  /** The title shown in the input window. `name` is used without it. */
   title?: string;
   /**
-   * 이 비밀번호를 보낼 수 있는 주소예요. 예: `"https://api.github.com"`.
-   * `origin`을 정한 비밀번호만 `{{secret:이름}}`으로 요청 헤더에 넣을 수 있어요.
+   * The address this password can be sent to. Example: `"https://api.github.com"`.
+   * Only a password with an `origin` can be put into a request header with `{{secret:name}}`.
    */
   origin?: string;
 }
 
 interface SecretSetOptions {
-  /** 이 비밀번호를 보낼 수 있는 주소예요. 예: `"https://api.github.com"`. */
+  /** The address this password can be sent to. Example: `"https://api.github.com"`. */
   origin?: string;
 }
 
 /**
- * 운영체제의 키 저장소로 지키는 비밀번호예요.
- * `secrets` 권한이 필요하고, {@link BatonSecrets.get}은 `secrets.read` 권한이 필요해요.
+ * Passwords protected by the operating system's key store.
+ * Needs the `secrets` permission, and {@link BatonSecrets.get} needs the `secrets.read` permission.
  */
 interface BatonSecrets {
   /**
-   * 사용자가 Baton의 창에 비밀번호를 직접 입력하게 해요. 저장하면 `true`, 취소하면 `false`예요.
-   * 값은 확장에 주지 않아요. `secrets` 권한이 필요해요.
+   * Lets the user type a password into a window of Baton. `true` if saved, `false` if canceled.
+   * The value is not given to the extension. Needs the `secrets` permission.
    */
   ask(options: SecretAskOptions): Promise<boolean>;
-  /** 확장이 이미 아는 토큰이나 비밀번호를 보관해요. `secrets` 권한이 필요해요. */
+  /** Keeps a token or password that the extension already knows. Needs the `secrets` permission. */
   set(name: string, value: string, options?: SecretSetOptions): Promise<void>;
-  /** 그 이름의 비밀번호가 있는지 확인해요. `secrets` 권한이 필요해요. */
+  /** Checks whether there is a password with that name. Needs the `secrets` permission. */
   has(name: string): Promise<boolean>;
-  /** 저장한 비밀번호를 지워요. `secrets` 권한이 필요해요. */
+  /** Deletes a saved password. Needs the `secrets` permission. */
   delete(name: string): Promise<void>;
-  /** 저장한 비밀번호의 이름 목록이에요. `secrets` 권한이 필요해요. */
+  /** The names of the saved passwords. Needs the `secrets` permission. */
   keys(): Promise<string[]>;
-  /** 저장한 비밀번호의 값을 읽어요. 없으면 `null`이에요. 꼭 필요할 때만 `secrets.read` 권한으로 쓰세요. */
+  /** Reads the value of a saved password. `null` if there is none. Use it, with the `secrets.read` permission, only when you really need to. */
   get(name: string): Promise<string | null>;
 }
 
-/** TLS(암호화 연결) 설정이에요. */
+/** TLS (encrypted connection) settings. */
 interface TlsOptions {
-  /** 인증서에서 확인할 서버 이름이에요. 기본값은 연결한 `host`예요. */
+  /** The server name to check in the certificate. By default the `host` you connected to. */
   servername?: string;
-  /** `false`면 인증서를 확인하지 않아서 누구나 서버인 척할 수 있어요. 기본값은 `true`예요. */
+  /** With `false`, the certificate is not checked, so anyone can pretend to be the server. `true` by default. */
   verify?: boolean;
-  /** 이 인증 기관(PEM)이 발급한 인증서나, 여기 넣은 것과 똑같은 인증서만 믿어요. 직접 만든 인증서를 쓰는 서버에 써요. */
+  /**
+   * Only certificates issued by this certificate authority (PEM), or a certificate exactly like one put here, are trusted. For a server with a certificate you made yourself.
+   */
   ca?: string;
 }
 
-/** `baton.socket.connect`의 설정이에요. */
+/** Settings of `baton.socket.connect`. */
 interface SocketOptions {
-  /** 서버의 이름이나 IP 주소예요. */
+  /** The name or IP address of the server. */
   host: string;
-  /** 1~65535의 정수예요. */
+  /** A whole number from 1 to 65535. */
   port: number;
-  /** `true`나 설정을 주면 처음부터 암호화해요. 기본값은 `false`예요. */
+  /** With `true` or settings, the connection is encrypted from the start. `false` by default. */
   tls?: boolean | TlsOptions;
-  /** 연결을 기다릴 최대 시간(밀리초)이에요. 기본값은 30,000이고 최대 120,000이에요. */
+  /** The longest time to wait for the connection, in milliseconds. 30,000 by default, 120,000 at most. */
   timeout?: number;
-  /** 연결하는 동안 취소할 때 써요. 연결한 뒤에는 아무 일도 하지 않아요. */
+  /** For canceling while connecting. Does nothing once connected. */
   signal?: AbortSignal | null;
 }
 
 /**
- * 열어 둔 연결이에요. `baton.ipc.connect`가 주는 것이고, {@link Socket}도 이것에 `startTls`를 더한 거예요.
- * 다 쓰면 꼭 `close`하세요.
+ * An open connection. `baton.ipc.connect` gives one, and a {@link Socket} is this plus `startTls`.
+ * Be sure to `close` it when you're done.
  */
 interface IpcConnection {
-  /** 지금까지 도착한 것을 64 KB까지 받아요. 상대가 보내기를 끝냈으면 `null`이에요. 한 번에 하나만 부를 수 있어요. */
+  /** Gets up to 64 KB of what has arrived so far. `null` if the other side has finished sending. You can only call it once at a time. */
   read(): Promise<Uint8Array | null>;
-  /** 부른 순서대로 보내요. 글은 UTF-8로 바꿔요. 다 보내면 끝나요. */
+  /** Sends in the order of the calls. A string is turned into UTF-8. Done when everything is sent. */
   write(data: string | BufferSource): Promise<void>;
-  /** 앞의 `write`를 마치고 더 보내지 않는다고 알려요. 받기는 계속할 수 있어요. */
+  /** Finishes the `write` calls before it and says that no more will be sent. You can still receive. */
   end(): Promise<void>;
-  /** 닫아요. 기다리던 `read`와 `write`는 오류로 끝나요. 여러 번 불러도 돼요. */
+  /** Closes. A waiting `read` or `write` ends with an error. You may call it several times. */
   close(): void;
-  /** `close`를 불렀으면 `true`예요. */
+  /** `true` if `close` was called. */
   readonly closed: boolean;
-  /** `for await`로 끝까지 읽어요. 중간에 나가면(`break`, `return`, 오류) 연결을 닫아요. */
+  /** Reads until the end with `for await`. If you leave early (`break`, `return`, an error), the connection is closed. */
   [Symbol.asyncIterator](): AsyncIterableIterator<Uint8Array>;
 }
 
-/** 서버와 연결한 소켓이에요. `baton.socket.connect`로만 만들어요. 다 쓰면 꼭 `close`하세요. */
+/** A socket connected to a server. Only made with `baton.socket.connect`. Be sure to `close` it when you're done. */
 interface Socket extends IpcConnection {
-  /** 평문 연결을 암호화 연결로 바꿔요. 읽거나 보내는 중에는 부를 수 없어요. */
+  /** Turns a plain connection into an encrypted one. You can't call it while reading or sending. */
   startTls(options?: TlsOptions): Promise<void>;
 }
 
-/** `socket` 권한이 필요해요. */
+/** Needs the `socket` permission. */
 interface BatonSocket {
   /**
-   * 서버에 TCP로 연결해요. extension.json의 `socket` 권한에 적은 주소이거나 사용자가 허락한 주소여야 해요.
-   * 소켓은 {@link BatonIpc}의 연결과 합쳐 한 번에 16개까지예요.
+   * Connects to a server over TCP. The address must be listed in the `socket` permission of extension.json, or be one the user allowed.
+   * Up to 16 sockets at a time, counted together with the connections of {@link BatonIpc}.
    */
   connect(options: SocketOptions): Promise<Socket>;
 }
 
-/** Baton이 아는, 이 컴퓨터의 앱 이름이에요. */
+/** The names of the apps on this computer that Baton knows. */
 type IpcApp = "discord";
 
-/** `baton.ipc.connect`의 설정이에요. */
+/** Settings of `baton.ipc.connect`. */
 interface IpcOptions {
-  /** 연결을 기다릴 최대 시간(밀리초)이에요. 기본값은 30,000이고 최대 120,000이에요. */
+  /** The longest time to wait for the connection, in milliseconds. 30,000 by default, 120,000 at most. */
   timeout?: number;
-  /** 연결하는 동안 취소할 때 써요. 연결한 뒤에는 아무 일도 하지 않아요. */
+  /** For canceling while connecting. Does nothing once connected. */
   signal?: AbortSignal | null;
 }
 
-/** `ipc` 권한이 필요해요. */
+/** Needs the `ipc` permission. */
 interface BatonIpc {
   /**
-   * 이 컴퓨터에 켜진 앱과 연결해요. extension.json의 `ipc` 권한에 적은 앱이어야 해요.
-   * 어디로 연결할지는 Baton이 정해요. 앱이 꺼져 있으면 오류예요.
-   * 열어 둔 연결은 소켓과 합쳐 한 번에 16개까지예요.
+   * Connects to an app running on this computer. The app must be listed in the `ipc` permission of extension.json.
+   * Baton decides where to connect. It is an error if the app is not running.
+   * Up to 16 open connections at a time, counted together with sockets.
    */
   connect(app: IpcApp, options?: IpcOptions): Promise<IpcConnection>;
 }
 
-/** 서버가 보여줄 폴더예요. */
+/** The folder a server shows. */
 interface ServerFiles {
-  /** 열린 폴더부터 `/`로 나눠 적은 폴더의 경로예요. 폴더 전체는 `""`예요. */
+  /** The path of the folder from the open folder, with `/` between the parts. The whole folder is `""`. */
   dir: string;
-  /** 없는 주소를 `Accept`에 `text/html`이 있는 `GET`, `HEAD`로 열면 대신 보낼, `dir` 안의 파일이에요. 예: `"index.html"`. */
+  /**
+   * A file inside `dir` that is sent instead when a missing address is opened with `GET` or `HEAD` and `text/html` in `Accept`. Example: `"index.html"`.
+   */
   fallback?: string;
 }
 
-/** `baton.server.start`의 설정이에요. `files`와 `fetch` 중 하나는 있어야 해요. */
+/** Settings of `baton.server.start`. You need `files`, `fetch` or both. */
 interface ServerOptions {
-  /** 1024~65535의 정수예요. 없으면 비어 있는 포트를 써요. */
+  /** A whole number from 1024 to 65535. A free port is used without it. */
   port?: number;
-  /** 보여줄 폴더예요. 글로 적으면 `dir`이에요. `files.read` 권한으로 읽을 수 있는 파일만 나가요. */
+  /** The folder to show. A string means `dir`. Only files that the `files.read` permission can read are sent. */
   files?: string | ServerFiles;
   /**
-   * 요청에 답하는 함수예요. `null`(또는 `undefined`)을 주면 "내 것이 아님"이에요.
-   * 오류를 던지면 상대는 500을 받아요. `GET`과 `HEAD`는 파일이 없을 때만 불러요.
+   * A function that answers requests. Return `null` (or `undefined`) for "not mine".
+   * If it throws an error, the other side gets a 500. For `GET` and `HEAD` it is only called when there is no file.
    */
   fetch?: (request: Request) => Response | null | undefined | Promise<Response | null | undefined>;
 }
 
-/** 이 컴퓨터에서만 접속할 수 있는 웹 서버예요. `baton.server.start`로만 만들어요. */
+/** A web server that only this computer can reach. Only made with `baton.server.start`. */
 interface Server {
-  /** `"http://127.0.0.1:3000"`처럼 끝에 `/`가 없는 주소예요. */
+  /** The address without a `/` at the end, such as `"http://127.0.0.1:3000"`. */
   readonly url: string;
   readonly port: number;
-  /** `close`를 불렀으면 `true`예요. */
+  /** `true` if `close` was called. */
   readonly closed: boolean;
-  /** 서버를 닫아요. 여러 번 불러도 돼요. */
+  /** Closes the server. You may call it several times. */
   close(): Promise<void>;
 }
 
-/** `server` 권한이 필요해요. */
+/** Needs the `server` permission. */
 interface BatonServer {
   /**
-   * `127.0.0.1`에 웹 서버를 열어요. 확장마다 4개까지이고, 확장이 멈추면 모두 닫혀요.
-   * 다른 기기와 다른 사이트의 요청은 거절해요.
+   * Opens a web server on `127.0.0.1`. Up to 4 per extension; all are closed when the extension stops.
+   * Requests from other devices and other sites are refused.
    */
   start(options: ServerOptions): Promise<Server>;
 }
 
-/** Baton이 주는 모든 것이에요. 바꿀 수 없어요. 실패한 요청은 이유가 적힌 `Error`를 던져요. */
+/** Everything Baton gives you. It can't be changed. A request that fails throws an `Error` that says why. */
 interface BatonApi {
-  /** extension.json의 `contributes.code.api`와 같은 숫자예요. */
+  /** The same number as `contributes.code.api` of extension.json. */
   readonly api: 1;
-  /** Baton이 보여주는 언어예요(BCP 47, 예: `"ko"`). 언어 팩을 쓰지 않으면 `"en"`이고, 실행하는 동안 바뀌지 않아요. */
+  /** The language Baton shows (BCP 47, for example `"ko"`). `"en"` without a language pack; it does not change while running. */
   readonly language: string;
   readonly workspace: BatonWorkspace;
   readonly views: BatonViews;
   readonly commands: BatonCommands;
   readonly storage: BatonStorage;
+  readonly settings: BatonSettings;
   readonly ui: BatonUi;
   readonly editor: BatonEditor;
   readonly files: BatonFiles;
@@ -988,12 +1051,12 @@ interface BatonApi {
   readonly ipc: BatonIpc;
 }
 
-/** 확장 페이지의 "기록"에 남겨요. 마지막 200개가 보이고, 하나에 1,000자까지 한 줄로 나와요. */
+/** Writes to the "Log" of the extension's page. The last 200 entries are shown, each up to 4,000 characters. */
 interface BatonConsole {
   log(...values: unknown[]): void;
-  /** `log`와 같아요. */
+  /** The same as `log`. */
   info(...values: unknown[]): void;
-  /** `log`와 같아요. */
+  /** The same as `log`. */
   debug(...values: unknown[]): void;
   warn(...values: unknown[]): void;
   error(...values: unknown[]): void;
@@ -1002,63 +1065,65 @@ interface BatonConsole {
 declare const baton: BatonApi;
 declare const console: BatonConsole;
 
-/** `delay`밀리초 뒤에 한 번 불러요. 타이머는 한꺼번에 1,024개까지예요. */
+/** Calls once after `delay` milliseconds. Up to 1,024 timers at once. */
 declare function setTimeout<Args extends unknown[]>(run: (...args: Args) => void, delay?: number, ...args: Args): number;
 declare function clearTimeout(id: number | undefined): void;
-/** `delay`밀리초마다 불러요. 타이머는 한꺼번에 1,024개까지예요. */
+/** Calls every `delay` milliseconds. Up to 1,024 timers at once. */
 declare function setInterval<Args extends unknown[]>(run: (...args: Args) => void, delay?: number, ...args: Args): number;
 declare function clearInterval(id: number | undefined): void;
-/** 지금 하던 일이 끝나면 바로 불러요. */
+/** Calls as soon as the current work is done. */
 declare function queueMicrotask(run: () => void): void;
 
-/** 바이트 배열이나 그 보기예요. */
+/** A byte array or a view of one. */
 type BufferSource = ArrayBufferView | ArrayBuffer;
 
-/** `Headers`를 만들 때 넘길 수 있는 값이에요. */
+/** The values you can pass to make `Headers`. */
 type HeadersInit = Headers | [string, string][] | Record<string, string>;
 
-/** 요청이나 응답의 본문이에요. `FormData`와 `Blob`은 없어요. */
+/** The body of a request or response. There is no `FormData` or `Blob`. */
 type BodyInit = string | URLSearchParams | BufferSource;
 
-/** 리디렉션 처리 방식이에요. */
+/** How redirects are handled. */
 type RequestRedirect = "follow" | "error" | "manual";
 
-/** 응답의 종류예요. */
+/** The kind of a response. */
 type ResponseType = "default" | "error";
 
-/** `fetch`와 `Request`에 넘길 주소나 요청이에요. */
+/** An address or a request to pass to `fetch` and `Request`. */
 type RequestInfo = string | URL | Request;
 
-/** `Request`를 만들 때의 설정이에요. */
+/** Settings for making a `Request`. */
 interface RequestInit {
-  /** HTTP 메서드예요. 기본값은 `"GET"`이에요. */
+  /** The HTTP method. `"GET"` by default. */
   method?: string;
-  /** 요청 헤더예요. 비밀번호는 `"Bearer {{secret:이름}}"`처럼 적을 수 있어요. */
+  /** Request headers. A password can be written like `"Bearer {{secret:name}}"`. */
   headers?: HeadersInit;
-  /** 요청 본문이에요. `GET`과 `HEAD`에는 넣을 수 없어요. */
+  /** The request body. Not allowed for `GET` and `HEAD`. */
   body?: BodyInit | null;
-  /** 다른 주소로 넘기는 응답(3xx)을 따라갈지, 오류로 볼지(`"error"`), 그 응답을 그대로 받을지(`"manual"`)예요. 기본값은 `"follow"`예요. */
+  /**
+   * Whether to follow responses that send you to another address (3xx), treat them as an error (`"error"`), or get them as they are (`"manual"`). `"follow"` by default.
+   */
   redirect?: RequestRedirect;
-  /** 요청을 취소할 때 쓰는 신호예요. */
+  /** The signal used to cancel the request. */
   signal?: AbortSignal | null;
 }
 
-/** `fetch`의 설정이에요. `timeout`만 Baton이 더한 항목이에요. */
+/** Settings of `fetch`. Only `timeout` was added by Baton. */
 interface FetchInit extends RequestInit {
-  /** 최대 기다릴 시간(밀리초)이에요. 기본값은 30,000(30초), 최대 120,000(120초)이에요. */
+  /** The longest time to wait, in milliseconds. 30,000 (30 seconds) by default, 120,000 (120 seconds) at most. */
   timeout?: number;
 }
 
-/** `Response`를 만들 때의 설정이에요. */
+/** Settings for making a `Response`. */
 interface ResponseInit {
-  /** 상태 코드예요. 200~599의 정수이고 기본값은 200이에요. */
+  /** The status code. A whole number from 200 to 599; 200 by default. */
   status?: number;
-  /** 상태 문구예요. 기본값은 `""`예요. */
+  /** The status text. `""` by default. */
   statusText?: string;
   headers?: HeadersInit;
 }
 
-/** `AbortSignal`의 `"abort"` 이벤트예요. */
+/** The `"abort"` event of an `AbortSignal`. */
 interface AbortEvent {
   readonly type: "abort";
   readonly target: AbortSignal;
@@ -1071,55 +1136,55 @@ interface AbortEvent {
 type AbortListener = ((event: AbortEvent) => void) | { handleEvent(event: AbortEvent): void };
 
 interface AddEventListenerOptions {
-  /** `true`면 한 번만 부르고 지워요. */
+  /** If `true`, it is called only once and then removed. */
   once?: boolean;
-  /** 이 신호가 취소되면 리스너를 지워요. */
+  /** The listener is removed when this signal is aborted. */
   signal?: AbortSignal;
 }
 
-/** 웹 표준 오류예요. `AbortError`, `TimeoutError`, `InvalidCharacterError` 등에 쓰여요. */
+/** A web standard error. Used for `AbortError`, `TimeoutError`, `InvalidCharacterError` and so on. */
 declare class DOMException extends Error {
   constructor(message?: string, name?: string);
-  /** 오류 이름에 맞는 예전 번호예요. 예: `AbortError`는 20, `TimeoutError`는 23, `InvalidCharacterError`는 5예요. */
+  /** The old number that goes with the error name. For example, `AbortError` is 20, `TimeoutError` is 23 and `InvalidCharacterError` is 5. */
   readonly code: number;
 }
 
-/** 작업이 취소되었는지 알려주는 신호예요. */
+/** A signal that tells whether a task was canceled. */
 declare class AbortSignal {
   private constructor();
-  /** 취소되었으면 `true`예요. */
+  /** `true` if it was canceled. */
   readonly aborted: boolean;
-  /** 취소된 이유예요. 취소되기 전에는 `undefined`예요. */
+  /** Why it was canceled. `undefined` before that. */
   readonly reason: any;
-  /** 취소될 때 불릴 함수예요. */
+  /** The function called when it is canceled. */
   onabort: ((event: AbortEvent) => void) | null;
-  /** 이미 취소되었으면 `reason`을 던져요. */
+  /** Throws `reason` if it was already canceled. */
   throwIfAborted(): void;
   addEventListener(type: "abort", listener: AbortListener | null, options?: AddEventListenerOptions): void;
   removeEventListener(type: "abort", listener: AbortListener | null): void;
-  /** 이미 취소된 신호를 만들어요. */
+  /** Makes a signal that is already canceled. */
   static abort(reason?: unknown): AbortSignal;
-  /** `milliseconds`밀리초 뒤에 `TimeoutError`로 취소되는 신호를 만들어요. */
+  /** Makes a signal that is canceled with a `TimeoutError` after `milliseconds` milliseconds. */
   static timeout(milliseconds: number): AbortSignal;
-  /** 넘긴 신호 중 하나라도 취소되면 함께 취소되는 신호를 만들어요. */
+  /** Makes a signal that is canceled when any of the given signals is canceled. */
   static any(signals: Iterable<AbortSignal>): AbortSignal;
 }
 
-/** `fetch` 같은 작업을 취소할 때 써요. */
+/** Used to cancel work such as `fetch`. */
 declare class AbortController {
   constructor();
   readonly signal: AbortSignal;
-  /** `signal`을 취소해요. `reason`을 주지 않으면 `AbortError`가 돼요. */
+  /** Cancels `signal`. Without `reason`, it is an `AbortError`. */
   abort(reason?: unknown): void;
 }
 
-/** HTTP 헤더 모음이에요. 이름은 대소문자를 구분하지 않고, 순회할 때는 이름순으로 나와요. */
+/** A set of HTTP headers. Names are not case-sensitive, and iteration goes in the order of the names. */
 declare class Headers {
   constructor(init?: HeadersInit);
   append(name: string, value: string): void;
   delete(name: string): void;
   get(name: string): string | null;
-  /** `Set-Cookie` 헤더 값을 합치지 않고 목록으로 돌려줘요. */
+  /** Returns the `Set-Cookie` header values as a list, without joining them. */
   getSetCookie(): string[];
   has(name: string): boolean;
   set(name: string, value: string): void;
@@ -1130,7 +1195,7 @@ declare class Headers {
   [Symbol.iterator](): IterableIterator<[string, string]>;
 }
 
-/** HTTP 요청이에요. */
+/** An HTTP request. */
 declare class Request {
   constructor(input: RequestInfo, init?: RequestInit);
   readonly url: string;
@@ -1138,7 +1203,7 @@ declare class Request {
   readonly headers: Headers;
   readonly redirect: RequestRedirect;
   readonly signal: AbortSignal;
-  /** 스트리밍은 없어 항상 `null`이에요. */
+  /** There is no streaming, so this is always `null`. */
   readonly body: null;
   readonly bodyUsed: boolean;
   text(): Promise<string>;
@@ -1148,18 +1213,18 @@ declare class Request {
   clone(): Request;
 }
 
-/** HTTP 응답이에요. */
+/** An HTTP response. */
 declare class Response {
   constructor(body?: BodyInit | null, init?: ResponseInit);
   readonly type: ResponseType;
   readonly url: string;
   readonly redirected: boolean;
   readonly status: number;
-  /** 상태 코드가 200~299면 `true`예요. */
+  /** `true` if the status code is 200 to 299. */
   readonly ok: boolean;
   readonly statusText: string;
   readonly headers: Headers;
-  /** 스트리밍은 없어 항상 `null`이에요. */
+  /** There is no streaming, so this is always `null`. */
   readonly body: null;
   readonly bodyUsed: boolean;
   text(): Promise<string>;
@@ -1167,26 +1232,26 @@ declare class Response {
   arrayBuffer(): Promise<ArrayBuffer>;
   bytes(): Promise<Uint8Array>;
   clone(): Response;
-  /** JSON 응답을 만들어요. */
+  /** Makes a JSON response. */
   static json(data: unknown, init?: ResponseInit): Response;
-  /** 네트워크 오류 응답을 만들어요. */
+  /** Makes a network error response. */
   static error(): Response;
 }
 
-/** 주소의 쿼리(`?a=1&b=2`)를 다루는 객체예요. */
+/** An object for the query of an address (`?a=1&b=2`). */
 declare class URLSearchParams {
   constructor(init?: string | URLSearchParams | string[][] | Record<string, string>);
-  /** 들어 있는 쌍의 개수예요. */
+  /** The number of pairs in it. */
   readonly size: number;
   append(name: string, value: string): void;
-  /** `value`를 주면 이름과 값이 모두 같은 것만 지워요. */
+  /** With `value`, only removes pairs where both the name and the value match. */
   delete(name: string, value?: string): void;
   get(name: string): string | null;
   getAll(name: string): string[];
-  /** `value`를 주면 이름과 값이 모두 같은 것이 있는지 확인해요. */
+  /** With `value`, checks for a pair where both the name and the value match. */
   has(name: string, value?: string): boolean;
   set(name: string, value: string): void;
-  /** 이름순으로 정렬해요. */
+  /** Sorts by name. */
   sort(): void;
   toString(): string;
   entries(): IterableIterator<[string, string]>;
@@ -1196,7 +1261,7 @@ declare class URLSearchParams {
   [Symbol.iterator](): IterableIterator<[string, string]>;
 }
 
-/** 웹 주소를 나누어 읽고 고치는 객체예요. */
+/** An object that reads and changes a web address in parts. */
 declare class URL {
   constructor(url: string | URL, base?: string | URL);
   href: string;
@@ -1209,25 +1274,25 @@ declare class URL {
   port: string;
   pathname: string;
   search: string;
-  /** `search`와 양쪽으로 바로 이어져 있어요. */
+  /** Directly linked with `search` both ways. */
   readonly searchParams: URLSearchParams;
   hash: string;
   toString(): string;
   toJSON(): string;
-  /** 올바른 주소인지 확인해요. */
+  /** Checks whether this is a valid address. */
   static canParse(url: string | URL, base?: string | URL): boolean;
-  /** 올바른 주소면 `URL`을, 아니면 `null`을 돌려줘요. */
+  /** Returns a `URL` if the address is valid, or `null` if not. */
   static parse(url: string | URL, base?: string | URL): URL | null;
 }
 
 interface TextEncoderEncodeIntoResult {
-  /** 읽은 UTF-16 코드 단위 수예요. */
+  /** The number of UTF-16 code units read. */
   read: number;
-  /** 쓴 UTF-8 바이트 수예요. */
+  /** The number of UTF-8 bytes written. */
   written: number;
 }
 
-/** 글자를 UTF-8 바이트로 바꿔요. */
+/** Turns text into UTF-8 bytes. */
 declare class TextEncoder {
   readonly encoding: "utf-8";
   encode(input?: string): Uint8Array;
@@ -1235,18 +1300,18 @@ declare class TextEncoder {
 }
 
 interface TextDecoderOptions {
-  /** `true`면 잘못된 UTF-8 바이트에서 `TypeError`를 던져요. 기본값은 `false`예요. */
+  /** If `true`, throws a `TypeError` on invalid UTF-8 bytes. `false` by default. */
   fatal?: boolean;
-  /** `true`면 맨 앞의 UTF-8 BOM을 지우지 않아요. 기본값은 `false`예요. */
+  /** If `true`, a UTF-8 BOM at the start is not removed. `false` by default. */
   ignoreBOM?: boolean;
 }
 
 interface TextDecodeOptions {
-  /** `true`면 다음 조각이 이어질 것으로 보고 끝의 덜 온 바이트를 남겨 둬요. */
+  /** If `true`, assumes more parts follow and keeps the incomplete bytes at the end. */
   stream?: boolean;
 }
 
-/** UTF-8 바이트를 글자로 바꿔요. UTF-8만 지원해요. */
+/** Turns UTF-8 bytes into text. Only UTF-8 is supported. */
 declare class TextDecoder {
   constructor(label?: string, options?: TextDecoderOptions);
   readonly encoding: "utf-8";
@@ -1256,14 +1321,14 @@ declare class TextDecoder {
 }
 
 /**
- * HTTP 요청을 보내요. `http` 권한이 필요해요.
- * 본문은 보내기와 받기 모두 5 MB까지이고, 한 번에 6개까지 보낸 뒤 나머지는 순서대로 기다려요.
- * 실패하면 이유가 적힌 `TypeError`로 거절해요.
+ * Sends an HTTP request. Needs the `http` permission.
+ * The body sent and the body received can each be up to 5 MB. Up to 6 requests are sent at a time, and the rest wait in order.
+ * If it fails, it rejects with a `TypeError` that says why.
  */
 declare function fetch(input: RequestInfo, init?: FetchInit): Promise<Response>;
 
-/** Base64 글을 라틴-1 문자열로 풀어요. */
+/** Decodes Base64 text into a Latin-1 string. */
 declare function atob(data: string): string;
 
-/** 라틴-1 문자열을 Base64 글로 바꿔요. */
+/** Turns a Latin-1 string into Base64 text. */
 declare function btoa(data: string): string;

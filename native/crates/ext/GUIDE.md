@@ -1,48 +1,50 @@
-# Baton 확장 만들기
+# Making Baton extensions
 
-설명 파일 하나와 JavaScript 파일 하나로 Baton에 화면과 명령을 더할 수 있어요. 이 안내서는 Baton의 코드를 본 적이 없어도 따라 할 수 있게 썼어요.
-전체 타입과 설명은 새 확장 폴더에 함께 들어 있는 [`baton.d.ts`](types/baton.d.ts)에 있어요.
+[한국어](GUIDE.ko.md)
 
-> 아직 만드는 중인 기능이라 형식이 바뀔 수 있어요. 만든 확장을 Baton의 확장 목록에 올리는 방법은 아직 없어요. 지금은 내 컴퓨터의 폴더에서 불러와 써요.
+With one manifest file and one JavaScript file, you can add views and commands to Baton. You can follow this guide without ever having seen Baton's code.
+All the types and their descriptions are in [`baton.d.ts`](types/baton.d.ts), which also comes with every new extension folder.
 
-## 무엇을 더할 수 있나요
+> This feature is still being built, so the format may change. There is no way yet to add your extension to Baton's extension list. For now, you load it from a folder on your computer and use it there.
 
-- **사이드바 화면**: 파일, 검색처럼 왼쪽에 아이콘이 생기고, 누르면 목록, 입력 양식, 표 같은 [화면](#화면)이 나와요.
-- **탭 화면**: 파일처럼 본문에 열려요. 같은 화면을 여러 탭으로 열 수 있어요.
-- **명령**: 버튼, 행, 메뉴, 명령 팔레트에서 실행해요.
-- 그 안에서 값 저장하기, 알림과 대화 상자 띄우기, 폴더의 파일을 편집기로 열기를 할 수 있어요.
-- 사용자가 [허락](#권한)하면 폴더의 파일을 읽고 바꾸기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기, [웹 요청 보내기](#웹-요청과-비밀번호), [서버에 직접 연결하기](#서버에-직접-연결하기소켓), [이 컴퓨터에 웹 서버 열기](#로컬-웹-서버), [이 컴퓨터의 앱과 연결하기](#이-컴퓨터의-앱과-연결하기)도 할 수 있어요.
+## What you can add
 
-확장은 **무엇을 보여줄지만 데이터로** 돌려주고, 그리는 일은 Baton이 해요. 그래서 HTML이나 CSS는 없고, 어떤 테마에서도 Baton과 어울려요.
+- **Sidebar views**: you get an icon on the left, like Files and Search. A click on it shows a [view](#views) such as a list, a form or a table.
+- **Tab views**: they open in the main area, like a file. You can open the same view in several tabs.
+- **Commands**: they run from buttons, rows, menus and the command palette.
+- From those, you can store values, show notices and dialogs, and open a file of the folder in the editor.
+- If the user [allows](#permissions) it, you can also read and change the folder's files, read the Git log and the edit history, know which file is open, [send web requests](#web-requests-and-passwords), [connect to a server directly](#connecting-to-a-server-directly-sockets), [open a web server on this computer](#local-web-server) and [connect to apps on this computer](#connecting-to-apps-on-this-computer).
 
-## 빠른 시작
+An extension **only returns what to show, as data**, and Baton draws it. So there is no HTML or CSS, and your extension fits Baton in every theme.
 
-1. 명령 팔레트(macOS `⌘⇧P`, 그 밖 `Ctrl+Shift+P`)에서 **새 확장 만들기…**를 실행하고 이름과 폴더를 정하세요. 메모를 적어 두는 예제가 만들어져요.
-2. 사이드바에 새로 생긴 아이콘을 눌러 메모를 추가해 보세요.
-3. 그 폴더의 `main.js`를 고치고 저장하세요. 1초쯤 뒤에 바뀐 확장으로 다시 시작해요. 빌드는 필요 없어요.
+## Quick start
 
-이미 만들어 둔 폴더는 **확장** 탭 위쪽의 **+** 버튼이나 명령 팔레트의 **폴더에서 불러오기…**로 불러와요. `extension.json`이 바로 들어 있는 폴더를 고르세요.
+1. Run **New extension…** from the command palette (`⌘⇧P` on macOS, `Ctrl+Shift+P` elsewhere) and choose a name and a folder. Baton creates an example that keeps notes.
+2. Click the new icon in the sidebar and add a note.
+3. Change `main.js` in that folder and save it. About 1 second later, the extension starts again with your change. You don't need a build.
 
-Baton은 폴더를 복사해서 설치하고, 폴더가 바뀌면 다시 복사해요.
+To load a folder you already have, use the **+** button at the top of the **Extensions** tab, or **Load from folder…** in the command palette. Choose the folder that has `extension.json` directly inside it.
 
-- `.`으로 시작하는 이름, `node_modules`, 링크, 1 MB가 넘는 파일은 복사하지 않아요.
-- 고친 `extension.json`에 오류가 있거나 시작 파일이 없으면 이유를 알려주고, 마지막으로 잘 된 확장을 그대로 둬요.
-- **목록에서 빼기**를 눌러도 여러분의 폴더는 지우지 않아요.
-- Baton 창이 다른 창에 완전히 가려지면 확인을 쉬고, 다시 보일 때 바로 불러와요.
-- 불러온 뒤에 `id`를 바꾸면 폴더에서 다시 불러오고, 예전 것은 목록에서 빼세요.
+Baton installs a copy of the folder, and copies it again when the folder changes.
 
-### 가장 작은 확장
+- Names that start with `.`, `node_modules`, links and files over 1 MB are not copied.
+- If your changed `extension.json` has an error, or the start file is missing, Baton tells you why and keeps the last working extension.
+- **Remove from list** does not delete your folder.
+- When the Baton window is completely covered by other windows, Baton stops checking the folder. It loads your changes as soon as the window is visible again.
+- If you change the `id` after loading, load the folder again and remove the old one from the list.
 
-파일 두 개면 돼요. `extension.json`:
+### The smallest extension
+
+Two files are enough. `extension.json`:
 
 ```json
 {
   "id": "hello",
-  "name": "인사",
+  "name": "Hello",
   "version": "0.1.0",
   "contributes": {
     "code": { "api": 1, "main": "main.js" },
-    "views": [{ "id": "main", "title": "인사", "icon": "heart" }]
+    "views": [{ "id": "main", "title": "Hello", "icon": "heart" }]
   }
 }
 ```
@@ -51,7 +53,7 @@ Baton은 폴더를 복사해서 설치하고, 폴더가 바뀌면 다시 복사�
 
 ```js
 baton.views.provide("main", () => ({
-  body: { type: "message", text: `${baton.workspace.name} 폴더를 열었어요.` },
+  body: { type: "message", text: `You opened the folder ${baton.workspace.name}.` },
 }));
 ```
 
@@ -60,106 +62,108 @@ baton.views.provide("main", () => ({
 ```json
 {
   "id": "my-notes",
-  "name": "내 메모",
+  "name": "My notes",
   "version": "0.1.0",
-  "description": "열린 폴더마다 메모를 적어 둬요.",
+  "description": "Keeps notes for each folder you open.",
   "contributes": {
     "code": { "api": 1, "main": "main.js" },
     "views": [
-      { "id": "notes", "title": "메모", "icon": "file-text", "place": "side" },
-      { "id": "detail", "title": "메모 보기", "place": "tab" }
+      { "id": "notes", "title": "Notes", "icon": "file-text", "place": "side" },
+      { "id": "detail", "title": "View note", "place": "tab" }
     ],
-    "commands": [{ "id": "add", "title": "메모 추가" }]
+    "commands": [{ "id": "add", "title": "Add note" }]
   }
 }
 ```
 
-| 항목 | 뜻 |
+| Field | Meaning |
 | --- | --- |
-| `id` | 확장을 구분하는 이름이에요. 영문 소문자, 숫자, `-`로 64자까지예요. 폴더 이름과 달라도 돼요. |
-| `name`, `version` | 보이는 이름과 버전(`1.2.3`)이에요. `id`와 함께 꼭 있어야 해요. |
-| `description`, `publisher`, `author`, `license`, `homepage` | 소개예요. 없어도 돼요. |
-| `baton` | 필요한 가장 낮은 Baton 버전이에요. 더 낮은 Baton에서는 설치되지 않아요. 없어도 돼요. |
-| `contributes.code.api` | 확장이 쓰는 기능의 판이에요. 지금은 `1`만 있어요. |
-| `contributes.code.main` | 시작 파일이에요. 확장 폴더부터의 경로를 `/`로 나눠 적어요. 예: `dist/main.js` |
-| `contributes.code.permissions` | 확장이 요청하는 [권한](#권한)이에요. 없어도 돼요. |
-| `contributes.views` | 화면이에요. 16개까지예요. |
-| `views[].place` | `side`(사이드바, 기본값) 또는 `tab`(본문 탭)이에요. |
-| `views[].icon` | [아이콘 이름](#아이콘-이름)이에요. 없으면 `blocks`예요. |
-| `contributes.commands` | 명령 팔레트에 나올 명령이에요. 100개까지예요. 버튼에서만 쓰는 명령은 적지 않아도 돼요. |
+| `id` | The name that identifies your extension. Lowercase English letters, digits and `-`, up to 64 characters. It may differ from the folder's name. |
+| `name`, `version` | The name and version (`1.2.3`) that are shown. These and `id` are required. |
+| `description`, `publisher`, `author`, `license`, `homepage` | About your extension. Optional. |
+| `baton` | The lowest Baton version you need. An older Baton does not install the extension. Optional. |
+| `contributes.code.api` | The version of the interface your extension uses. Only `1` exists for now. |
+| `contributes.code.main` | The start file: its path from the extension folder, with `/` between the parts. Example: `dist/main.js` |
+| `contributes.code.permissions` | The [permissions](#permissions) your extension requests. Optional. |
+| `contributes.views` | Views. Up to 16. |
+| `views[].place` | `side` (sidebar, the default) or `tab` (a tab in the main area). |
+| `views[].icon` | An [icon name](#icon-names). `blocks` if you leave it out. |
+| `contributes.decorations` | Features that [paint the editor](#painting-the-editor). Up to 8. |
+| `contributes.settings` | [Settings](#settings) the user can change on the extension's page. Up to 50. |
+| `contributes.commands` | Commands shown in the command palette. Up to 100. You don't need to list commands that only buttons use. |
 
-화면과 명령의 `id`는 영문자, 숫자, `.`, `-`, `_`로 64자까지고, 서로 겹치면 안 돼요(화면끼리, 명령끼리).
+The `id` of a view or a command is made of English letters, digits, `.`, `-` and `_`, up to 64 characters. It must be unique among views, and among commands.
 
-## 언제 시작하고 멈추나요
+## When an extension starts and stops
 
-확장은 Baton을 켤 때가 아니라 **화면이 처음 보이거나 명령을 처음 실행할 때** 시작해요([`background` 권한](#화면이-닫혀-있어도-동작하기)이 있으면 저절로 시작해요). 그때 `main.js`를 처음부터 끝까지 한 번 실행해요.
-화면과 명령은 이때 바로 등록하세요. 확장의 화면은 폴더를 열었을 때만 보여요.
+An extension does not start when you start Baton. It starts **when one of its views is first shown, when one of its commands first runs, or when a [file it paints](#painting-the-editor) is first shown** (with the [`background` permission](#working-while-its-views-are-closed), it starts by itself). At that moment, Baton runs `main.js` once from top to bottom.
+Register your views and commands right then. An extension's views are only shown when a folder is open.
 
 ```js
-// 좋아요: 파일이 실행되면서 바로 등록해요.
-baton.commands.on("hello", () => baton.ui.toast("안녕하세요!"));
+// Good: registers right away, while the file runs.
+baton.commands.on("hello", () => baton.ui.toast("Hello!"));
 ```
 
-시작한 뒤에는 화면이 가려져도 계속 켜져 있어요. 끄기, 지우기, 업데이트, 저장해서 다시 불러오기, Baton 닫기 때 멈춰요. 멈추면 변수에 둔 값은
-사라지니, 남겨야 하는 값은 [저장소](#저장하기)에 두세요.
+Once started, it stays on even when its views are hidden. It stops when the extension is turned off, removed, updated or reloaded after you save, and when Baton closes. When it stops, values held in variables
+are gone, so put what must stay in [storage](#storing-values).
 
-[한도](#한도)를 넘기면 Baton이 그 확장만 멈추고, 화면에 이유와 **다시 시작** 버튼을 보여줘요. 5분 안에 세 번 멈추면 저절로 다시 시작하지 않아요.
-코드를 고쳐 저장하거나 **다시 시작**을 누르면 다시 켜져요.
+If an extension goes over a [limit](#limits), Baton stops that extension only, and shows the reason and a **Restart** button in its view. If it stops three times within 5 minutes, it does not start again by itself.
+It starts again when you change the code and save, or click **Restart**.
 
-### 화면이 닫혀 있어도 동작하기
+### Working while its views are closed
 
-`background` [권한](#권한)을 허락받으면 화면을 열지 않아도 **저절로 시작해요**.
+An extension that is allowed the `background` [permission](#permissions) **starts by itself**, without anyone opening a view.
 
-- Baton을 켜고 3초쯤 뒤에 시작해요. 그 뒤에 설치하거나, 사용으로 바꾸거나, 업데이트하거나, 사용자가 이 권한을 켜면 바로 시작해요.
-- 오류나 한도로 멈추면 5초 뒤에 다시 시작해요. 5분 안에 세 번 멈추면 그만둬요. 시작 파일을 읽지 못하면 다시 해 보지 않아요.
-- 사용자가 이 권한을 끄면, 화면이 보이지 않는 확장은 멈추고 다음에 필요할 때 시작해요.
-- Baton을 닫으면 멈춰요. Baton 없이 확장만 돌지는 않아요.
+- It starts about 3 seconds after you start Baton. If it is installed, turned on or updated after that, or the user turns this permission on, it starts right away.
+- If it stops because of an error or a limit, it starts again after 5 seconds. After three stops within 5 minutes, Baton gives up. If the start file can't be read, Baton does not try again.
+- If the user turns this permission off, an extension with no visible view stops, and starts the next time it is needed.
+- It stops when you close Baton. No extension runs without Baton.
 
-**화면이 닫혀 있는 동안에도 할 일이 있을 때만** 요청하세요. Discord 활동 표시나 주기적인 확인이 그런 일이에요. 화면을 열 때 내용을 불러오면
-되는 확장에는 필요 없어요.
+Request it **only if your extension has work to do while its views are closed**, such as showing a Discord activity status or checking something regularly. An extension that loads its content when a view is opened
+does not need it.
 
-- 열린 폴더가 없을 때도 시작해요. `baton.workspace.name`이 `null`일 수 있으니, 폴더가 필요한 일은 [폴더가 열린 뒤](#폴더가-바뀔-때)에 하세요.
-- 타이머는 느리게 두세요. 확인은 1분에 한 번이면 대부분 충분하고, 연결에 실패했을 때도 쉬었다가 다시 시도하세요.
-- 허락받지 못해도 화면을 열면 동작하게 만드세요.
+- It also starts when no folder is open. `baton.workspace.name` can be `null`, so do work that needs a folder [after a folder is opened](#when-the-folder-changes).
+- Keep your timers slow. Checking once a minute is usually enough, and after a failed connection, wait before you try again.
+- Make your extension work when a view is opened, even if the user does not allow this permission.
 
-## 화면
+## Views
 
-`baton.views.provide(id, 함수)`로 등록해요. 화면이 보일 때, `refresh`할 때, 다른 폴더를 열 때 Baton이 함수를 불러요. 30초 안에 돌려줘야 해요.
+You register a view with `baton.views.provide(id, fn)`. Baton calls the function when the view is shown, when you call `refresh`, and when another folder is opened. It has to return within 30 seconds.
 
 ```js
 let count = 0;
 baton.views.provide("main", () => ({
-  toolbar: [{ icon: "plus", label: "하나 더하기", command: "more" }],
-  body: { type: "message", text: `지금은 ${count}이에요.` },
+  toolbar: [{ icon: "plus", label: "Add one", command: "more" }],
+  body: { type: "message", text: `The count is ${count}.` },
 }));
 baton.commands.on("more", async () => {
   count += 1;
-  await baton.views.refresh("main"); // 값이 바뀌었다고 알려야 화면이 바뀌어요.
+  await baton.views.refresh("main"); // The view only changes when you say that the value changed.
 });
 ```
 
-돌려주는 값은 `{ title?, toolbar?, banner?, version?, body }`예요. `title`은 탭의 이름이고 사이드바에서는 쓰지 않아요. `toolbar`는 위쪽의
-아이콘 버튼이에요. `body.type`으로 목록, 입력 양식, 표, 코드, 마크다운 등을 고르고, [`banner`](#위쪽-알림-banner)와
-[`version`](#적은-값은-언제-바뀌나요)은 아래에서 설명해요.
-모르는 항목은 무시해요. 하지만 아는 항목의 형식이 틀리면(예: 없는 `tone`) 화면 대신 오류가 나와요.
+The function returns `{ title?, toolbar?, banner?, version?, body }`. `title` is the name of a tab, and the sidebar does not use it. `toolbar` is the
+icon buttons at the top. `body.type` picks a list, a form, a table, code, Markdown and so on. [`banner`](#notice-at-the-top-banner) and
+[`version`](#when-typed-values-change) are explained below.
+Unknown fields are ignored. But if a known field has the wrong form (for example, a `tone` that does not exist), an error is shown instead of the view.
 
-### 안내: `type: "message"`
+### Message: `type: "message"`
 
-보여줄 것이 없을 때 글 한 줄과 버튼 하나를 가운데에 보여줘요.
+When there is nothing to show, this shows one line of text and one button in the middle.
 
 ```js
 baton.views.provide("main", () => ({
   body: {
     type: "message",
-    text: "아직 아무것도 없어요.",
-    button: { label: "추가", command: "add" },
+    text: "There is nothing here yet.",
+    button: { label: "Add", command: "add" },
   },
 }));
 ```
 
-### 목록: `type: "list"`
+### List: `type: "list"`
 
-`rows`에 행을, `sections`에 접을 수 있는 구역을 적어요. 둘 다 있으면 `rows`가 위에 나와요.
+Put rows in `rows`, and collapsible sections in `sections`. If you give both, `rows` come first.
 
 ```js
 baton.views.provide("main", () => ({
@@ -169,36 +173,36 @@ baton.views.provide("main", () => ({
     sections: [
       {
         id: "todo",
-        title: "할 일",
+        title: "To do",
         rows: [
-          { id: "t1", icon: "square", title: "문서 쓰기", subtitle: "이번 주", detail: "2일" },
-          { id: "t2", icon: "check", title: "이름 정하기", tone: "muted" },
+          { id: "t1", icon: "square", title: "Write the docs", subtitle: "This week", detail: "2 days" },
+          { id: "t2", icon: "check", title: "Choose a name", tone: "muted" },
         ],
       },
-      { id: "done", title: "끝난 일", collapsed: true, rows: [] },
+      { id: "done", title: "Done", collapsed: true, rows: [] },
     ],
   },
 }));
 ```
 
-행에 적을 수 있는 것이에요. `id`와 `title`만 꼭 있으면 돼요.
+These are the fields of a row. Only `id` and `title` are required.
 
-| 항목 | 뜻 |
+| Field | Meaning |
 | --- | --- |
-| `id` | 화면 안에서 겹치지 않는 값이에요. 새로 그려도 선택과 접힘이 이어지게, 순서 번호 대신 바뀌지 않는 값을 쓰세요. |
-| `title` | 제목이에요. |
-| `subtitle` | 제목 뒤에 흐리게 나와요. |
-| `detail` | 오른쪽 끝에 흐리게 나와요. |
-| `icon` | 아이콘 이름이에요. |
-| `file` | 파일 경로예요. `icon` 대신 그 파일 종류의 아이콘이 나와요. |
-| `tone` | 제목과 아이콘 색의 뜻이에요: `normal`, `muted`, `accent`, `ok`, `warn`, `danger` |
-| `tooltip` | 마우스를 올리면 나오는 설명이에요. |
-| `actions` | 마우스를 올리면 오른쪽에 나오는 아이콘 버튼이에요. 3개까지예요. |
-| `menu` | 오른쪽 클릭 메뉴예요. 30개까지예요. |
-| `open` | 누르면 열어요: 파일 `{ path, line? }` 또는 내 탭 `{ view, key?, title?, params? }` |
-| `command` | 누르면 실행해요: `{ command, args? }`. `open`이 있으면 `open`만 써요. |
-| `children` | 아래에 접히는 행이에요. |
-| `collapsed` | `true`면 `children`이 처음에 접혀 있어요. |
+| `id` | A value that is unique within the view. Use a value that does not change, not a position number, so that the selection and the collapsed state stay when the view is drawn again. |
+| `title` | The title. |
+| `subtitle` | Shown faintly after the title. |
+| `detail` | Shown faintly at the right end. |
+| `icon` | An icon name. |
+| `file` | A file path. The icon of that file type is shown instead of `icon`. |
+| `tone` | The meaning of the color of the title and icon: `normal`, `muted`, `accent`, `ok`, `warn`, `danger` |
+| `tooltip` | A description shown on hover. |
+| `actions` | Icon buttons shown at the right on hover. Up to 3. |
+| `menu` | The right-click menu. Up to 30 items. |
+| `open` | Opens on click: a file `{ path, line? }` or one of your tabs `{ view, key?, title?, params? }` |
+| `command` | Runs on click: `{ command, args? }`. If there is `open`, only `open` is used. |
+| `children` | Rows below this one that can be collapsed. |
+| `collapsed` | If `true`, `children` are collapsed at first. |
 
 ```js
 baton.views.provide("tree", () => ({
@@ -216,8 +220,8 @@ baton.views.provide("tree", () => ({
             title: "main.rs",
             detail: "12",
             open: { path: "src/main.rs", line: 12 },
-            actions: [{ icon: "copy", label: "이름 알리기", command: "tell", args: { name: "main.rs" } }],
-            menu: [{ label: "숨기기", command: "hide", args: { name: "main.rs" }, danger: true }],
+            actions: [{ icon: "copy", label: "Show the name", command: "tell", args: { name: "main.rs" } }],
+            menu: [{ label: "Hide", command: "hide", args: { name: "main.rs" }, danger: true }],
           },
         ],
       },
@@ -226,9 +230,9 @@ baton.views.provide("tree", () => ({
 }));
 ```
 
-### 입력 양식: `type: "form"`
+### Form: `type: "form"`
 
-입력 칸과 버튼을 보여줘요. 적은 값은 명령이 **두 번째 인자**의 `values`로 받아요. 이름은 입력의 `id`예요.
+Shows input fields and buttons. A command gets the typed values in `values` of its **second argument**, named by each input's `id`.
 
 ```js
 baton.views.provide("main", () => ({
@@ -239,54 +243,54 @@ baton.views.provide("main", () => ({
         type: "row",
         fields: [
           { type: "select", id: "method", value: "GET", small: true, options: [{ value: "GET" }, { value: "POST" }] },
-          { type: "text", id: "url", label: "주소", placeholder: "https://" },
+          { type: "text", id: "url", label: "Address", placeholder: "https://" },
         ],
       },
-      { type: "text", id: "memo", label: "메모", multiline: true },
-      { type: "check", id: "keep", label: "기록 남기기", value: true },
-      { type: "note", text: "아직은 보내지 않고 기록만 해요.", tone: "muted" },
+      { type: "text", id: "memo", label: "Memo", multiline: true },
+      { type: "check", id: "keep", label: "Keep a log", value: true },
+      { type: "note", text: "Nothing is sent yet; it is only logged.", tone: "muted" },
     ],
-    buttons: [{ label: "보내기", command: "send", primary: true }],
+    buttons: [{ label: "Send", command: "send", primary: true }],
     submit: { command: "send" },
   },
 }));
 
 baton.commands.on("send", async (args, { values }) => {
-  if (!values.url) return baton.ui.toast("주소를 적어 주세요.", { tone: "warn" });
+  if (!values.url) return baton.ui.toast("Enter an address.", { tone: "warn" });
   if (values.keep) console.log(values.method, values.url, values.memo);
 });
 ```
 
-`fields`에는 입력을, `buttons`에는 버튼을 적어요(`primary`가 주 버튼이에요). `submit`은 한 줄 입력에서 Enter, 어디서나 `⌘/Ctrl+Enter`를
-누르면 실행해요.
+Put inputs in `fields` and buttons in `buttons` (`primary` marks the main button). `submit` runs on Enter in a one-line input, and on `⌘/Ctrl+Enter`
+anywhere.
 
-| `type` | 항목 | `values`에 오는 값 |
+| `type` | Fields | What comes in `values` |
 | --- | --- | --- |
-| `text` | `id`, `label?`, `value?`, `placeholder?`, `multiline?`, `password?`, `small?`, `disabled?` | 글 |
-| `select` | `id`, `options: [{ value, label? }]`, `label?`, `value?`, `change?`, `small?`, `disabled?` | 고른 항목의 `value`(글) |
-| `check` | `id`, `label`, `value?`, `change?`, `disabled?` | `true` 또는 `false` |
-| `note` | `text`, `tone?` | 없어요(설명 글) |
-| `row` | `fields`(옆으로 나란히, `row`는 안 돼요) | 안에 든 입력마다 |
+| `text` | `id`, `label?`, `value?`, `placeholder?`, `multiline?`, `password?`, `small?`, `disabled?` | A string |
+| `select` | `id`, `options: [{ value, label? }]`, `label?`, `value?`, `change?`, `small?`, `disabled?` | The `value` of the chosen option (a string) |
+| `check` | `id`, `label`, `value?`, `change?`, `disabled?` | `true` or `false` |
+| `note` | `text`, `tone?` | Nothing (it is explanatory text) |
+| `row` | `fields` (side by side; a `row` is not allowed inside) | A value for each input inside |
 
-- `change`는 사용자가 다른 것을 고르거나 켜고 끌 때 실행할 명령 `{ command, args? }`예요. 고른 값에 따라 화면을 바꿀 때 써요.
-- `small`은 `row` 안에서 짧은 말이 들어갈 만큼만 차지해요.
-- `id`는 화면의 입력과 `code`를 통틀어 겹치지 않게 적으세요.
+- `change` is a command `{ command, args? }` that runs when the user chooses another option or turns a checkbox on or off. Use it to change the view depending on the value.
+- `small` takes, inside a `row`, only as much room as a short word needs.
+- Each `id` must be unique across all the inputs and `code` parts of the view.
 
-#### 적은 값은 언제 바뀌나요
+#### When typed values change
 
-글자를 적을 때마다 확장을 부르지 않아요. 확장은 명령을 실행할 때 `values`로 받아요. 화면을 다시 보내도(`refresh`) 사용자가 적은 값은
-그대로이고, 다음 때만 바뀌어요.
+Your extension is not called for every letter typed. It gets the values in `values` when a command runs. Sending the view again (`refresh`) keeps what the user
+typed. It changes only in these cases.
 
-- 어떤 입력의 `value`를 **전에 보낸 것과 다르게** 보내면 그 입력만 새 값이 돼요. 같은 `value`를 다시 보내면 적은 값이 남아요.
-- 화면의 `version`(숫자나 글 아무거나)을 바꾸면 모든 입력과 `code`가 보낸 값으로 돌아가요. 보낸 뒤에 양식을 비울 때 써요.
+- If you send an input's `value` that is **different from the one you sent before**, only that input gets the new value. If you send the same `value` again, what was typed stays.
+- If you change the view's `version` (any number or string), all inputs and `code` parts go back to the values you sent. Use this to empty a form after sending it.
 
 ```js
 let sent = 0;
 baton.views.provide("main", () => ({
-  version: sent, // 바뀌면 입력이 비워져요.
+  version: sent, // When this changes, the inputs are emptied.
   body: {
     type: "form",
-    fields: [{ type: "text", id: "memo", label: "메모" }],
+    fields: [{ type: "text", id: "memo", label: "Memo" }],
     submit: { command: "add" },
   },
 }));
@@ -298,13 +302,13 @@ baton.commands.on("add", async (args, { values }) => {
 });
 ```
 
-- 보내는 동안 양식 대신 `loading`을 보여줘도 돼요. 같은 입력을 다시 보내면 적은 값이 돌아와요. 빠져 있는 동안에는 `values`에 없어요.
-- 값은 메모리에만 있고 Baton이 저장하거나 기록하지 않아요. 다른 폴더를 열거나 Baton을 닫으면 사라져요.
-- `password` 입력은 점으로 보일 뿐, 확장은 `values`에서 그대로 읽어요. [저장소](#저장하기)에 넣거나 기록에 남기지 마세요.
+- You may show `loading` instead of the form while sending. When you send the same inputs again, the typed values come back. While they are left out, they are not in `values`.
+- Values are kept only in memory. Baton does not save or log them. They are gone when another folder is opened or Baton is closed.
+- A `password` input is only shown as dots; your extension reads it as it is from `values`. Don't put it in [storage](#storing-values) or in the log.
 
-### 표: `type: "table"`
+### Table: `type: "table"`
 
-열과 행을 보여줘요. 정렬, 열 너비 바꾸기, 셀과 행 복사는 Baton이 해요. 정렬은 **보낸 행만** 해요.
+Shows columns and rows. Baton does the sorting, the column resizing and the copying of cells and rows. Sorting only sorts **the rows you sent**.
 
 ```js
 let shown = 50;
@@ -313,10 +317,10 @@ const numbers = Array.from({ length: 200 }, (_, i) => i + 1);
 baton.views.provide("main", () => ({
   body: {
     type: "table",
-    columns: [{ title: "수", align: "right", width: 80 }, { title: "제곱", align: "right" }, { title: "짝수" }],
+    columns: [{ title: "Number", align: "right", width: 80 }, { title: "Square", align: "right" }, { title: "Even" }],
     rows: numbers.slice(0, shown).map((n) => ({ id: String(n), cells: [n, n * n, n % 2 === 0] })),
-    more: shown < numbers.length ? { label: "더 보기", command: "more" } : undefined,
-    empty: "보여줄 수가 없어요.",
+    more: shown < numbers.length ? { label: "Show more", command: "more" } : undefined,
+    empty: "There are no numbers to show.",
   },
 }));
 baton.commands.on("more", async () => {
@@ -325,27 +329,27 @@ baton.commands.on("more", async () => {
 });
 ```
 
-| 항목 | 뜻 |
+| Field | Meaning |
 | --- | --- |
-| `columns` | `{ title, width?, align? }`. `width`는 처음 너비(픽셀), `align`은 `left`(기본값)나 `right`예요. |
-| `rows` | `{ id?, cells, tone?, menu?, open?, command? }`. `open`과 `command`는 더블 클릭이나 Enter에 동작해요. |
-| `cells` | 열 순서대로 글, 숫자, `true`/`false`, `null`을 적어요. 객체나 배열은 JSON 글로 보여요. |
-| `id` | 화면을 새로 보내도 선택이 이어지게 해요. |
-| `more` | 마지막 행 아래의 버튼이에요. 많은 행은 나눠 보내고, 누르면 더 붙여 보내세요. |
-| `empty` | 행이 없을 때의 글이에요. |
+| `columns` | `{ title, width?, align? }`. `width` is the width at first (in pixels), `align` is `left` (the default) or `right`. |
+| `rows` | `{ id?, cells, tone?, menu?, open?, command? }`. `open` and `command` work on double-click or Enter. |
+| `cells` | Strings, numbers, `true`/`false` or `null`, in the order of the columns. Objects and arrays are shown as JSON text. |
+| `id` | Keeps the selection when the view is sent again. |
+| `more` | A button below the last row. Send many rows in parts, and send more of them when it is clicked. |
+| `empty` | The text shown when there are no rows. |
 
-### 코드: `type: "code"`
+### Code: `type: "code"`
 
-문법 색이 있는 글을 보여줘요. `language`는 이름(`rust`)이나 파일 확장자(`rs`)로 적어요. 긴 줄을 접으려면 `wrap: true`예요.
+Shows text with syntax colors. Give `language` as a name (`rust`) or a file extension (`rs`). Use `wrap: true` to wrap long lines.
 
 ```js
 baton.views.provide("main", () => ({
-  body: { type: "code", language: "json", text: JSON.stringify({ name: "바톤" }, null, 2) },
+  body: { type: "code", language: "json", text: JSON.stringify({ name: "Baton" }, null, 2) },
 }));
 ```
 
-`id`를 적으면 사용자가 고칠 수 있고, 명령이 `values[id]`로 글을 받아요. 그때는 `placeholder`와 `submit`(`⌘/Ctrl+Enter`)도 쓸 수 있어요.
-고친 글은 [입력과 같은 규칙](#적은-값은-언제-바뀌나요)으로 남아요.
+If you give it an `id`, the user can edit it, and commands get the text in `values[id]`. You can then also use `placeholder` and `submit` (`⌘/Ctrl+Enter`).
+Edited text stays by the [same rules as inputs](#when-typed-values-change).
 
 ```js
 baton.views.provide("main", () => ({
@@ -354,22 +358,22 @@ baton.views.provide("main", () => ({
 baton.commands.on("run", (args, { values }) => console.log(values.sql));
 ```
 
-### 마크다운: `type: "markdown"`
+### Markdown: `type: "markdown"`
 
-설명이나 도움말처럼 꾸민 글에 좋아요. 링크는 시스템 브라우저로 열리고, **이미지는 보이지 않아요.**
+Good for formatted text, such as explanations and help. Links open in the system browser, and **images are not shown.**
 
 ```js
 baton.views.provide("main", () => ({
   body: {
     type: "markdown",
-    text: "# 도움말\n\n- **새로고침**을 누르면 다시 읽어요.\n- [Baton 저장소](https://github.com/Baton-IDE/Baton)",
+    text: "# Help\n\n- Click **Refresh** to read again.\n- [Baton repository](https://github.com/Baton-IDE/Baton)",
   },
 }));
 ```
 
-### 화면 나누기: `type: "split"`
+### Split views: `type: "split"`
 
-화면을 둘로 나눠요. `first`와 `second`에는 `body`에 넣는 것을 그대로 넣을 수 있고, 다시 `split`을 넣어 세 겹까지 나눌 수 있어요.
+Splits the view in two. `first` and `second` take exactly what `body` takes, and you can put another `split` inside, up to three levels deep.
 
 ```js
 baton.views.provide("main", () => ({
@@ -377,50 +381,50 @@ baton.views.provide("main", () => ({
     type: "split",
     direction: "right",
     size: 0.3,
-    first: { type: "list", rows: [{ id: "a", title: "첫 번째 글" }] },
-    second: { type: "markdown", text: "# 첫 번째 글" },
+    first: { type: "list", rows: [{ id: "a", title: "First post" }] },
+    second: { type: "markdown", text: "# First post" },
   },
 }));
 ```
 
-| 항목 | 뜻 |
+| Field | Meaning |
 | --- | --- |
-| `direction` | `down`(기본값)은 위아래, `right`는 좌우예요. |
-| `size` | 처음에 `first`가 차지하는 비율이에요. 0.1~0.9고 기본값은 0.5예요. 사용자가 나누는 선을 옮길 수 있어요. |
+| `direction` | `down` (the default) is top and bottom, `right` is left and right. |
+| `size` | The share that `first` takes at first. 0.1 to 0.9, and 0.5 by default. The user can move the dividing line. |
 
-`values`에는 나눈 모든 부분의 값이 함께 와요.
+`values` holds the values of all the parts together.
 
-### 기다리는 중: `type: "loading"`
+### Waiting: `type: "loading"`
 
-오래 걸리는 일을 하는 동안 보여줘요. `text`는 없어도 돼요. 일이 끝나면 `refresh`해서 결과를 보내세요.
+Show this while you do something that takes long. `text` is optional. When the work is done, call `refresh` and send the result.
 
 ```js
 let loading = false;
-let result = "아직 읽지 않았어요.";
+let result = "Not read yet.";
 
 baton.views.provide("main", () => ({
-  toolbar: [{ icon: "refresh-cw", label: "읽기", command: "load" }],
-  body: loading ? { type: "loading", text: "읽는 중이에요." } : { type: "message", text: result },
+  toolbar: [{ icon: "refresh-cw", label: "Read", command: "load" }],
+  body: loading ? { type: "loading", text: "Reading…" } : { type: "message", text: result },
 }));
 baton.commands.on("load", async () => {
   loading = true;
   await baton.views.refresh("main");
-  await new Promise((resolve) => setTimeout(() => resolve(null), 1000)); // 오래 걸리는 일 대신이에요.
-  result = "다 읽었어요.";
+  await new Promise((resolve) => setTimeout(() => resolve(null), 1000)); // Stands for work that takes long.
+  result = "Done reading.";
   loading = false;
   await baton.views.refresh("main");
 });
 ```
 
-### 위쪽 알림: `banner`
+### Notice at the top: `banner`
 
-`body`를 그대로 둔 채 위에 알림을 보여줘요. 실패한 이유를 알릴 때 좋아요. `{ text, tone?, button? }`예요.
+Shows a notice above the view and keeps `body` as it is. It is good for saying why something failed. It is `{ text, tone?, button? }`.
 
 ```js
 let failed = true;
 baton.views.provide("main", () => ({
-  banner: failed ? { text: "읽지 못했어요.", tone: "danger", button: { label: "다시 시도", command: "retry" } } : undefined,
-  body: { type: "list", rows: [{ id: "old", title: "전에 읽은 항목" }] },
+  banner: failed ? { text: "Couldn't read.", tone: "danger", button: { label: "Try again", command: "retry" } } : undefined,
+  body: { type: "list", rows: [{ id: "old", title: "An item read earlier" }] },
 }));
 baton.commands.on("retry", async () => {
   failed = false;
@@ -428,45 +432,45 @@ baton.commands.on("retry", async () => {
 });
 ```
 
-### 버튼
+### Buttons
 
-도구 모음, `actions`, `menu`, 안내와 `banner`의 `button`, 양식의 `buttons`, 표의 `more`는 모두
-`{ label, command, args?, icon?, danger?, disabled?, primary? }`예요.
-도구 모음과 `actions`에는 아이콘만 보이니 `icon`을 꼭 적으세요. 거기에는 `danger`가 적용되지 않아요. `primary`는 양식의 주 버튼이에요.
-명령이 끝날 때까지 같은 버튼은 다시 눌리지 않아요.
+The toolbar, `actions`, `menu`, the `button` of a message and of a `banner`, the `buttons` of a form and the `more` of a table all take
+`{ label, command, args?, icon?, danger?, disabled?, primary? }`.
+The toolbar and `actions` only show the icon, so always set `icon`. `danger` does not apply there. `primary` marks the main button of a form.
+The same button can't be clicked again until its command is done.
 
-### 탭 화면
+### Tab views
 
-`place`가 `tab`인 화면은 행의 `open`이나 `baton.views.open`으로 열어요. `key`가 같으면 이미 열린 탭으로 가고, 다르면 새 탭이 생겨요.
-`params`는 화면 함수가 그대로 받아요.
+A view with `place: "tab"` is opened with the `open` of a row or with `baton.views.open`. With the same `key`, Baton goes to the tab that is already open; with another one, you get a new tab.
+The view function gets `params` as they are.
 
 ```js
 baton.commands.on("show", ({ id }) =>
-  baton.views.open({ view: "detail", key: id, title: "메모", params: { id } }),
+  baton.views.open({ view: "detail", key: id, title: "Note", params: { id } }),
 );
 baton.views.provide("detail", ({ key, params }) => ({
-  title: `메모 ${params.id}`,
+  title: `Note ${params.id}`,
   body: { type: "list", rows: [{ id: "key", title: "key", subtitle: key }] },
 }));
 ```
 
-열린 탭은 Baton을 다시 켤 때 `params`와 함께 되살아나요. `params`가 64 KB를 넘는 탭은 되살아나지 않으니, 내용은 저장소에 두고 `id`만 넘기세요.
-`baton.views.refresh("detail")`은 그 화면의 탭을 모두, `refresh("detail", key)`는 탭 하나만 새로 그려요.
+Open tabs come back with their `params` when you start Baton again. A tab whose `params` are over 64 KB does not come back, so keep the content in storage and pass only the `id`.
+`baton.views.refresh("detail")` draws all the tabs of that view again, and `refresh("detail", key)` only one tab.
 
-### 예제: 찾아보는 탭
+### Example: a search tab
 
-위의 것을 모은 예제예요. 위에는 찾을 말을 적는 `code`, 아래에는 결과 `table`이 있는 탭이에요. 여기서는 네트워크 없이 코드에 적어 둔
-목록에서 찾아요. `extension.json`:
+This example puts the above together: a tab with a `code` part at the top for the words to search, and a `table` of results below. It does not use the network; it searches a list
+written in the code. `extension.json`:
 
 ```json
 {
   "id": "fruit-search",
-  "name": "과일 찾기",
+  "name": "Fruit search",
   "version": "0.1.0",
   "contributes": {
     "code": { "api": 1, "main": "main.js" },
-    "views": [{ "id": "search", "title": "과일 찾기", "place": "tab" }],
-    "commands": [{ "id": "open", "title": "과일 찾기 열기" }]
+    "views": [{ "id": "search", "title": "Fruit search", "place": "tab" }],
+    "commands": [{ "id": "open", "title": "Open fruit search" }]
   }
 }
 ```
@@ -475,67 +479,67 @@ baton.views.provide("detail", ({ key, params }) => ({
 
 ```js
 const fruits = [
-  { name: "사과", color: "빨강", price: 1200 },
-  { name: "바나나", color: "노랑", price: 800 },
-  { name: "딸기", color: "빨강", price: 3000 },
+  { name: "apple", color: "red", price: 1200 },
+  { name: "banana", color: "yellow", price: 800 },
+  { name: "strawberry", color: "red", price: 3000 },
 ];
-let query = "빨강";
+let query = "red";
 
-/** 이름이나 색에 `word`가 든 과일이에요. 비어 있으면 모두예요. @param {string} word */
+/** The fruits with `word` in their name or color. All of them if it is empty. @param {string} word */
 const find = (word) => fruits.filter((fruit) => `${fruit.name} ${fruit.color}`.includes(word.trim()));
 
-baton.commands.on("open", () => baton.views.open({ view: "search", title: "과일 찾기" }));
+baton.commands.on("open", () => baton.views.open({ view: "search", title: "Fruit search" }));
 
 baton.views.provide("search", () => ({
-  toolbar: [{ icon: "play", label: "찾기", command: "run" }],
+  toolbar: [{ icon: "play", label: "Search", command: "run" }],
   body: {
     type: "split",
     size: 0.3,
-    first: { type: "code", id: "query", text: query, placeholder: "이름이나 색", submit: { command: "run" } },
+    first: { type: "code", id: "query", text: query, placeholder: "Name or color", submit: { command: "run" } },
     second: {
       type: "table",
-      columns: [{ title: "이름" }, { title: "색" }, { title: "값", align: "right" }],
+      columns: [{ title: "Name" }, { title: "Color" }, { title: "Price", align: "right" }],
       rows: find(query).map((fruit) => ({ id: fruit.name, cells: [fruit.name, fruit.color, fruit.price] })),
-      empty: "찾은 과일이 없어요.",
+      empty: "No fruit found.",
     },
   },
 }));
 
 baton.commands.on("run", async (args, { values }) => {
-  query = values.query ?? query; // 탭을 닫았다 다시 열어도 마지막에 찾은 말이 보여요.
+  query = values.query ?? query; // The last search is still shown after you close the tab and open it again.
   await baton.views.refresh("search");
 });
 ```
 
-명령 팔레트에서 **과일 찾기 열기**를 실행하고, 위에 `노랑`을 적은 뒤 `⌘/Ctrl+Enter`를 눌러 보세요.
+Run **Open fruit search** from the command palette, type `yellow` at the top and press `⌘/Ctrl+Enter`.
 
-## 명령
-
-```js
-baton.commands.on("greet", (args) => baton.ui.toast(`안녕하세요, ${args?.name ?? "여러분"}!`));
-```
-
-함수는 버튼이나 행에 적은 `args`를 받아요. `args`가 없거나 명령 팔레트에서 실행하면 `null`을 받아요.
-
-두 번째 인자의 `values`에는 명령을 실행한 화면의 [입력](#입력-양식-type-form)과 `id` 있는 [`code`](#코드-type-code)에 **지금 들어 있는 값**이
-`id`를 이름으로 와요. 명령 팔레트나 `baton.commands.run`으로 실행하면 `{}`예요. 그러니 값이 없을 때도 생각해 두세요.
+## Commands
 
 ```js
-baton.commands.on("save", (args, { values }) => console.log(args, values.name ?? "(화면 없이 실행)"));
+baton.commands.on("greet", (args) => baton.ui.toast(`Hello, ${args?.name ?? "everyone"}!`));
 ```
 
-명령이 오류로 끝나면 Baton이 알림으로 보여줘요. 대화 상자를 기다리는 시간까지 10분 안에 끝나야 해요.
-코드에서 다른 명령을 부를 때는 `await baton.commands.run("greet", { name: "바톤" })`을 써요. 이 확장의 명령만 부를 수 있어요.
+The function gets the `args` written on the button or row. It gets `null` if there are no `args`, or when the command runs from the command palette.
 
-## 권한
+`values` of the second argument holds **the current values** of the [inputs](#form-type-form) and of the [`code`](#code-type-code) parts with an `id`, in the view that ran the command,
+named by `id`. It is `{}` when the command runs from the command palette or with `baton.commands.run`. So also think about the case where a value is missing.
 
-자기 화면, 명령, 알림, 저장소는 그냥 쓸 수 있어요. 폴더의 파일이나 Git 기록처럼 사용자의 것을 보려면 `extension.json`의
-`contributes.code.permissions`에 적고, 사용자가 허락해야 해요.
+```js
+baton.commands.on("save", (args, { values }) => console.log(args, values.name ?? "(run without a view)"));
+```
+
+If a command ends with an error, Baton shows it as a notice. It has to end within 10 minutes, including the time spent waiting for dialogs.
+To call another command from your code, use `await baton.commands.run("greet", { name: "Baton" })`. You can only call commands of this extension.
+
+## Permissions
+
+You can always use your own views, commands, notices and storage. To see what belongs to the user, such as the folder's files or the Git log, list it in
+`contributes.code.permissions` of `extension.json`, and the user has to allow it.
 
 ```json
 {
   "id": "todo-list",
-  "name": "TODO 모아보기",
+  "name": "All TODOs",
   "version": "0.1.0",
   "contributes": {
     "code": {
@@ -554,29 +558,29 @@ baton.commands.on("save", (args, { values }) => console.log(args, values.name ??
 }
 ```
 
-| 권한 | 적는 값 | 할 수 있는 일 |
+| Permission | Value | What you can do |
 | --- | --- | --- |
-| `files.read` | 경로 패턴 목록 | 그 파일을 읽고, 찾고, 바뀌면 알기 |
-| `files.write` | 경로 패턴 목록 | 그 파일을 만들고, 고치고, 이름을 바꾸고, 휴지통으로 보내기 |
-| `git.read` | `true` | Git 상태, 커밋 목록, 변경 내용 보기 |
-| `history.read` | `true` | 히스토리 탭의 수정 기록 보기 |
-| `editor.active` | `true` | 지금 앞에 보이는 파일의 경로와 언어 알기(내용은 아니에요) |
-| `http` | 주소 목록 | 그 주소로 웹 요청 보내기([적는 방법](#웹-요청과-비밀번호)) |
-| `secrets` | `true` | 비밀번호와 토큰을 보관하고, 값을 보지 않고 요청에 넣기 |
-| `secrets.read` | `true` | 보관한 비밀번호의 값 읽기 |
-| `socket` | 주소 목록 | 그 서버에 TCP/TLS로 직접 연결하기([적는 방법](#서버에-직접-연결하기소켓)) |
-| `server` | `true` | 이 컴퓨터에서만 접속하는 [웹 서버](#로컬-웹-서버) 열기 |
-| `ipc` | 앱 이름 목록(지금은 `"discord"`) | 이 컴퓨터에 켜 둔 [그 앱과 연결하기](#이-컴퓨터의-앱과-연결하기) |
-| `background` | `true` | 화면을 열지 않아도 [저절로 시작해서 계속 동작하기](#화면이-닫혀-있어도-동작하기) |
+| `files.read` | A list of path patterns | Read those files, search them and know when they change |
+| `files.write` | A list of path patterns | Create, change, rename those files and move them to the trash |
+| `git.read` | `true` | See the Git status, the list of commits and the changes |
+| `history.read` | `true` | See the edit history of the History tab |
+| `editor.active` | `true` | Know the path and language of the file in front (not its content) |
+| `http` | A list of addresses | Send web requests to those addresses ([how to write them](#web-requests-and-passwords)) |
+| `secrets` | `true` | Keep passwords and tokens, and put them into requests without seeing their values |
+| `secrets.read` | `true` | Read the values of the kept passwords |
+| `socket` | A list of addresses | Connect to those servers directly over TCP/TLS ([how to write them](#connecting-to-a-server-directly-sockets)) |
+| `server` | `true` | Open a [web server](#local-web-server) that only this computer can reach |
+| `ipc` | A list of app names (only `"discord"` for now) | [Connect to that app](#connecting-to-apps-on-this-computer) running on this computer |
+| `background` | `true` | [Start by itself and keep working](#working-while-its-views-are-closed) without a view being opened |
 
-- 경로 패턴은 열린 폴더부터 `/`로 나눠 적어요. `**`는 모든 파일이에요. 목록 하나에 50개까지, 하나에 200자까지예요.
-- `"files.read": ["**"]`처럼 전부 요청하지 말고 **필요한 파일만** 적으세요. 사용자는 적힌 그대로를 보고 허락할지 정해요.
-- 사용자는 확장이 무엇을 요청했는지 보고 허락해요. 확장 페이지에서 언제든 끌 수 있고, 허락이 바뀌면 켜져 있던 확장이 다시 시작해요.
-- 업데이트로 **늘어난** 권한은 허락받기 전까지 꺼져 있어요. 전에 허락받은 것은 그대로 동작해요.
-- 만드는 중인 확장도 같아요. `extension.json`에 권한을 더했다면 확장 페이지에서 허락해야 쓸 수 있어요.
+- Write path patterns from the open folder, with `/` between the parts. `**` means all files. Up to 50 in one list, each up to 200 characters.
+- Don't request everything, as in `"files.read": ["**"]`; list **only the files you need**. The user sees exactly what you wrote and decides whether to allow it.
+- The user sees what the extension requested and allows it. They can turn it off on the extension's page at any time, and when what is allowed changes, a running extension restarts.
+- Permissions **added** by an update stay off until they are allowed. What was allowed before keeps working.
+- The same goes for an extension you are making. If you add a permission to `extension.json`, you have to allow it on the extension's page before you can use it.
 
-허락받지 않은 요청은 이유가 적힌 `Error`를 던져요. 권한이 없어도 화면이 깨지지 않게 `try`/`catch`로 알려주세요.
-`onChange`는 권한이 없으면 오류 없이 부르지 않기만 해요.
+A request that is not allowed throws an `Error` that says why. So that your view does not break without a permission, catch it with `try`/`catch` and tell the user.
+`onChange` is simply not called without the permission, with no error.
 
 ```js
 baton.views.provide("todos", async () => {
@@ -596,56 +600,56 @@ baton.views.provide("todos", async () => {
     };
   } catch (error) {
     console.warn(error);
-    return { body: { type: "message", text: "확장 페이지에서 파일 읽기를 허락해 주세요.", tone: "warn" } };
+    return { body: { type: "message", text: "Allow reading files on the extension's page.", tone: "warn" } };
   }
 });
 ```
 
-### 항상 지키는 것
+### Rules that always apply
 
-권한이 있어도 다음은 안 돼요.
+Even with a permission, the following is not possible.
 
-- 열린 폴더 밖의 파일은 보거나 바꾸지 못해요. `..`과 폴더 밖으로 나가는 링크도 거절해요.
-- `.git/`, `.baton/`, `.env`, `.env.*`, `.envrc`, `.npmrc`, `.netrc`, `.pypirc`, `.ssh/`, `.aws/`, `.gnupg/`과 개인 키(`id_rsa`, `*.pem`,
-  `*.key` 등)는 읽지도 바꾸지도 못해요. 목록과 찾기, Git 결과에서도 빠져요.
-- 저장하면 프로그램이 실행될 수 있는 도구 설정(`.claude/`, `.codex/`, `.gemini/`, `.cursor/`, `.vscode/`, `.idea/`, `.zed/`, `.husky/`,
-  `.githooks/`, `.mcp.json`)과 에이전트에게 주는 지침(`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`)은 읽을 수만 있어요.
-- 이름이 다른 비밀 파일(예: `credentials.json`)까지 막아 주지는 못해요. 꼭 필요한 경로만 요청하세요.
+- You can't see or change files outside the open folder. `..` and links that lead out of the folder are refused too.
+- `.git/`, `.baton/`, `.env`, `.env.*`, `.envrc`, `.npmrc`, `.netrc`, `.pypirc`, `.ssh/`, `.aws/`, `.gnupg/` and private keys (`id_rsa`, `*.pem`,
+  `*.key` and so on) can't be read or changed. They are also left out of lists, searches and Git results.
+- Tool settings that could make a program run when saved (`.claude/`, `.codex/`, `.gemini/`, `.cursor/`, `.vscode/`, `.idea/`, `.zed/`, `.husky/`,
+  `.githooks/`, `.mcp.json`) and instructions for agents (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) can only be read.
+- Secret files with other names (for example `credentials.json`) are not protected. Request only the paths you really need.
 
-## 파일 읽고 쓰기
+## Reading and writing files
 
-`files.read` 권한으로 `read`, `list`, `search`, `stat`을, `files.write` 권한으로 `write`, `rename`, `trash`를 써요.
-`write`는 없는 폴더도 만들고, `rename`은 있는 파일을 덮어쓰지 않아요. `rename`과 `trash`는 파일 하나씩이에요.
+With the `files.read` permission you use `read`, `list`, `search` and `stat`; with `files.write` you use `write`, `rename` and `trash`.
+`write` also creates missing folders, and `rename` does not overwrite a file that exists. `rename` and `trash` work on one file at a time.
 
 ```js
 baton.commands.on("collect", async () => {
   const paths = await baton.files.list({ glob: "docs/**", limit: 100 });
-  let index = "# 문서 목록\n\n";
+  let index = "# List of documents\n\n";
   for (const path of paths) {
-    const file = await baton.files.stat(path); // 없으면 null이에요.
-    if (file) index += `- ${path} (${file.size}바이트)\n`;
+    const file = await baton.files.stat(path); // null if it does not exist.
+    if (file) index += `- ${path} (${file.size} bytes)\n`;
   }
   await baton.files.write("TODO.md", index);
 });
 
-// 폴더의 파일이 바뀌면 화면을 다시 그려요. 무엇이 바뀌었는지는 알려주지 않아요.
+// Draws the view again when a file of the folder changes. You are not told what changed.
 baton.files.onChange(() => baton.views.refresh("todos"));
 ```
 
-- `read`는 1 MB까지의 UTF-8 글만 읽어요.
-- `list`와 `search`는 `.gitignore`를 따르고, `.`으로 시작하는 이름과 `node_modules`, `target` 같은 폴더를 빼요. `limit`에서 끊어요.
-- `search`는 `{ path, line, text }` 목록을 주고, `regex`, `matchCase`, `wholeWord`, `glob`, `limit`을 정할 수 있어요.
-- 큰 폴더에서 20초 안에 끝나지 않으면 오류가 나요. `glob`을 써도 폴더는 모두 둘러보니, 화면이 늦으면 결과를 변수에 두고 쓰세요.
-- `Promise.all`로 많이 불러도 돼요. 파일, Git, 기록 요청은 한 번에 8개씩 순서대로 시작해요.
-- 기다리는 사이에 다른 폴더를 열면 그 요청은 오류로 끝나요.
+- `read` only reads UTF-8 text of up to 1 MB.
+- `list` and `search` follow `.gitignore`, and leave out names that start with `.` and folders such as `node_modules` and `target`. They stop at `limit`.
+- `search` gives a list of `{ path, line, text }`, and you can set `regex`, `matchCase`, `wholeWord`, `glob` and `limit`.
+- In a large folder, you get an error if it does not finish within 20 seconds. The whole folder is walked even with a `glob`, so if your view is slow, keep the result in a variable and use that.
+- You can make many calls with `Promise.all`. File, Git and history requests start in order, 8 at a time.
+- If another folder is opened while you wait, the request ends with an error.
 
-## Git과 수정 기록
+## Git and edit history
 
-`git.read` 권한으로 Git을, `history.read` 권한으로 히스토리 탭의 기록을 읽어요. 둘 다 읽기만 해요.
+The `git.read` permission lets you read Git, and `history.read` the records of the History tab. Both are read-only.
 
 ```js
 baton.commands.on("summary", async () => {
-  const status = await baton.git.status(); // Git 저장소가 아니면 null이에요.
+  const status = await baton.git.status(); // null if this is not a Git repository.
   if (!status) return;
   const [last] = await baton.git.log({ limit: 1 });
   if (!last) return;
@@ -653,7 +657,7 @@ baton.commands.on("summary", async () => {
   console.log(status.branch, status.files.length, last.subject, changed.length);
   if (changed.length > 0) {
     const { before, after } = await baton.git.diff(changed[0].path, { commit: last.hash });
-    console.log(before?.length, after?.length); // 그쪽에 파일이 없으면 null이에요.
+    console.log(before?.length, after?.length); // null if the file does not exist on that side.
   }
   for (const entry of await baton.history.list({ limit: 5 })) {
     console.log(new Date(entry.time).toISOString(), entry.kind, entry.path);
@@ -661,55 +665,139 @@ baton.commands.on("summary", async () => {
 });
 ```
 
-- `time`은 둘 다 밀리초라서 `new Date(time)`으로 써요.
-- `git.diff(path)`는 아직 스테이지에 올리지 않은 변경, `{ staged: true }`는 올린 변경, `{ commit }`은 그 커밋의 변경이에요.
-- `git.diff`는 `.gitignore`로 뺀 파일과 1 MB가 넘는 파일을 보여주지 않아요.
-- 스테이지에 올린 뒤에 또 고친 파일은 `status().files`에 두 번(`staged`가 `true`와 `false`) 나와요. 충돌한 파일의 `status`는 `U`예요.
-- `git.log`는 연 폴더만이 아니라 저장소 전체의 커밋이에요.
-- 수정 기록은 최근 200개까지 있고, 누가 고쳤는지는 알려주지 않아요.
+- Both `time` values are in milliseconds, so use them as `new Date(time)`.
+- `git.diff(path)` is the change that is not staged yet, `{ staged: true }` the staged change, and `{ commit }` the change of that commit.
+- `git.diff` does not show files left out by `.gitignore`, or files over 1 MB.
+- A file that you changed again after staging it appears twice in `status().files` (with `staged` `true` and `false`). The `status` of a file with a conflict is `U`.
+- `git.log` gives the commits of the whole repository, not only of the open folder.
+- The edit history holds the latest 200 entries at most, and does not say who made the change.
 
-## 지금 연 파일
+## The open file
 
-`editor.active` 권한으로 앞에 보이는 파일의 `{ path, language }`를 알 수 있어요. 앞에 파일이 없으면 `null`이에요.
+With the `editor.active` permission you can get the `{ path, language }` of the file in front. It is `null` if no file is in front.
 
 ```js
 baton.editor.onChange(() => baton.views.refresh("main"));
 baton.views.provide("main", async () => {
   const file = await baton.editor.active();
-  const text = file ? `${file.path} (${file.language ?? "일반 글"})` : "연 파일이 없어요.";
+  const text = file ? `${file.path} (${file.language ?? "plain text"})` : "No file is open.";
   return { body: { type: "message", text } };
 });
 ```
 
-## 저장하기
+## Painting the editor
 
-JSON으로 바꿀 수 있는 값을 이름으로 저장해요. 없는 이름을 읽으면 `null`이에요.
+With `baton.editor.decorate(id, fn)`, you paint behind the text of the files shown in the editor. Use it when something should stand out, such as indentation, color codes or TODOs.
+
+List `decorations` in `extension.json` and request the permissions. You need `editor.active` because you have to know the open file, and `files.read` because you get its content.
+
+```json
+{
+  "id": "todo-marks",
+  "name": "TODO marks",
+  "version": "0.1.0",
+  "contributes": {
+    "code": {
+      "api": 1,
+      "main": "main.js",
+      "permissions": { "editor.active": true, "files.read": ["**"] }
+    },
+    "decorations": [{ "id": "todo", "title": "TODO marks" }]
+  }
+}
+```
+
+```js
+baton.editor.decorate("todo", (file) => {
+  /** @type {Decoration[]} */
+  const found = [];
+  file.text.split("\n").forEach((line, i) => {
+    const start = line.indexOf("TODO");
+    if (start >= 0) {
+      found.push({ line: i + 1, start, end: start + 4, color: { light: "#ffb30055", dark: "#ffd54f33" } });
+    }
+  });
+  return found;
+});
+```
+
+- The extension starts when a file it can paint is first shown in the editor. It does not need views or commands.
+- The function is called when a file is shown, and each time you pause while editing, so make it finish quickly. The list you return replaces everything painted before.
+- Lines count from 1 and positions from 0. For several lines, write one entry per line.
+- Colors are `#rrggbb` or `#rrggbbaa`. Keep them transparent so that the text and the selection stay visible.
+- When a setting changes, paint again with `baton.editor.refreshDecorations("todo")`.
+- Up to 20,000 marks per `id` are painted in one file, and the rest are left out. The function is not called for files over 1 MB, for diff views, or for [protected files](#reading-and-writing-files) such as `.env`.
+
+There is also the [`indent-rainbow`](examples/indent-rainbow) example, which paints each level of indentation in a different color.
+
+## Settings
+
+List what users can change under `settings` in `extension.json`. Baton shows them on the extension's page and keeps the values. You don't need a permission.
+
+```json
+{
+  "id": "todo-marks",
+  "name": "TODO marks",
+  "version": "0.1.0",
+  "contributes": {
+    "code": { "api": 1, "main": "main.js" },
+    "settings": [
+      { "id": "color", "title": "Color", "type": "color", "default": "#ffb300" },
+      { "id": "words", "title": "Words to find", "description": "Separate them with commas.", "type": "string", "default": "TODO, FIXME" },
+      { "id": "limit", "title": "Most results", "type": "number", "default": 100, "min": 1, "max": 1000 }
+    ]
+  }
+}
+```
+
+```js
+const words = baton.settings.get("words").split(",").map((/** @type {string} */ word) => word.trim());
+baton.settings.onChange(() => console.log("Now the color is", baton.settings.get("color")));
+```
+
+| `type` | What the user sees | Value |
+| --- | --- | --- |
+| `boolean` | A switch | `true` or `false` |
+| `number` | A number field, with `min` and `max` if you set them | A number |
+| `string` | A text field, with a `placeholder` if you set one | Text of up to 10,000 characters |
+| `select` | A menu with the `options` (`[{ "value": "a", "label": "A" }]`) | The `value` of an option |
+| `color` | A color picker | `"#rrggbb"`, or `"#rrggbbaa"` if the default has eight digits |
+
+- Every setting needs an `id`, a `title`, a `type` and a `default` (only `string` can do without one). `description` is optional. You can have up to 50.
+- After a change, Baton asks for the visible [views](#views) and [decorations](#painting-the-editor) again by itself. Read the values inside those functions, not once at the start.
+- `baton.settings.set("color", "#00aaff")` changes a setting from your code, for example in a command. `null` goes back to the default.
+- If an update changes a setting so that the saved value no longer fits, the default is used.
+- The values are the same in every folder. For passwords, use [`baton.secrets`](#web-requests-and-passwords) instead.
+
+## Storing values
+
+Stores values that can be turned into JSON, by name. Reading a name that does not exist gives `null`.
 
 ```js
 baton.commands.on("count", async () => {
-  // 열린 폴더마다 따로 저장돼요. 열린 폴더가 없으면 실패해요.
+  // Stored for each open folder. Fails when no folder is open.
   const count = ((await baton.storage.workspace.get("count")) ?? 0) + 1;
   await baton.storage.workspace.set("count", count);
-  // 모든 폴더에서 함께 써요.
+  // Shared by all folders.
   await baton.storage.set("lastFolder", baton.workspace.name);
   console.log(await baton.storage.keys());
 });
 ```
 
-- `get`, `set`, `delete`, `keys`가 있어요. 저장소 하나(공용, 또는 폴더 하나)에 모두 합쳐 5 MB까지예요.
-- 값은 프로젝트 폴더가 아니라 Baton의 데이터 폴더에 있어요. 폴더별 값은 폴더의 경로로 찾으니, 폴더를 옮기면 새로 시작해요.
-- 확장을 지워도 저장한 값은 남아 있어요.
-- 암호화하지 않아요. 비밀번호나 토큰은 여기 말고 [`baton.secrets`](#비밀번호-보관하기)에 보관하세요.
-- 읽고 고쳐서 다시 쓰는 사이에 오래 기다리지 마세요. 대화 상자의 답을 먼저 받고 나서 읽으세요. 그렇지 않으면 그사이에 바뀐 값을 덮어써요.
+- There are `get`, `set`, `delete` and `keys`. One store (the shared one, or the one of a folder) holds up to 5 MB in total.
+- Values are kept in Baton's data folder, not in the project folder. The values of a folder are found by the folder's path, so if you move the folder, you start over.
+- Stored values stay even after the extension is removed.
+- They are not encrypted. Keep passwords and tokens in [`baton.secrets`](#keeping-passwords), not here.
+- Don't wait long between reading a value, changing it and writing it back. Get the answer of a dialog first, and then read. Otherwise you overwrite a value that changed in the meantime.
 
-## 웹 요청과 비밀번호
+## Web requests and passwords
 
-`http` 권한에 요청을 보낼 주소를 적으면 브라우저와 같은 `fetch`를 쓸 수 있어요. 비밀번호와 토큰은 `secrets` 권한으로 Baton에 맡겨요.
+List the addresses you send requests to in the `http` permission, and you can use the same `fetch` as in a browser. Leave passwords and tokens with Baton through the `secrets` permission.
 
 ```json
 {
   "id": "my-issues",
-  "name": "내 이슈",
+  "name": "My issues",
   "version": "0.1.0",
   "contributes": {
     "code": {
@@ -720,19 +808,19 @@ baton.commands.on("count", async () => {
         "secrets": true
       }
     },
-    "views": [{ "id": "issues", "title": "이슈", "icon": "list-checks" }],
-    "commands": [{ "id": "login", "title": "GitHub 토큰 입력" }]
+    "views": [{ "id": "issues", "title": "Issues", "icon": "list-checks" }],
+    "commands": [{ "id": "login", "title": "Enter GitHub token" }]
   }
 }
 ```
 
-- 주소는 `https://api.github.com`처럼 경로 없이, 끝에 `/`도 없이 적어요. `https://*.example.com`은 그 아래 이름 모두(`example.com`은 빼고),
-  `http://localhost:*`는 모든 포트예요.
-- 사용자가 주소를 직접 적는 확장이라면 `"ask"`를 넣으세요. 목록에 없는 주소로 처음 보낼 때마다 Baton이 사용자에게 물어봐요.
-  정해진 주소로만 보내면 `"ask"` 없이 그 주소만 적으세요.
-- 인터넷 주소로 허락받은 이름이 이 컴퓨터나 내부망을 가리키면 거절해요. Baton 자신의 포트에도 연결하지 못해요.
+- Write an address like `https://api.github.com`, without a path and without a `/` at the end. `https://*.example.com` is every name below it (not `example.com` itself),
+  and `http://localhost:*` is every port.
+- If your extension lets the user type an address, add `"ask"`. Each time you first send to an address that is not in the list, Baton asks the user.
+  If you only send to fixed addresses, list just those, without `"ask"`.
+- A name allowed as an internet address is refused if it points to this computer or a local network. You can't connect to Baton's own port either.
 
-### 요청 보내기
+### Sending requests
 
 ```js
 baton.commands.on("find", async () => {
@@ -740,24 +828,24 @@ baton.commands.on("find", async () => {
     const url = new URL("https://api.github.com/search/repositories");
     url.searchParams.set("q", "language:rust");
     const response = await fetch(url, { headers: { Accept: "application/json" } });
-    if (!response.ok) throw new Error(`서버가 ${response.status}(으)로 답했어요.`);
+    if (!response.ok) throw new Error(`The server answered ${response.status}.`);
     const found = await response.json();
-    await baton.ui.toast(`저장소 ${found.total_count}개를 찾았어요.`);
+    await baton.ui.toast(`Found ${found.total_count} repositories.`);
   } catch (error) {
     console.warn(error);
-    await baton.ui.toast("찾지 못했어요. 이유는 기록에 있어요.", { tone: "danger" });
+    await baton.ui.toast("Couldn't search. The reason is in the log.", { tone: "danger" });
   }
 });
 ```
 
-- 404나 500 같은 답은 오류가 아니에요. `response.ok`나 `response.status`를 확인하세요. 허락받지 않았거나 연결하지 못하면 이유가 적힌 `TypeError`를 던져요.
-- 본문은 글, `URLSearchParams`, `ArrayBuffer`, `Uint8Array` 같은 바이트 배열로 보내요. JSON은 `JSON.stringify`로 바꾸고 `Content-Type`을 직접 적으세요.
-- 다른 주소로 넘기는 답(리디렉션)은 따라가요. 넘어간 주소도 허락받은 곳이어야 해요. `redirect: "manual"`이면 그 답을 그대로 받고, `"error"`면 오류가 나요.
-- 한 번에 6개까지 보내고 나머지는 순서대로 기다려요. 몇 개를 부르든 직접 줄을 세우지 않아도 돼요.
+- An answer like 404 or 500 is not an error. Check `response.ok` or `response.status`. If the request is not allowed or the connection fails, a `TypeError` that says why is thrown.
+- Send a body as a string, `URLSearchParams`, or bytes such as an `ArrayBuffer` or a `Uint8Array`. Turn JSON into text with `JSON.stringify` and set `Content-Type` yourself.
+- Answers that send you to another address (redirects) are followed. The new address must be allowed too. With `redirect: "manual"` you get that answer as it is, and with `"error"` you get an error.
+- Up to 6 requests are sent at a time, and the rest wait in order. Call as many as you like; you don't need to queue them yourself.
 
-### 취소하기와 시간 제한
+### Canceling and time limits
 
-`AbortController`로 취소하면 `fetch`가 곧바로 `AbortError`를 던져요. 새로 찾기 시작할 때 전의 요청을 취소하는 데 좋아요.
+If you cancel with an `AbortController`, `fetch` throws an `AbortError` right away. It is useful to cancel the previous request when you start a new search.
 
 ```js
 let last = new AbortController();
@@ -769,83 +857,83 @@ baton.commands.on("search", async (text) => {
     const response = await fetch(url, { signal, timeout: 10_000 });
     return await response.json();
   } catch (error) {
-    if (!signal.aborted) throw error; // 우리가 취소한 것이면 조용히 끝내요.
+    if (!signal.aborted) throw error; // If we canceled it ourselves, end quietly.
   }
 });
 ```
 
-- `timeout`은 표준에 없는, Baton이 더한 설정이에요. 밀리초로 적고 기본 30초, 최대 120초예요. 요청을 보낸 때부터 세요.
-- `signal: AbortSignal.timeout(10_000)`도 쓸 수 있어요. 이때는 줄에서 기다리는 시간도 세고, `TimeoutError`를 던져요.
+- `timeout` is not part of the standard; Baton added it. It is in milliseconds, 30 seconds by default and 120 seconds at most. It counts from when the request is sent.
+- You can also use `signal: AbortSignal.timeout(10_000)`. This also counts the time spent waiting in line, and throws a `TimeoutError`.
 
-### 비밀번호 보관하기
+### Keeping passwords
 
-사용자에게 토큰을 받을 때는 `baton.ui.input`이나 양식을 쓰지 말고 `baton.secrets.ask`를 쓰세요. 사용자가 Baton의 창에 입력하고, **값은 확장에 오지 않아요**.
-요청 헤더에 `{{secret:이름}}`이라고 적으면 Baton이 보낼 때 값으로 바꿔요.
+To get a token from the user, don't use `baton.ui.input` or a form; use `baton.secrets.ask`. The user types it into a window of Baton, and **the value does not come to your extension**.
+Write `{{secret:name}}` in a request header, and Baton replaces it with the value when it sends the request.
 
 ```js
 const origin = "https://api.github.com";
 
 baton.commands.on("login", async () => {
-  const saved = await baton.secrets.ask({ name: "token", title: "GitHub 토큰", origin });
+  const saved = await baton.secrets.ask({ name: "token", title: "GitHub token", origin });
   if (saved) await baton.views.refresh("issues");
 });
 
 baton.views.provide("issues", async () => {
   if (!(await baton.secrets.has("token"))) {
-    return { body: { type: "message", text: "GitHub 토큰이 필요해요.", button: { label: "토큰 입력", command: "login" } } };
+    return { body: { type: "message", text: "A GitHub token is needed.", button: { label: "Enter token", command: "login" } } };
   }
   const response = await fetch(`${origin}/issues`, { headers: { Authorization: "Bearer {{secret:token}}" } });
-  if (!response.ok) return { body: { type: "message", text: `GitHub가 ${response.status}(으)로 답했어요.`, tone: "warn" } };
+  if (!response.ok) return { body: { type: "message", text: `GitHub answered ${response.status}.`, tone: "warn" } };
   /** @type {{ id: number, title: string }[]} */
   const issues = await response.json();
   return { body: { type: "list", rows: issues.map((issue) => ({ id: String(issue.id), title: issue.title })) } };
 });
 ```
 
-- `origin`은 그 비밀번호를 보낼 수 있는 단 하나의 주소예요. 정하지 않은 비밀번호는 `{{secret:이름}}`으로 쓸 수 없고, 다른 주소로 보내려고 하면 요청이 실패해요.
-- `{{secret:이름}}`은 요청 헤더에서만 바뀌어요. 주소와 본문에서는 바뀌지 않아요.
-- `ask`는 저장하면 `true`, 취소하면 `false`예요. `has(name)`, `delete(name)`, `keys()`도 있어요.
-- 로그인하고 받은 토큰처럼 확장이 이미 아는 값은 `baton.secrets.set(name, value, { origin })`으로 보관하세요.
-- 값을 읽는 `baton.secrets.get(name)`은 `secrets.read` 권한이 따로 필요해요. 값으로 서명을 계산하거나 [소켓](#서버에-직접-연결하기소켓)으로 로그인하는 것처럼 **꼭 필요할 때만** 요청하세요. 대부분은 `{{secret:이름}}`으로 충분해요.
-- 비밀번호는 암호로 바꿔 저장하고, 그 열쇠는 운영체제의 키 저장소에 둬요. 키 저장소를 쓸 수 없으면 저장이 실패해요.
-- 비밀번호를 `console.log`로 남기거나 `baton.storage`에 저장하지 마세요.
+- `origin` is the only address the password can be sent to. A password saved without it can't be used with `{{secret:name}}`, and a request that tries to send it to another address fails.
+- `{{secret:name}}` is only replaced in request headers. It is not replaced in the address or the body.
+- `ask` returns `true` when the password was saved and `false` when it was canceled. There are also `has(name)`, `delete(name)` and `keys()`.
+- Keep a value that your extension already knows, such as a token you got by logging in, with `baton.secrets.set(name, value, { origin })`.
+- `baton.secrets.get(name)`, which reads the value, needs the separate `secrets.read` permission. Request it **only when you really need it**, such as to compute a signature with the value or to log in over a [socket](#connecting-to-a-server-directly-sockets). Most of the time, `{{secret:name}}` is enough.
+- Passwords are stored encrypted, and the key is kept in the operating system's key store. If the key store can't be used, saving fails.
+- Don't log passwords with `console.log` or save them in `baton.storage`.
 
-### 있는 것과 없는 것
+### What is there and what is not
 
-- 있어요: `fetch`, `Headers`, `Request`, `Response`, `AbortController`, `AbortSignal`, `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`(UTF-8만), `atob`, `btoa`.
-- 스트리밍이 없어요. 답은 모두 받은 뒤에 오고 `response.body`는 항상 `null`이에요. `text()`, `json()`, `bytes()`, `arrayBuffer()`로 읽으세요.
-- TCP 연결이 필요하면 [소켓](#서버에-직접-연결하기소켓)을 쓰세요.
-- `FormData`, `Blob`, `WebSocket`, `XMLHttpRequest`가 없어요. 쿠키도 보관하지 않아서, 필요하면 `response.headers.getSetCookie()`로 직접 읽어야 해요.
-- `http`, `https` 같은 Node 모듈이 없어요. 이것을 쓰는 npm 패키지 대신 `fetch`를 쓰는 패키지를 고르세요.
+- There is: `fetch`, `Headers`, `Request`, `Response`, `AbortController`, `AbortSignal`, `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder` (UTF-8 only), `atob`, `btoa`.
+- There is no streaming. An answer arrives after all of it was received, and `response.body` is always `null`. Read it with `text()`, `json()`, `bytes()` or `arrayBuffer()`.
+- If you need a TCP connection, use [sockets](#connecting-to-a-server-directly-sockets).
+- There is no `FormData`, `Blob`, `WebSocket` or `XMLHttpRequest`. Cookies are not kept either; if you need them, read them yourself with `response.headers.getSetCookie()`.
+- There are no Node modules such as `http` and `https`. Instead of an npm package that uses them, choose one that uses `fetch`.
 
-## 서버에 직접 연결하기(소켓)
+## Connecting to a server directly (sockets)
 
-DB처럼 HTTP가 아닌 방식으로 말하는 서버에는 `baton.socket`으로 TCP 연결을 열어요. 주고받는 약속(규약)은 확장이 직접 구현해요.
-`socket` 권한에 연결할 서버를 **`이름:포트`**로 적어요.
+For a server that speaks something other than HTTP, such as a database, you open a TCP connection with `baton.socket`. Your extension implements the protocol itself.
+In the `socket` permission, list the servers to connect to as **`name:port`**.
 
-| 적는 값 | 뜻 |
+| Value | Meaning |
 | --- | --- |
-| `db.example.com:5432` | 그 서버의 그 포트 |
-| `*.example.com:5432` | 그 아래 이름 모두(`example.com`은 빼고) |
-| `localhost:*` | 이 컴퓨터의 모든 포트 |
-| `"ask"` | 사용자가 주소를 직접 적을 때. 목록에 없는 주소에 처음 연결할 때마다 Baton이 물어봐요 |
+| `db.example.com:5432` | That port of that server |
+| `*.example.com:5432` | Every name below it (not `example.com` itself) |
+| `localhost:*` | Every port of this computer |
+| `"ask"` | For when the user types the address. Baton asks each time you first connect to an address that is not in the list |
 
-`http`에 허락받은 주소로 소켓을 열 수는 없고, 그 반대도 안 돼요. [웹 요청](#웹-요청과-비밀번호)처럼 인터넷 주소로 허락받은 이름이 이 컴퓨터나
-내부망을 가리키면 거절하고, Baton 자신의 포트에는 연결하지 못해요. 소켓으로는 연결을 받을 수 없어요.
-이 컴퓨터에서만 접속하는 웹 서버는 [로컬 웹 서버](#로컬-웹-서버)로 열어요.
+You can't open a socket to an address that is allowed for `http`, and the other way around. As with [web requests](#web-requests-and-passwords), a name allowed as an internet address is refused if it points to this computer or
+a local network, and you can't connect to Baton's own port. You can't accept connections with a socket.
+A web server that only this computer can reach is opened with the [local web server](#local-web-server).
 
-### 한 줄 보내고 답 받기
+### Send one line and get the answer
 
 `extension.json`:
 
 ```json
 {
   "id": "send-line",
-  "name": "한 줄 보내기",
+  "name": "Send a line",
   "version": "0.1.0",
   "contributes": {
     "code": { "api": 1, "main": "main.js", "permissions": { "socket": ["localhost:7000"] } },
-    "views": [{ "id": "main", "title": "한 줄 보내기", "icon": "plug" }]
+    "views": [{ "id": "main", "title": "Send a line", "icon": "plug" }]
   }
 }
 ```
@@ -853,24 +941,24 @@ DB처럼 HTTP가 아닌 방식으로 말하는 서버에는 `baton.socket`으로
 `main.js`:
 
 ```js
-let answer = "아직 보내지 않았어요.";
+let answer = "Nothing sent yet.";
 
-/** 한 줄을 보내고 서버가 답한 첫 줄을 받아요. @param {string} line */
+/** Sends one line and gets the first line the server answers. @param {string} line */
 async function ask(line) {
   const socket = await baton.socket.connect({ host: "localhost", port: 7000, timeout: 5000 });
-  // 답이 없으면 닫아요. 기다리던 read가 오류로 끝나요.
+  // Close if there is no answer. The waiting read ends with an error.
   const timer = setTimeout(() => socket.close(), 20_000);
   try {
     await socket.write(`${line}\n`);
     const decoder = new TextDecoder();
     let received = "";
     for await (const chunk of socket) {
-      // 한 줄이 여러 번에 나뉘어 올 수 있어요. stream: true는 잘린 글자를 다음 조각과 이어 줘요.
+      // One line may arrive in several parts. stream: true joins a character that was cut to the next part.
       received += decoder.decode(chunk, { stream: true });
       const end = received.indexOf("\n");
       if (end >= 0) return received.slice(0, end);
     }
-    throw new Error("답을 다 받기 전에 서버가 연결을 끊었어요.");
+    throw new Error("The server closed the connection before the whole answer arrived.");
   } finally {
     clearTimeout(timer);
     socket.close();
@@ -882,8 +970,8 @@ baton.views.provide("main", () => ({
     type: "split",
     first: {
       type: "form",
-      fields: [{ type: "text", id: "line", label: "보낼 글" }],
-      buttons: [{ label: "보내기", command: "send", primary: true }],
+      fields: [{ type: "text", id: "line", label: "Text to send" }],
+      buttons: [{ label: "Send", command: "send", primary: true }],
       submit: { command: "send" },
     },
     second: { type: "message", text: answer },
@@ -896,31 +984,31 @@ baton.commands.on("send", async (args, { values }) => {
 });
 ```
 
-터미널에서 `nc -l 7000`(macOS)을 켜 두고 **보내기**를 누른 뒤, 그 터미널에 답을 한 줄 적어 보세요.
+Run `nc -l 7000` (macOS) in a terminal, click **Send**, and then type one line of answer in that terminal.
 
-### 보내고 받기
+### Sending and receiving
 
-| 부르는 것 | 하는 일 |
+| What you call | What it does |
 | --- | --- |
-| `await socket.write(data)` | 글(UTF-8), `ArrayBuffer`, `Uint8Array` 등을 보내요. 부른 순서대로 보내고, 부를 때 복사하니 바로 고쳐도 돼요. |
-| `await socket.read()` | 도착한 것을 `Uint8Array`로 받아요. 상대가 보내기를 끝냈으면 `null`이에요. 한 번에 하나만 부를 수 있어요. |
-| `for await (const chunk of socket)` | 끝날 때까지 읽어요. `break`, `return`, 오류로 중간에 나가면 소켓을 닫아요. |
-| `await socket.end()` | 더 보내지 않는다고 알려요. 받기는 계속할 수 있어요. |
-| `socket.close()` | 닫아요. 기다리던 `read`와 `write`는 `소켓이 닫혔어요.` 오류로 끝나요. 여러 번 불러도 돼요. |
-| `socket.closed` | `close`를 불렀으면 `true`예요. |
+| `await socket.write(data)` | Sends a string (as UTF-8), an `ArrayBuffer`, a `Uint8Array` and so on. Data is sent in the order of the calls, and copied when you call, so you may change it right away. |
+| `await socket.read()` | Gets what has arrived, as a `Uint8Array`. It is `null` if the other side has finished sending. You can only call it once at a time. |
+| `for await (const chunk of socket)` | Reads until the end. If you leave early with `break`, `return` or an error, the socket is closed. |
+| `await socket.end()` | Says that you will send no more. You can still receive. |
+| `socket.close()` | Closes. A waiting `read` or `write` ends with the error `The socket is closed.` You may call it several times. |
+| `socket.closed` | `true` if `close` was called. |
 
-- `read`를 부를 때만 받아요. 확장이 느려도 데이터가 확장에 쌓이지 않아요.
-- `write`가 한 번 실패하면 그 뒤의 `write`도 모두 실패해요. 중간이 빠진 채 이어 보내지 않으려는 것이니 새로 연결하세요.
-- 연결을 취소하려면 `connect({ host, port, signal })`에 `AbortController`의 신호를 넘기세요. `signal`은 연결하는 동안에만 동작해요.
-  연결한 뒤에 그만두려면 `close`를 부르세요.
+- Data is only received when you call `read`. Even if your extension is slow, data does not pile up in it.
+- Once a `write` fails, every `write` after it fails too. This is to stop you from sending on with a part missing in the middle, so connect again.
+- To cancel a connection attempt, pass the signal of an `AbortController` to `connect({ host, port, signal })`. `signal` only works while connecting.
+  To stop after you are connected, call `close`.
 
-### 정해진 바이트만큼 읽기
+### Reading an exact number of bytes
 
-`read`는 **지금 도착한 만큼** 줘요. 보낸 쪽이 한 번에 보낸 것이 나뉘어 오거나, 여러 번 보낸 것이 붙어 올 수 있어요. 대부분의 규약은
-"4바이트 길이, 그다음 그 길이의 내용"처럼 정해진 만큼 읽어야 하니 이런 함수를 만들어 쓰세요.
+`read` gives you **as much as has arrived so far**. What was sent at once may arrive in pieces, and what was sent in several parts may arrive joined. Most protocols need you to read a set amount,
+such as "4 bytes of length, then content of that length", so write a function like this.
 
 ```js
-/** 정확히 `length`바이트씩 읽는 함수를 만들어요. 더 받은 것은 다음에 써요. @param {Socket} socket */
+/** Makes a function that reads exactly `length` bytes. What arrives beyond that is used next time. @param {Socket} socket */
 function exactReader(socket) {
   /** @type {Uint8Array} */
   let rest = new Uint8Array(0);
@@ -931,7 +1019,7 @@ function exactReader(socket) {
     while (filled < length) {
       if (rest.length === 0) {
         const chunk = await socket.read();
-        if (chunk === null) throw new Error("다 받기 전에 연결이 끊겼어요.");
+        if (chunk === null) throw new Error("The connection closed before everything arrived.");
         rest = chunk;
       }
       const part = rest.subarray(0, length - filled);
@@ -943,14 +1031,14 @@ function exactReader(socket) {
   };
 }
 
-/** 앞의 4바이트에 내용의 길이를 적어 보내는 서버라면 이렇게 읽어요. */
+/** For a server that writes the length of the content in the first 4 bytes, read like this. */
 async function readMessage() {
   const socket = await baton.socket.connect({ host: "localhost", port: 7000 });
   try {
     const read = exactReader(socket);
     const length = new DataView((await read(4)).buffer).getUint32(0);
-    // 서버가 보낸 길이를 그대로 믿지 마세요. 메모리 한도를 넘으면 확장이 멈춰요.
-    if (length > 1_000_000) throw new Error("답이 너무 커요.");
+    // Don't just trust the length the server sent. Your extension stops if it goes over the memory limit.
+    if (length > 1_000_000) throw new Error("The answer is too big.");
     return new TextDecoder().decode(await read(length));
   } finally {
     socket.close();
@@ -958,34 +1046,34 @@ async function readMessage() {
 }
 ```
 
-### 암호화(TLS)
+### Encryption (TLS)
 
-처음부터 암호화하는 서버에는 `tls: true`로 연결해요. 인증서는 운영체제의 기준으로 확인해요.
+For a server that encrypts from the start, connect with `tls: true`. The certificate is checked by the rules of the operating system.
 
-| `tls` 설정 | 뜻 |
+| `tls` setting | Meaning |
 | --- | --- |
-| `servername` | 인증서에서 확인할 이름이에요. 기본값은 `host`예요. |
-| `ca` | PEM 글이에요. 이 인증 기관이 발급한 인증서나, 여기 넣은 것과 똑같은 인증서만 믿어요. 직접 만든 인증서를 쓰는 서버에 써요. |
-| `verify` | `false`면 인증서를 확인하지 않아요. 기본값은 `true`예요. |
+| `servername` | The name to check in the certificate. `host` by default. |
+| `ca` | PEM text. Only certificates issued by this certificate authority, or a certificate exactly like one you put here, are trusted. Use it for a server with a certificate you made yourself. |
+| `verify` | With `false`, the certificate is not checked. `true` by default. |
 
-**`verify: false`는 쓰지 마세요.** 암호화는 하지만 상대가 누구인지 확인하지 않아서, 중간에서 가로채는 사람이 서버인 척하고 비밀번호와 데이터를
-모두 볼 수 있어요. 직접 만든 인증서를 쓰는 서버라면 사용자에게 그 인증서(PEM)를 받아 `ca`에 넣으세요.
-이때도 만료일과 이름은 확인해요. 연결하는 주소가 인증서의 이름(`subjectAltName`)에 없으면, 있는 이름을 `servername`에 적으세요.
+**Don't use `verify: false`.** It still encrypts, but it does not check who is on the other side, so someone who intercepts the connection can pretend to be the server and see all
+passwords and data. For a server with a certificate you made yourself, get that certificate (PEM) from the user and put it in `ca`.
+The expiry date and the name are still checked then. If the address you connect to is not among the names in the certificate (`subjectAltName`), write a name that is there in `servername`.
 
-PostgreSQL, MySQL, SMTP처럼 평문으로 시작해 암호화로 바꾸는 규약은 `startTls`를 써요. 받는 것과 설정은 `tls`와 같아요.
-읽거나 보내는 중에는 부를 수 없고, 끝날 때까지 `read`와 `write`도 부를 수 없어요.
+For protocols that start in plain text and switch to encryption, such as PostgreSQL, MySQL and SMTP, use `startTls`. It takes the same settings as `tls`.
+You can't call it while reading or sending, and you can't call `read` or `write` until it is done.
 
 ```js
-/** PostgreSQL에 연결해 암호화로 바꿔요. */
+/** Connects to PostgreSQL and switches to encryption. */
 async function connectPostgres() {
   const socket = await baton.socket.connect({ host: "db.example.com", port: 5432 });
   try {
-    // SSLRequest: 길이 8과 코드 80877103이에요. 서버는 지원하면 "S" 한 글자(1바이트)로 답해요.
+    // SSLRequest: length 8 and code 80877103. A server that supports it answers with the single letter "S" (1 byte).
     await socket.write(new Uint8Array([0, 0, 0, 8, 4, 210, 22, 47]));
     const reply = await socket.read();
-    if (reply?.length !== 1 || reply[0] !== "S".charCodeAt(0)) throw new Error("서버가 암호화를 지원하지 않아요.");
+    if (reply?.length !== 1 || reply[0] !== "S".charCodeAt(0)) throw new Error("The server doesn't support encryption.");
     await socket.startTls();
-    return socket; // 여기부터 암호화돼요. 다 쓰면 close하세요.
+    return socket; // Encrypted from here on. Close it when you're done.
   } catch (error) {
     socket.close();
     throw error;
@@ -993,35 +1081,35 @@ async function connectPostgres() {
 }
 ```
 
-### 다 쓰면 닫기
+### Close when you're done
 
-- 소켓은 [앱 연결](#이-컴퓨터의-앱과-연결하기)과 합쳐 확장마다 16개까지예요. 상대가 연결을 끝냈거나 오류가 났어도 `close`를 불러야 자리가 나요. 예제처럼 `finally`에서 닫으세요.
-- 확장이 멈추면(끄기, 업데이트, 다시 불러오기, Baton 닫기) 모두 닫혀요.
+- Each extension can have up to 16 sockets, counted together with [app connections](#connecting-to-apps-on-this-computer). Even if the other side ended the connection or there was an error, you have to call `close` to free the place. Close in `finally`, as in the examples.
+- All are closed when the extension stops (turned off, updated, reloaded, or Baton closed).
 
-### 비밀번호로 로그인하기
+### Logging in with a password
 
-`{{secret:이름}}`은 HTTP 요청의 헤더에서만 바뀌어요. 소켓으로 로그인하려면 확장이 값을 직접 읽어 보내거나 계산해야 하므로 `secrets`와 함께
-[`secrets.read`](#비밀번호-보관하기) 권한이 필요해요. 사용자에게 받을 때는 `baton.secrets.ask`를 쓰고, 값은 로그인할 때만 읽으세요.
-암호화하지 않은 연결로는 비밀번호를 보내지 마세요.
+`{{secret:name}}` is only replaced in the headers of HTTP requests. To log in over a socket, your extension has to read the value and send it or compute with it, so you need the
+[`secrets.read`](#keeping-passwords) permission along with `secrets`. Use `baton.secrets.ask` to get it from the user, and only read the value when you log in.
+Don't send a password over a connection that is not encrypted.
 
-### npm 패키지
+### npm packages
 
-Node의 `net`, `tls`를 쓰는 패키지는 그대로 동작하지 않아요. 연결을 바꿔 끼울 수 있거나 규약만 다루는 순수 JavaScript 패키지를 고르고,
-연결하는 부분은 `baton.socket`으로 만드세요.
+Packages that use Node's `net` and `tls` don't work as they are. Choose a pure JavaScript package that lets you swap the connection or that only deals with the protocol,
+and build the connecting part with `baton.socket`.
 
-## 로컬 웹 서버
+## Local web server
 
-`baton.server`로 **이 컴퓨터에서만** 접속하는 웹 서버를 열어요. 만든 사이트를 미리 보거나, 가짜 API를 두거나, 로그인 뒤 돌아올 주소를
-만들 때 써요. `server: true` 권한이 필요하고, 폴더의 파일을 보여주려면 `files.read`도 필요해요.
+With `baton.server` you open a web server that **only this computer** can reach. Use it to preview a site you made, to set up a fake API, or to make an address to come back to
+after a login. You need the `server: true` permission, and `files.read` too to show files of the folder.
 
-### 폴더 보여주기
+### Showing a folder
 
-`dist` 폴더를 보여주는 서버를 버튼으로 열고 닫아요.
+A button opens and closes a server that shows the `dist` folder.
 
 ```json
 {
   "id": "site-preview",
-  "name": "사이트 미리 보기",
+  "name": "Site preview",
   "version": "0.1.0",
   "contributes": {
     "code": {
@@ -1029,7 +1117,7 @@ Node의 `net`, `tls`를 쓰는 패키지는 그대로 동작하지 않아요. �
       "main": "main.js",
       "permissions": { "server": true, "files.read": ["dist/**"] }
     },
-    "views": [{ "id": "site", "title": "미리 보기", "icon": "globe" }]
+    "views": [{ "id": "site", "title": "Preview", "icon": "globe" }]
   }
 }
 ```
@@ -1040,12 +1128,12 @@ let server = null;
 
 baton.views.provide("site", () => {
   if (!server) {
-    const button = { label: "시작", command: "start" };
-    return { body: { type: "message", text: "dist 폴더를 보여줄 서버를 열어요.", button } };
+    const button = { label: "Start", command: "start" };
+    return { body: { type: "message", text: "Opens a server that shows the dist folder.", button } };
   }
   return {
-    toolbar: [{ label: "멈추기", icon: "square", command: "stop" }],
-    body: { type: "message", text: server.url, button: { label: "브라우저에서 열기", command: "open" } },
+    toolbar: [{ label: "Stop", icon: "square", command: "stop" }],
+    body: { type: "message", text: server.url, button: { label: "Open in browser", command: "open" } },
   };
 });
 
@@ -1062,20 +1150,20 @@ baton.commands.on("stop", async () => {
 baton.commands.on("open", () => server && baton.ui.openUrl(server.url));
 ```
 
-- `files`는 `{ dir, fallback }`이고, `fallback`이 없으면 `"dist"`처럼 글로 적어도 돼요. 폴더 전체는 `""`예요. `"./dist"`나 `"dist/"`처럼 적으면 오류예요.
-- 아직 없는 폴더도 돼요. 나중에 생기면 그때부터 보여요.
-- 폴더 주소는 그 안의 `index.html`을 보내요. 폴더의 목록은 보여주지 않아요.
-- 파일은 Baton이 바로 보내서 크기 제한이 없고 확장이 바쁘지 않아요.
-- 파일은 **서버를 연 때의 폴더**에서 찾아요. 다른 폴더를 열어도 서버는 그대로예요.
+- `files` is `{ dir, fallback }`; without a `fallback`, you may write just a string such as `"dist"`. The whole folder is `""`. Writing `"./dist"` or `"dist/"` is an error.
+- A folder that does not exist yet is fine. It is shown from the time it is created.
+- The address of a folder sends the `index.html` inside it. The list of a folder is not shown.
+- Baton sends the files itself, so there is no size limit and your extension is not kept busy.
+- Files are looked up in **the folder that was open when the server was opened**. Opening another folder does not change the server.
 
-### 직접 답하기: `fetch`
+### Answering yourself: `fetch`
 
-`fetch`는 웹 표준 `Request`를 받아 `Response`를 돌려줘요. `null`은 "내 것이 아님"이에요.
+`fetch` takes a web standard `Request` and returns a `Response`. `null` means "not mine".
 
 ```js
 /** @type {Server | null} */
 let api = null;
-const todos = [{ id: 1, title: "우유 사기" }];
+const todos = [{ id: 1, title: "Buy milk" }];
 
 baton.commands.on("startApi", async () => {
   if (api) return;
@@ -1093,79 +1181,79 @@ baton.commands.on("startApi", async () => {
       return Response.json(todos);
     },
   });
-  await baton.ui.toast(`${api.url}에서 기다려요.`);
+  await baton.ui.toast(`Waiting at ${api.url}.`);
 });
 ```
 
-요청은 이 순서로 답해요.
+A request is answered in this order.
 
-1. `GET`과 `HEAD`는 **파일**을 먼저 찾아요.
-2. 파일이 없거나 다른 메서드면 **`fetch`**를 불러요.
-3. `fetch`가 `null`이거나 없으면, `Accept`에 `text/html`이 있는 `GET`, `HEAD`에는 **`fallback`** 파일을 보내요. 주소를 화면에서 나누는 앱(SPA)에 써요.
-4. 그래도 없으면 **404**예요.
+1. `GET` and `HEAD` look for a **file** first.
+2. If there is no file, or for another method, **`fetch`** is called.
+3. If `fetch` returns `null` or there is none, a `GET` or `HEAD` with `text/html` in `Accept` gets the **`fallback`** file. This is for apps that handle addresses in the page (SPA).
+4. If there is still nothing, it is a **404**.
 
-`fetch`가 오류를 던지거나 `Response`도 `null`도 아닌 것을 돌려주면 상대는 500을 받고, 오류는 [기록](#기록과-오류)에 남아요.
-`Response`는 한 번만 보낼 수 있으니 요청마다 새로 만드세요.
+If `fetch` throws an error, or returns something that is neither a `Response` nor `null`, the other side gets a 500 and the error stays in the [log](#logs-and-errors).
+A `Response` can only be sent once, so make a new one for each request.
 
-- **가짜 API**: `localhost:5173` 같은 다른 포트의 개발 서버에서 부르면 브라우저가 CORS를 확인해요. Baton은 헤더를 더하지 않으니
-  `Access-Control-Allow-Origin`을 직접 넣고, `OPTIONS` 요청에도 답하세요.
-- **로그인 뒤 돌아오는 주소(OAuth)**: 포트를 정해 `http://127.0.0.1:4000/callback`처럼 서비스에 등록해요. `fetch`에서 주소의 `code`를 읽되,
-  보낼 때 넣은 `state`와 같은지 꼭 확인하세요. 브라우저가 `GET`으로 돌아오는 방식만 돼요.
+- **Fake API**: when you call it from a development server on another port, such as `localhost:5173`, the browser checks CORS. Baton adds no headers, so
+  set `Access-Control-Allow-Origin` yourself and answer `OPTIONS` requests too.
+- **Address to come back to after a login (OAuth)**: choose a port and register something like `http://127.0.0.1:4000/callback` with the service. Read the `code` of the address in `fetch`,
+  and be sure to check that `state` is the same as the one you sent. Only the way where the browser comes back with a `GET` works.
 
-### 포트
+### Ports
 
-`port`가 없으면 비어 있는 포트를 써요. 열 때마다 달라질 수 있으니 주소는 `server.url`에서 읽으세요. 다른 곳에 주소를 적어 두어야 할 때만
-1024~65535 가운데 하나를 정하세요. 이미 쓰는 포트면 `start`가 오류를 던져요.
+Without `port`, a free port is used. It may be different each time, so read the address from `server.url`. Only choose one between 1024 and 65535 when you have to write the address
+down somewhere else. If the port is already in use, `start` throws an error.
 
-### 거절하는 것
+### What is refused
 
-- **다른 기기**: `127.0.0.1`에서만 열려서 같은 와이파이의 휴대폰에서는 접속할 수 없어요.
-- **다른 사이트**: `Host`가 `127.0.0.1:포트`나 `localhost:포트`가 아니면 거절해요. `Origin`이 `localhost`나 `127.0.0.1`이 아닌 요청도 거절해요.
-  `Origin`이 없는 `curl` 같은 요청과, 링크를 눌러 새 화면으로 여는 것은 받아요.
-- **보면 안 되는 파일**: `files.read` 권한 밖의 파일과 `.env*`처럼 [항상 막는 파일](#항상-지키는-것)은 없는 파일과 똑같이 404예요.
+- **Other devices**: the server only opens on `127.0.0.1`, so a phone on the same Wi-Fi can't reach it.
+- **Other sites**: a request is refused if `Host` is not `127.0.0.1:port` or `localhost:port`. A request whose `Origin` is not `localhost` or `127.0.0.1` is refused too.
+  Requests without an `Origin`, such as from `curl`, and opening a new page by clicking a link are accepted.
+- **Files that must not be seen**: files outside the `files.read` permission, and [files that are always blocked](#rules-that-always-apply) such as `.env*`, get a 404, just like files that do not exist.
 
-브라우저는 쿠키를 포트별로 나누지 않아요. 그래서 `fetch`가 받는 `Cookie`에 이 컴퓨터의 다른 개발 서버가 둔 쿠키가 섞여 올 수 있어요.
-자기 것만 읽고, 자기 쿠키에는 겹치지 않는 이름을 쓰세요.
+Browsers don't keep cookies apart by port. So the `Cookie` that `fetch` gets may include cookies set by other development servers on this computer.
+Read only your own, and give your cookies names that don't collide.
 
-### 다 쓰면 닫기
+### Close when you're done
 
-- 서버는 확장마다 4개까지예요. `close`를 부르면 자리가 나요. 확장이 멈추면 모두 닫혀요.
-- 열린 서버는 확장 페이지에 보여요.
-- 요청의 본문과 답의 본문은 5 MB까지이고, `fetch`는 30초 안에 답해야 해요(넘으면 504). 한 번에 32개까지 답하고 나머지는 기다려요.
-- 웹소켓과 스트리밍은 아직 없어요.
+- Each extension can have up to 4 servers. Call `close` to free a place. All are closed when the extension stops.
+- Open servers are shown on the extension's page.
+- A request body and an answer body can be up to 5 MB, and `fetch` has to answer within 30 seconds (504 after that). Up to 32 requests are answered at a time, and the rest wait.
+- There are no WebSockets and no streaming yet.
 
-## 이 컴퓨터의 앱과 연결하기
+## Connecting to apps on this computer
 
-`baton.ipc.connect("discord")`는 이 컴퓨터에 켜 둔 앱과 연결해요. `extension.json`의 `ipc` 권한에 앱의 이름을 적어야 해요.
+`baton.ipc.connect("discord")` connects to an app running on this computer. You have to list the app's name in the `ipc` permission of `extension.json`.
 
-- **Baton이 아는 앱만** 돼요. 지금은 `"discord"`뿐이에요. 주소나 파일 경로는 적을 수 없고, 어디로 연결할지는 Baton이 정해요.
-- Docker처럼 연결하면 프로그램을 실행할 수 있게 되는 것에는 앞으로도 연결하지 않아요.
-- 받는 것은 [소켓](#보내고-받기)과 같이 `read`, `write`, `for await`, `end`, `close`, `closed`로 써요. `startTls`는 없어요. 주고받는 약속(규약)은 확장이 직접 구현해요.
-- 앱이 꺼져 있으면 `connect`가 오류를 던져요.
-- Windows에서는 `end`를 불러도 상대가 끝을 알지 못해요. 끝낼 때는 `close`를 부르세요.
-- 소켓과 합쳐 확장마다 16개까지고, 확장이 멈추면 모두 닫혀요.
+- **Only apps that Baton knows** work. For now that is only `"discord"`. You can't write an address or a file path; Baton decides where to connect.
+- Baton will not connect, now or later, to things such as Docker, where a connection lets you run programs.
+- You use what you get like a [socket](#sending-and-receiving): `read`, `write`, `for await`, `end`, `close` and `closed`. There is no `startTls`. Your extension implements the protocol itself.
+- If the app is not running, `connect` throws an error.
+- On Windows, the other side does not notice the end when you call `end`. Call `close` to finish.
+- Each extension can have up to 16, counted together with sockets, and all are closed when the extension stops.
 
-### 예제: Discord 활동 표시
+### Example: Discord activity status
 
-먼저 [Discord 개발자 사이트](https://discord.com/developers/applications)에서 애플리케이션을 만들고, 그 **Application ID**를 `CLIENT_ID`에 적으세요.
-비밀이 아니라서 코드에 적어도 돼요. Discord의 RPC 문서에는 승인받지 않은 애플리케이션을 쓸 수 있는 사람에 대한 제한(테스터 목록)이 있으니,
-다른 사람에게 나눠 주기 전에 확인하세요. 로그인이나 승인이 필요한 일은 Discord가 자기 창에서 사용자에게 따로 물어봐요.
+First make an application on the [Discord developer site](https://discord.com/developers/applications) and put its **Application ID** in `CLIENT_ID`.
+It is not a secret, so you may write it in the code. Discord's RPC documentation has a limit on who can use an application that was not approved (a list of testers),
+so check it before you give your extension to others. For things that need a login or approval, Discord asks the user separately in its own window.
 
-Discord와는 **프레임** 단위로 주고받아요. 종류(`op`, 부호 없는 32비트, 리틀 엔디언), 본문의 바이트 수(같은 형식), UTF-8로 적은 JSON 순서예요.
+You talk to Discord in **frames**: the kind (`op`, unsigned 32-bit, little-endian), the number of bytes of the body (same format), and then JSON written in UTF-8.
 
-| `op` | 뜻 |
+| `op` | Meaning |
 | --- | --- |
-| 0 | 인사 `{ v: 1, client_id }`. 연결하면 먼저 보내요. 답으로 `READY` 사건이 와요 |
-| 1 | 명령과 답 |
-| 2 | 닫기 |
-| 3 / 4 | ping과 pong. ping이 오면 같은 본문으로 pong을 보내요 |
+| 0 | Hello `{ v: 1, client_id }`. You send it first after connecting. The answer is a `READY` event |
+| 1 | Commands and answers |
+| 2 | Close |
+| 3 / 4 | ping and pong. When a ping arrives, send a pong with the same body |
 
-`read` 한 번에 프레임의 일부만 오거나 여러 개가 붙어 올 수 있어요. 길이는 글자 수가 아니라 바이트 수이고, 받은 길이는 그대로 믿지 말고 한도를 두세요.
+One `read` may give you only part of a frame, or several frames joined. The length counts bytes, not characters. Don't just trust the length you received; set a limit.
 
 ```json
 {
   "id": "discord-activity",
-  "name": "Discord 활동 표시",
+  "name": "Discord activity status",
   "version": "0.1.0",
   "contributes": {
     "code": { "api": 1, "main": "main.js", "permissions": { "ipc": ["discord"], "editor.active": true, "background": true } },
@@ -1175,14 +1263,14 @@ Discord와는 **프레임** 단위로 주고받아요. 종류(`op`, 부호 없�
 ```
 
 ```js
-const CLIENT_ID = "123456789012345678"; // 내 애플리케이션의 Application ID
-// SET_ACTIVITY는 활동을 보이는 프로그램의 번호를 받아요. 확장은 Baton의 번호를 알 수 없어서 임의의 숫자를 적어요.
+const CLIENT_ID = "123456789012345678"; // The Application ID of my application
+// SET_ACTIVITY takes the process number of the program whose activity is shown. An extension can't know Baton's number, so write any number.
 const PID = 1;
 const OP = { hello: 0, frame: 1, close: 2, ping: 3, pong: 4 };
-const MAX_BODY = 64 * 1024; // 이보다 긴 답은 받지 않아요.
-const started = Math.floor(Date.now() / 1000); // 초 단위
+const MAX_BODY = 64 * 1024; // Longer answers are not accepted.
+const started = Math.floor(Date.now() / 1000); // In seconds
 
-// 둘 다 사용자가 켜기 전까지 꺼 둬요.
+// Both stay off until the user turns them on.
 let share = false;
 let showFile = false;
 /** @type {string | null} */
@@ -1205,7 +1293,7 @@ function frame(op, body) {
   return bytes;
 }
 
-/** 조각난 것은 모으고, 붙어 온 것은 나눠요. @param {IpcConnection} app */
+/** Puts pieces together, and splits what arrived joined. @param {IpcConnection} app */
 async function* frames(app) {
   let rest = new Uint8Array(0);
   for await (const chunk of app) {
@@ -1216,7 +1304,7 @@ async function* frames(app) {
     while (rest.length >= 8) {
       const header = new DataView(rest.buffer, rest.byteOffset);
       const length = header.getUint32(4, true);
-      if (length > MAX_BODY) throw new Error("Discord의 답이 너무 커요.");
+      if (length > MAX_BODY) throw new Error("Discord's answer is too big.");
       if (rest.length < 8 + length) break;
       yield { op: header.getUint32(0, true), body: rest.subarray(8, 8 + length) };
       rest = rest.subarray(8 + length);
@@ -1227,11 +1315,11 @@ async function* frames(app) {
 /** @param {IpcConnection} app @param {number} op @param {object} message */
 const send = (app, op, message) => app.write(frame(op, new TextEncoder().encode(JSON.stringify(message))));
 
-/** `activity` 없이 보내면 활동을 지워요. @param {IpcConnection} app @param {object} [activity] */
+/** Without `activity`, this clears the activity. @param {IpcConnection} app @param {object} [activity] */
 const setActivity = (app, activity) =>
   send(app, OP.frame, { cmd: "SET_ACTIVITY", args: { pid: PID, activity }, nonce: String(++nonce) });
 
-// 파일을 빠르게 넘겨도 5초에 한 번만, 보낼 때의 값으로 보내요.
+// Even if you go through files quickly, send only once every 5 seconds, with the values at the time of sending.
 function update() {
   if (scheduled) return;
   scheduled = true;
@@ -1240,12 +1328,12 @@ function update() {
     if (!share || !ready || !discord) return;
     lastSent = Date.now();
     const state = showFile && fileName ? fileName.slice(0, 100) : undefined;
-    const activity = { details: "Baton에서 작업 중", state, timestamps: { start: started } };
+    const activity = { details: "Working in Baton", state, timestamps: { start: started } };
     setActivity(discord, activity).catch((error) => console.warn(error));
   }, Math.max(0, lastSent + 5000 - Date.now()));
 }
 
-// 켜 둔 동안 연결을 지켜요.
+// Keeps the connection while it is turned on.
 async function run() {
   if (running) return;
   running = true;
@@ -1254,13 +1342,13 @@ async function run() {
     let app = null;
     try {
       app = await baton.ipc.connect("discord", { timeout: 5000 });
-      if (!share) break; // 연결하는 동안 껐어요.
+      if (!share) break; // Turned off while connecting.
       discord = app;
       await send(app, OP.hello, { v: 1, client_id: CLIENT_ID });
       for await (const { op, body } of frames(app)) {
         if (op === OP.ping) await app.write(frame(OP.pong, body));
         if (op === OP.close) {
-          console.warn("Discord가 닫았어요:", new TextDecoder().decode(body));
+          console.warn("Discord closed the connection:", new TextDecoder().decode(body));
           break;
         }
         if (op !== OP.frame) continue;
@@ -1273,13 +1361,13 @@ async function run() {
         }
       }
     } catch (error) {
-      if (share) console.log(String(error)); // Discord가 꺼져 있을 때도 여기로 와요.
+      if (share) console.log(String(error)); // You also get here when Discord is not running.
     } finally {
       ready = false;
       discord = null;
       app?.close();
     }
-    // Discord를 나중에 켜거나 껐다 켜도 다시 연결해요. 쉬지 않고 시도하면 안 돼요.
+    // Connects again if Discord is started later or restarted. Don't keep trying without a pause.
     if (share) await new Promise((resolve) => setTimeout(() => resolve(null), 15_000));
   }
   running = false;
@@ -1307,9 +1395,9 @@ baton.views.provide("main", async () => {
     body: {
       type: "form",
       fields: [
-        { type: "note", text: "켜면 Discord의 다른 사람에게 활동이 보여요. 파일 이름을 켜면 이름도 보여요." },
-        { type: "check", id: "share", label: "Discord에 활동 표시", value: share, change },
-        { type: "check", id: "showFile", label: "지금 연 파일의 이름도 보여주기", value: showFile, change },
+        { type: "note", text: "When this is on, other people on Discord see your activity. If you turn on the file name, they see that too." },
+        { type: "check", id: "share", label: "Show activity on Discord", value: share, change },
+        { type: "check", id: "showFile", label: "Also show the name of the open file", value: showFile, change },
       ],
     },
   };
@@ -1324,7 +1412,7 @@ baton.commands.on("choose", async (args, { values }) => {
     run();
     update();
   } else if (discord) {
-    // 활동을 지우고 닫아요.
+    // Clear the activity and close.
     const app = discord;
     if (ready) await setActivity(app).catch((error) => console.warn(error));
     app.close();
@@ -1332,69 +1420,69 @@ baton.commands.on("choose", async (args, { values }) => {
 });
 ```
 
-- `background` 권한이 있어서 Baton을 켜면 [저절로 시작해요](#화면이-닫혀-있어도-동작하기). 한 번 켜 두면 화면을 열지 않아도 활동이 보여요.
-  이 권한을 허락하지 않으면 Baton을 켠 뒤 화면을 한 번 열어야 해요.
-- 파일 이름에도 알리고 싶지 않은 것이 담길 수 있어요. 예제처럼 사용자가 직접 켜게 하세요.
+- Because of the `background` permission, it [starts by itself](#working-while-its-views-are-closed) when you start Baton. Once you have turned it on, your activity is shown without opening the view.
+  If you don't allow this permission, you have to open the view once after starting Baton.
+- A file name may also hold something you don't want others to know. Let users turn it on themselves, as in the example.
 
-## 알림과 대화 상자
+## Notices and dialogs
 
-모두 앞에 확장 이름이 붙어요. 대화 상자는 열린 폴더가 있을 때만 쓸 수 있어요.
+All of them start with the extension's name. Dialogs only work when a folder is open.
 
 ```js
 baton.commands.on("rename", async () => {
-  const name = await baton.ui.input({ title: "새 이름", value: "지금 이름", placeholder: "이름" });
-  if (!name) return; // 취소하면 null, 비워 두고 확인하면 ""예요.
+  const name = await baton.ui.input({ title: "New name", value: "Current name", placeholder: "Name" });
+  if (!name) return; // null if canceled, "" if confirmed while empty.
   const yes = await baton.ui.confirm({
-    title: `"${name}"(으)로 바꿀까요?`,
-    text: "되돌릴 수 없어요.",
-    ok: "바꾸기",
+    title: `Rename to "${name}"?`,
+    text: "This can't be undone.",
+    ok: "Rename",
     danger: true,
   });
-  if (yes) await baton.ui.toast("이름을 바꿨어요.", { tone: "ok" });
+  if (yes) await baton.ui.toast("Renamed.", { tone: "ok" });
 });
 ```
 
-알림의 `tone`은 `ok`, `warn`, `danger`일 때만 모양이 달라요.
+The `tone` of a notice only changes its look when it is `ok`, `warn` or `danger`.
 
-`baton.ui.openUrl(url)`은 `http`, `https` 주소를 기본 브라우저로 열어요. 권한은 필요 없어요. 이 확장이 [연 서버](#로컬-웹-서버)는 바로 열고,
-다른 주소는 내용을 실어 보낼 수 있어서 Baton이 주소를 보여주며 **매번** 물어봐요. 열면 `true`, 취소하면 `false`예요.
+`baton.ui.openUrl(url)` opens an `http` or `https` address in the default browser. It needs no permission. A [server this extension opened](#local-web-server) opens right away;
+other addresses could carry content out, so Baton shows the address and asks **every time**. It returns `true` when opened and `false` when canceled.
 
-## 파일 열기
+## Opening files
 
-행의 `open: { path, line }`이 가장 쉬워요. 코드에서는 이렇게 열어요. 경로는 열린 폴더부터 적고, 줄은 1부터 세요.
+The `open: { path, line }` of a row is the easiest way. In code, open a file like this. Write the path from the open folder, and count lines from 1.
 
 ```js
 baton.commands.on("openReadme", async () => {
   try {
     await baton.editor.open("README.md", { line: 1 });
   } catch (error) {
-    await baton.ui.toast("README.md가 없어요.", { tone: "warn" });
+    await baton.ui.toast("There is no README.md.", { tone: "warn" });
   }
 });
 ```
 
-파일을 여는 데에는 권한이 필요 없어요. 내용을 읽으려면 [`files.read` 권한](#파일-읽고-쓰기)이 있어야 해요.
+Opening a file needs no permission. To read its content, you need the [`files.read` permission](#reading-and-writing-files).
 
-## 폴더가 바뀔 때
+## When the folder changes
 
-`baton.workspace.name`은 열린 폴더의 이름이고, 없으면 `null`이에요. 전체 경로는 알려주지 않아요.
-폴더가 바뀌면 `baton.storage.workspace`도 새 폴더의 것이 되고, 보이는 화면은 Baton이 다시 물어봐요. 그래서 화면 함수에서 매번 저장소를
-읽으면 따로 할 일이 없어요. 변수에 폴더별 값을 두었다면 `onChange`에서 비우세요.
+`baton.workspace.name` is the name of the open folder, or `null` if there is none. The full path is not given.
+When the folder changes, `baton.storage.workspace` becomes that of the new folder, and Baton asks the visible views again. So if your view function reads the storage
+each time, you have nothing else to do. If you keep values of a folder in variables, empty them in `onChange`.
 
 ```js
 /** @type {string[] | null} */
 let cache = null;
 const stop = baton.workspace.onChange((name) => {
   cache = null;
-  console.log("폴더가 바뀌었어요:", name);
+  console.log("The folder changed:", name);
 });
-// stop()을 부르면 더는 알리지 않아요.
+// Call stop() to stop being told.
 ```
 
-## Baton의 언어
+## Baton's language
 
-`baton.language`는 Baton이 보여주는 언어예요(`"ko"`, `"pt-BR"` 같은 BCP 47 표기). 언어 팩을 쓰지 않으면 `"en"`이에요. 언어를 바꾸면
-Baton이 다시 시작하니, 처음 한 번만 보면 돼요. 확장의 글자를 이 언어로 보여주세요. `extension.json`의 이름과 설명은 바뀌지 않아요.
+`baton.language` is the language Baton shows (a BCP 47 tag such as `"ko"` or `"pt-BR"`). It is `"en"` when no language pack is used. Baton restarts when the language
+is changed, so reading it once is enough. Show the texts of your extension in this language. The name and description in `extension.json` do not change.
 
 ```js
 const texts = {
@@ -1405,76 +1493,76 @@ const text = baton.language.startsWith("ko") ? texts.ko : texts.en;
 baton.views.provide("main", () => ({ body: { type: "message", text: text.empty } }));
 ```
 
-## 기록과 오류
+## Logs and errors
 
-**확장** 탭에서 확장을 누르면 나오는 페이지의 **기록**에 `console.log`, `warn`, `error`와 오류가 나와요. 마지막 200개까지고 하나에 4,000자까지예요.
-**복사**로 모두 복사할 수 있어요. 다시 불러와도 남아 있고, Baton을 닫으면 사라져요.
+`console.log`, `warn`, `error` and errors are shown in the **Log** of the page you get when you click the extension in the **Extensions** tab. It keeps the last 200 entries, up to 4,000 characters each.
+**Copy** copies all of them. The log stays when the extension is loaded again, and is gone when you close Baton.
 
-| 어디서 생긴 오류 | 보이는 곳 |
+| Where the error happened | Where you see it |
 | --- | --- |
-| `main.js`를 실행하다가 | 화면에 이유와 **다시 시작**, 그리고 기록 |
-| 화면 함수에서 | 그 화면에 이유(전에 보이던 내용은 그대로 둬요), 그리고 기록 |
-| 화면 함수가 돌려준 값의 형식이 틀려서 | 그 화면에 이유, 그리고 기록 |
-| 버튼, 행, 팔레트로 실행한 명령에서 | 알림, 그리고 기록 |
-| 타이머나 `await`하지 않은 약속에서 | 기록 |
+| While running `main.js` | The reason and **Restart** in the view, and the log |
+| In a view function | The reason in that view (what was shown before stays), and the log |
+| A view function returned a value in the wrong form | The reason in that view, and the log |
+| In a command run from a button, a row or the palette | A notice, and the log |
+| In a timer or in a promise you did not `await` | The log |
 
-`baton`의 요청이 실패하면 이유가 적힌 `Error`를 던져요. 기록의 `main.js:12:3`은 줄과 칸 번호예요. 시작 파일의 이름이 달라도 `main.js`로 나와요.
+If a request of `baton` fails, it throws an `Error` that says why. `main.js:12:3` in the log is the line and column number. It says `main.js` even if your start file has another name.
 
-## 한도
+## Limits
 
-| 무엇 | 한도 | 넘으면 |
+| What | Limit | If you go over |
 | --- | --- | --- |
-| 쉬지 않고 계산하는 시간 | 2초 | 확장이 멈춰요 |
-| 메모리 | 64 MB | 확장이 멈춰요 |
-| 기록과 요청(저장, 알림, 새로고침 등) | 합쳐서 1초에 1,000번 | 확장이 멈춰요 |
-| 화면 함수의 응답 | 30초 | 화면에 오류가 나와요 |
-| 명령(대화 상자를 기다리는 시간 포함) | 10분 | 알림으로 오류가 나와요 |
-| 한 번에 주고받는 데이터(JSON) | 8 MB | 그 요청이나 화면이 실패해요 |
-| 화면의 행(목록의 `children`, 표의 행까지 모두 합쳐) | 20,000개 | 나머지가 빠져요 |
-| 행의 깊이 | 16단계 | 더 깊은 행이 빠져요 |
-| 화면의 글 하나(제목, 이름, 안내, 표의 칸 등) | 1,000자 | 잘려요 |
-| `toolbar` / `actions` / `menu` | 6 / 3 / 30개 | 나머지가 빠져요 |
-| 양식의 입력(`row` 포함) / `buttons` / 선택 항목 | 100 / 6 / 1,000개 | 나머지가 빠져요 |
-| 입력의 글 | 100,000자, 보내는 한 줄 입력의 `value`는 1,000자 | 잘려요 |
-| `code`의 글(고쳐 적는 것 포함) / `markdown`의 글 | 1,000,000 / 200,000자 | 잘려요 |
-| 표의 열 / 열 너비 | 100개 / 40~1,000픽셀 | 넘는 열과 칸은 빠지고, 너비는 맞춰요 |
-| `split` 안의 `split` | 세 겹 | 더 깊은 곳은 보이지 않아요 |
-| 화면 새로고침 | 0.1초에 한 번 | 모아서 한 번만 해요 |
-| 알림 | 10초에 3번 | 띄우지 않고 기록에만 남아요 |
-| `views.open`, `editor.open`, `confirm`, `input` | 합쳐서 30초에 15번 | 요청이 실패해요 |
-| 기다리는 대화 상자 | 5개 | 요청이 실패해요 |
-| 저장소 하나 | 5 MB | 저장이 실패하고 전의 값은 남아요 |
-| 탭의 `key` / 되살릴 `params` | 256바이트 / 64 KB | 열지 못해요 / 탭이 되살아나지 않아요 |
-| 타이머 | 한꺼번에 1,024개 | `setTimeout`이 오류를 던져요 |
-| `files.read` / `files.write`의 파일 하나 | 1 MB | 요청이 실패해요 |
-| `fetch`의 보내는 본문 / 받는 본문 | 5 MB / 5 MB | 요청이 실패해요 |
-| 동시에 보내는 `fetch` | 6개 | 순서대로 기다려요 |
-| `fetch`의 `timeout` | 기본 30초, 최대 120초 | 요청이 실패해요 |
-| `socket.connect`, `ipc.connect`의 `timeout` | 기본 30초, 최대 120초 | 연결이 실패해요 |
-| 열었거나 연결 중인 소켓과 앱 연결 | 합쳐서 16개 | `connect`가 실패해요 |
-| 소켓과 앱 연결의 `read` 한 번 | 64 KB | 나머지는 다음 `read`에 와요 |
-| 소켓과 앱 연결의 `write` | 1 MB씩 나눠 보냄 | 크기는 메모리 한도 안에서 자유예요 |
-| 열었거나 여는 중인 서버 | 4개 | `start`가 실패해요 |
-| 서버가 한 번에 답하는 `fetch` | 32개 | 순서대로 기다려요 |
-| 서버의 `fetch`가 받는 본문 / 답하는 본문 | 5 MB / 5 MB | 요청이 거절돼요 / 500이에요 |
-| 서버의 `fetch`가 답하는 `Response`의 헤더 | 모두 64 KB | 500이에요 |
-| 서버의 `fetch`의 답 | 30초 | 504예요 |
-| `files.list` | 기본 5,000개, 최대 20,000개 | 나머지가 빠져요 |
-| `files.search` | 기본 200곳, 최대 2,000곳 | 나머지가 빠져요 |
-| `files.search`의 줄 하나 | 500자 | 잘려요 |
-| `git.log` | 기본 50개, 최대 200개 | `skip`으로 이어서 받아요 |
-| 폴더에서 불러오는 파일 | 하나에 1 MB, 모두 500개와 30 MB | 큰 파일은 빠지고, 합계를 넘으면 불러오지 못해요 |
+| Time computing without a break | 2 seconds | The extension stops |
+| Memory | 64 MB | The extension stops |
+| Log entries and requests (storage, notices, refresh and so on) | 1,000 per second together | The extension stops |
+| Answer of a view function | 30 seconds | An error is shown in the view |
+| A command (including time waiting for dialogs) | 10 minutes | An error is shown as a notice |
+| Data sent or received at once (JSON) | 8 MB | That request or view fails |
+| Rows of a view (the `children` of a list and the rows of a table all together) | 20,000 | The rest are left out |
+| Depth of rows | 16 levels | Deeper rows are left out |
+| One text of a view (title, name, message, cell of a table and so on) | 1,000 characters | It is cut off |
+| `toolbar` / `actions` / `menu` | 6 / 3 / 30 | The rest are left out |
+| Inputs of a form (including `row`) / `buttons` / options of a select | 100 / 6 / 1,000 | The rest are left out |
+| Text of an input | 100,000 characters; 1,000 characters for the `value` you send to a one-line input | It is cut off |
+| Text of `code` (including edited text) / text of `markdown` | 1,000,000 / 200,000 characters | It is cut off |
+| Columns of a table / column width | 100 / 40 to 1,000 pixels | Extra columns and cells are left out, and the width is adjusted |
+| `split` inside `split` | Three levels | Deeper parts are not shown |
+| Refreshing a view | Once every 0.1 seconds | Calls are collected and done once |
+| Notices | 3 in 10 seconds | Not shown, only kept in the log |
+| `views.open`, `editor.open`, `confirm`, `input` | 15 in 30 seconds together | The request fails |
+| Waiting dialogs | 5 | The request fails |
+| One store | 5 MB | Saving fails and the old value stays |
+| `key` of a tab / `params` to bring back | 256 bytes / 64 KB | The tab can't be opened / the tab does not come back |
+| Timers | 1,024 at once | `setTimeout` throws an error |
+| One file for `files.read` / `files.write` | 1 MB | The request fails |
+| Body sent / body received by `fetch` | 5 MB / 5 MB | The request fails |
+| `fetch` requests sent at the same time | 6 | The rest wait in order |
+| `timeout` of `fetch` | 30 seconds by default, 120 seconds at most | The request fails |
+| `timeout` of `socket.connect` and `ipc.connect` | 30 seconds by default, 120 seconds at most | The connection fails |
+| Open or connecting sockets and app connections | 16 together | `connect` fails |
+| One `read` of a socket or app connection | 64 KB | The rest comes with the next `read` |
+| `write` of a socket or app connection | Sent in parts of 1 MB | Any size within the memory limit |
+| Open or opening servers | 4 | `start` fails |
+| `fetch` calls a server answers at once | 32 | The rest wait in order |
+| Body a server's `fetch` receives / answers | 5 MB / 5 MB | The request is refused / 500 |
+| Headers of the `Response` a server's `fetch` answers | 64 KB in total | 500 |
+| Answer of a server's `fetch` | 30 seconds | 504 |
+| `files.list` | 5,000 by default, 20,000 at most | The rest are left out |
+| `files.search` | 200 matches by default, 2,000 at most | The rest are left out |
+| One line in `files.search` | 500 characters | It is cut off |
+| `git.log` | 50 by default, 200 at most | Get the next ones with `skip` |
+| Files loaded from a folder | 1 MB each; 500 files and 30 MB in total | Large files are left out; over the total, it can't be loaded |
 
-오래 걸리는 계산은 나눠서 하고, 사이마다 `await new Promise((resolve) => setTimeout(() => resolve(null)))`로 쉬세요. 2초는 쉴 때마다 새로 세요.
+Split long computations into parts, and take a break between them with `await new Promise((resolve) => setTimeout(() => resolve(null)))`. The 2 seconds are counted again after each break.
 
-## TypeScript와 npm 패키지
+## TypeScript and npm packages
 
-`main.js`는 `// @ts-check`와 `baton.d.ts` 덕분에 TypeScript 없이도 편집기가 틀린 곳을 알려줘요. 파일을 나누거나 npm 패키지를 쓰려면 하나로 묶으세요.
-Baton은 시작 파일 하나만 실행하고, `import`와 `require`로 다른 파일을 불러오지 못해요.
+Thanks to `// @ts-check` and `baton.d.ts`, your editor shows mistakes in `main.js` without TypeScript. To split your code into files or to use npm packages, bundle them into one.
+Baton only runs the one start file, and can't load other files with `import` or `require`.
 
-1. 확장 폴더에서 `npm init -y`와 `npm install --save-dev --save-exact esbuild typescript`를 실행하세요. `--save-exact`는 버전을 고정해요.
-2. 코드를 `src/main.ts`로 옮기고 `main.js`와 `jsconfig.json`은 지우세요.
-3. `tsconfig.json`을 만드세요. `lib`와 `types`를 이렇게 두면 확장에 없는 DOM이나 Node 기능을 쓸 때 편집기가 알려줘요.
+1. In the extension folder, run `npm init -y` and `npm install --save-dev --save-exact esbuild typescript`. `--save-exact` pins the versions.
+2. Move the code to `src/main.ts`, and delete `main.js` and `jsconfig.json`.
+3. Make a `tsconfig.json`. With `lib` and `types` set like this, your editor tells you when you use DOM or Node features that extensions don't have.
 
    ```json
    {
@@ -1491,38 +1579,38 @@ Baton은 시작 파일 하나만 실행하고, `import`와 `require`로 다른 �
    }
    ```
 
-4. `extension.json`의 `main`을 `"dist/main.js"`로 바꾸세요.
-5. 이 명령을 켜 두면 저장할 때마다 묶고, Baton이 다시 불러와요.
+4. Change `main` in `extension.json` to `"dist/main.js"`.
+5. Keep this command running: it bundles each time you save, and Baton loads the result again.
 
    ```sh
    npx esbuild src/main.ts --bundle --format=iife --target=es2023 --outfile=dist/main.js --watch
    ```
 
-   esbuild는 타입을 검사하지 않으니 `npx tsc`도 가끔 실행하세요.
+   esbuild does not check types, so run `npx tsc` now and then too.
 
-알아 두면 좋은 것
-- `--minify`는 쓰지 마세요. 기록의 줄 번호를 알아볼 수 없고, 다른 사람이 코드를 확인하기도 어려워요.
-- 한글이 `\uD55C`처럼 바뀌는 것이 싫으면 `--charset=utf8`을 더하세요.
-- `fs`, `net`, `child_process`처럼 Node에 든 기능을 쓰는 패키지는 그대로 쓸 수 없어요. 묶을 때 "Could not resolve"가 나와요.
-  `net`이나 `tls`만 쓰는 패키지(DB 드라이버 등)는 연결하는 부분을 [`baton.socket`](#서버에-직접-연결하기소켓)으로 바꾸면 쓸 수도 있어요. `Buffer`는 없어요.
-- 브라우저에 있는 것 가운데 `fetch`, `URL`, `TextEncoder` 등은 [있고](#있는-것과-없는-것), `FormData`, `Blob`, `crypto`, `structuredClone`은 없어요.
-- `Intl`이 없어서 `toLocaleString("ko-KR")`이 한국어 형식으로 나오지 않아요. 날짜와 숫자는 직접 꾸미세요.
-- 파일 맨 바깥에서는 `await`를 쓸 수 없어요. 함수 안에서 쓰세요.
+Good to know
+- Don't use `--minify`. The line numbers in the log would make no sense, and it is hard for others to check your code.
+- If you don't want Korean and other non-ASCII text to turn into things like `\uD55C`, add `--charset=utf8`.
+- Packages that use features built into Node, such as `fs`, `net` and `child_process`, can't be used as they are. You get "Could not resolve" when bundling.
+  A package that only uses `net` or `tls` (a database driver, for example) may work if you replace its connecting part with [`baton.socket`](#connecting-to-a-server-directly-sockets). There is no `Buffer`.
+- Of the things browsers have, `fetch`, `URL`, `TextEncoder` and others [are there](#what-is-there-and-what-is-not); `FormData`, `Blob`, `crypto` and `structuredClone` are not.
+- There is no `Intl`, so `toLocaleString("ko-KR")` does not give the Korean format. Format dates and numbers yourself.
+- You can't use `await` at the top level of a file. Use it inside a function.
 
-## 일부러 막아 둔 것
+## What is blocked on purpose
 
-확장은 Baton과 떨어진 곳에서 실행되고, `baton`이 주는 것 말고는 밖으로 나갈 길이 없어요. 그래서 확장이 할 수 있는 일은 이 안내서에 적힌 것이 전부예요.
+An extension runs apart from Baton and has no way out other than what `baton` gives it. So what is written in this guide is everything an extension can do.
 
-- **앞으로도 못 해요**: 컴퓨터의 프로그램 실행, 계정과 토큰 보기, 대화 내용 읽기, 에이전트에게 메시지 보내기, 권한 요청에 대신 답하기,
-  터미널에 입력하기, 다른 확장의 데이터 보기, HTML로 직접 그리기.
-- **사용자의 [허락](#권한)을 받아야 해요**: 파일 읽기와 쓰기, Git 기록과 수정 기록 읽기, 지금 연 파일 알기, 웹 요청 보내기, 서버에 직접 연결하기, 이 컴퓨터에 웹 서버 열기, 이 컴퓨터의 앱(Discord)과 연결하기, 비밀번호 보관, 화면을 열지 않아도 계속 동작하기.
-- **나중에 더할 계획이에요**: 목록의 검색 칸과 배지, 펼칠 때 불러오는 하위 행.
+- **Never possible**: running programs on the computer, seeing accounts and tokens, reading conversations, sending messages to agents, answering permission requests for the user,
+  typing into the terminal, seeing the data of other extensions, drawing with HTML.
+- **Needs the user's [permission](#permissions)**: reading and writing files, reading the Git log and the edit history, knowing the open file, sending web requests, connecting to a server directly, opening a web server on this computer, connecting to apps on this computer (Discord), keeping passwords, keeping on working without a view being opened.
+- **Planned for later**: a search box and badges in lists, child rows that load when expanded.
 
-계획은 [DESIGN.md](../../../extensions/DESIGN.md)에 있고 바뀔 수 있어요.
+The plan is in [DESIGN.md](../../../extensions/DESIGN.md) (in Korean) and may change.
 
-## 아이콘 이름
+## Icon names
 
-다른 이름을 쓰면 기본 아이콘이 나와요.
+If you use another name, the default icon is shown.
 
 `a-large-small` `arrow-down` `arrow-down-to-line` `arrow-left` `arrow-left-right` `arrow-right` `arrow-up`
 `arrow-up-from-line` `asterisk` `atom` `ban` `battery` `battery-charging` `battery-full` `battery-low`

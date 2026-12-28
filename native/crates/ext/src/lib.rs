@@ -4,10 +4,12 @@
 #[macro_use]
 extern crate baton_i18n;
 
+pub mod decorations;
 pub mod host;
 pub mod manifest;
 pub mod origin;
 pub mod page;
 pub mod permissions;
 pub mod protocol;
+pub mod settings;
 pub mod template;

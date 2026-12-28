@@ -253,6 +253,11 @@ pub fn tokens(cx: &App) -> Tokens {
     }
 }
 
+/// Whether the colours in use are dark ones.
+pub fn is_dark(cx: &App) -> bool {
+    cx.try_global::<Look>().map_or_else(|| cx.theme().is_dark(), |look| look.dark)
+}
+
 fn light() -> Tokens {
     Tokens {
         bg: rgb(0xffffff),

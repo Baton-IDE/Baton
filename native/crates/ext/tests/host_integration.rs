@@ -112,7 +112,7 @@ impl Drop for HostHarness {
 fn without_a_language_pack_scripts_see_english() {
     let mut host = HostHarness::spawn();
     let script = "try { baton.language = 'ko'; } catch {} console.log(baton.language);";
-    host.send(&ToHost::Start { ext: "demo".into(), script: script.into(), folder: None });
+    host.send(&ToHost::Start { ext: "demo".into(), script: script.into(), folder: None, settings: Default::default() });
     let (log, _) = host.recv_matching(Duration::from_secs(5), |msg| matches!(msg, ToApp::Log { .. }));
     assert!(matches!(log, ToApp::Log { text, .. } if text == "en"));
     host.close_and_wait();
@@ -149,6 +149,7 @@ fn start_view_command_timer_and_toast_round_trip() {
         ext: "demo".into(),
         script: script.into(),
         folder: Some(Folder { name: "proj".into() }),
+        settings: Default::default(),
     });
     assert_eq!(host.recv_timeout(Duration::from_secs(5)), ToApp::Started { ext: "demo".into() });
 
@@ -204,11 +205,13 @@ fn infinite_loops_including_try_catch_stop_at_turn_limit() {
         ext: "loop-plain".into(),
         script: "while (true) {}".into(),
         folder: None,
+        settings: Default::default(),
     });
     host.send(&ToHost::Start {
         ext: "loop-caught".into(),
         script: "while (true) { try { while (true) {} } catch (e) {} }".into(),
         folder: None,
+        settings: Default::default(),
     });
 
     let started = Instant::now();
@@ -252,6 +255,7 @@ fn memory_bomb_exception_isolation_flood_and_garbage_lines() {
         "#
         .into(),
         folder: None,
+        settings: Default::default(),
     });
     host.send(&ToHost::Start {
         ext: "ext-b".into(),
@@ -271,6 +275,7 @@ fn memory_bomb_exception_isolation_flood_and_garbage_lines() {
         "#
         .into(),
         folder: None,
+        settings: Default::default(),
     });
     let mut started = Vec::new();
     while started.len() < 2 {
@@ -336,6 +341,7 @@ fn memory_bomb_exception_isolation_flood_and_garbage_lines() {
         ext: "bad-start".into(),
         script: "throw new Error('startup-fail');".into(),
         folder: None,
+        settings: Default::default(),
     });
     let (stopped, _) = host.recv_matching(Duration::from_secs(5), |m| {
         matches!(m, ToApp::Stopped { ext, .. } if ext == "bad-start")
@@ -347,6 +353,7 @@ fn memory_bomb_exception_isolation_flood_and_garbage_lines() {
         ext: "flood".into(),
         script: "for (let i = 0; i < 5000; i++) console.log('spam', i);".into(),
         folder: None,
+        settings: Default::default(),
     });
     let (stopped, _) = host.recv_matching(Duration::from_secs(5), |m| {
         matches!(m, ToApp::Stopped { ext, .. } if ext == "flood")
@@ -363,6 +370,7 @@ fn a_built_in_that_never_yields_ends_the_process() {
         ext: "stuck".into(),
         script: "try { Array.prototype.reverse.call({ length: 2 ** 53 - 1 }) } catch {}".into(),
         folder: None,
+        settings: Default::default(),
     });
     let (stopped, _) = host.recv_matching(Duration::from_secs(8), |m| matches!(m, ToApp::Stopped { .. }));
     assert_eq!(stopped, ToApp::Stopped { ext: "stuck".into(), error: TIMEOUT_ERROR.into() });
@@ -382,6 +390,7 @@ fn timers_that_are_always_due_leave_room_for_calls() {
                  baton.commands.on('hi', () => 'there');"
             .into(),
         folder: None,
+        settings: Default::default(),
     });
     host.recv_matching(Duration::from_secs(5), |m| matches!(m, ToApp::Started { .. }));
     host.send(&ToHost::Call { id: 7, ext: "busy".into(), call: Call::Command { command: "hi".into(), args: json!(null), values: Default::default() } });

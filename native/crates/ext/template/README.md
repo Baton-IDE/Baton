@@ -1,11 +1,11 @@
 # __NAME__
 
-Baton 확장이에요. 열린 폴더마다 메모를 적어 두는 예제로 시작해요. 빌드하지 않아도 바로 동작해요.
+A Baton extension. It starts as an example that keeps notes for each folder you open. It works as it is, without a build.
 
-1. Baton의 **확장** 탭 위쪽 **+** 버튼을 누르고 이 폴더를 고르세요. 이미 설치됨에 보이면 넘어가세요.
-2. 사이드바에 새로 생긴 아이콘을 누르고 메모를 하나 추가해 보세요.
-3. `main.js`에서 아무 글자나 바꾸고 저장하세요. 1초쯤 뒤에 화면이 바뀌어요.
-4. 화면이나 명령을 더하려면 `extension.json`에도 적으세요. 이름과 아이콘도 여기서 바꿔요.
-5. `console.log`로 남긴 글과 오류는 **확장** 탭에서 이 확장을 누르면 나오는 페이지의 **기록**에서 보세요.
-6. `baton.d.ts`는 편집기의 자동 완성과 검사에 쓰여요. 고치지 말고 그대로 두세요.
-7. 쓸 수 있는 기능은 [확장 만들기 안내서](https://github.com/Baton-IDE/Baton/blob/main/native/crates/ext/GUIDE.md)에 모두 있어요.
+1. Click the **+** button at the top of Baton's **Extensions** tab and choose this folder. Skip this if it is already listed under Installed.
+2. Click the new icon in the sidebar and add a note.
+3. Change any text in `main.js` and save. The view changes about 1 second later.
+4. To add a view or a command, list it in `extension.json` too. The name and the icon are also changed there.
+5. Text you write with `console.log`, and errors, are in the **Log** of the page you get when you click this extension in the **Extensions** tab.
+6. `baton.d.ts` is used by your editor for autocomplete and checks. Leave it as it is.
+7. Everything you can use is in the [guide to making extensions](https://github.com/Baton-IDE/Baton/blob/main/native/crates/ext/GUIDE.md).

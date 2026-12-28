@@ -19,6 +19,7 @@
 
   const defineProperty = Object_.defineProperty;
   const freeze = Object_.freeze;
+  const objectKeys = Object_.keys;
   const isArray = Array_.isArray;
   const jsonStringify = JSON_.stringify;
   const jsonParse = JSON_.parse;
@@ -55,17 +56,32 @@
 
   const views = new Map_();
   const commands = new Map_();
+  const decorators = new Map_();
   const pendingRequests = new Map_();
   const timers = new Map_();
   const workspaceListeners = new Set_();
   const fileListeners = new Set_();
   const editorListeners = new Set_();
+  const settingsListeners = new Set_();
 
   // The language of Baton's own texts; another one needs a restart.
   const language = __host.language;
 
   let currentFolder = __host.initialFolder() ?? null;
   let nextTimerId = 1;
+  // The value of every setting by its id.
+  let settings = readSettings(__host.initialSettings);
+
+  // A map, so that an id such as "constructor" finds only a setting.
+  function readSettings(json) {
+    const values = jsonParse(json);
+    const ids = objectKeys(values);
+    const table = new Map_();
+    for (let i = 0; i < ids.length; i++) {
+      reflectApply(mapSet, table, [ids[i], values[ids[i]]]);
+    }
+    return table;
+  }
 
   function safeToString(val) {
     try {
@@ -558,6 +574,27 @@
     },
   });
 
+  const settingsObj = freeze({
+    get: function (id) {
+      return reflectApply(mapGet, settings, [id]);
+    },
+    set: function (id, value) {
+      return sendChecked(
+        "settings.set",
+        function () {
+          const kind = typeof value;
+          // NaN and Infinity would be sent as null, which means the default.
+          if (value !== null && kind !== "boolean" && kind !== "string" && !isFinite_(value)) {
+            throw new TypeError_("value must be a boolean, a number, a string or null");
+          }
+          return { id: text(id, "id"), value: value };
+        },
+        sendRequest
+      );
+    },
+    onChange: makeOnChange(settingsListeners, "settings.onChange"),
+  });
+
   const uiObj = freeze({
     toast: function (text, opts) {
       const tone = opts !== null && typeof opts === "object" && opts.tone !== undefined ? opts.tone : "normal";
@@ -612,6 +649,27 @@
       return sendRequest("editor.active", {});
     },
     onChange: makeOnChange(editorListeners, "editor.onChange"),
+    decorate: function (id, fn) {
+      if (typeof id !== "string" || id.length === 0) {
+        throw new TypeError_("decorator id must be a non-empty string");
+      }
+      if (typeof fn !== "function") {
+        throw new TypeError_("decorator must be a function");
+      }
+      reflectApply(mapSet, decorators, [id, fn]);
+      return function () {
+        if (reflectApply(mapGet, decorators, [id]) === fn) {
+          reflectApply(mapDelete, decorators, [id]);
+        }
+      };
+    },
+    refreshDecorations: function (id) {
+      const one = id ?? null;
+      if (one !== null && typeof one !== "string") {
+        return makeRejected(new TypeError_("decorator id must be a string"));
+      }
+      return sendRequest("editor.decorations.refresh", { id: one });
+    },
   });
 
   const filesObj = freeze({
@@ -782,6 +840,7 @@
     views: viewsObj,
     commands: commandsObj,
     storage: storageObj,
+    settings: settingsObj,
     ui: uiObj,
     editor: editorObj,
     files: filesObj,
@@ -860,6 +919,13 @@
         return;
       }
       arg = { key: key, params: parsed };
+    } else if (kind === "decorate") {
+      fn = reflectApply(mapGet, decorators, [name]);
+      if (typeof fn !== "function") {
+        __host.finishCall(callId, false, "Unknown decorator: " + name, "");
+        return;
+      }
+      arg = parsed;
     } else {
       fn = reflectApply(mapGet, commands, [name]);
       if (typeof fn !== "function") {
@@ -871,7 +937,7 @@
 
     let result;
     try {
-      result = kind === "view" ? fn(arg) : fn(arg, from);
+      result = kind === "command" ? fn(arg, from) : fn(arg);
     } catch (err) {
       if (isOomError(err)) {
         __host.oom();
@@ -942,6 +1008,9 @@
       notify(fileListeners, []);
     } else if (name === "editor.changed") {
       notify(editorListeners, [jsonParse(dataJson)]);
+    } else if (name === "settings.changed") {
+      settings = readSettings(dataJson);
+      notify(settingsListeners, []);
     } else if (name === "server.request") {
       webBridge.serveRequest(jsonParse(dataJson));
     }

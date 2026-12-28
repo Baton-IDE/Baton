@@ -9,7 +9,11 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const ext = join(root, "native", "crates", "ext");
 const types = join(ext, "types", "baton.d.ts");
 const mainJs = readFileSync(join(ext, "template", "main.js"), "utf8");
-const guide = readFileSync(join(ext, "GUIDE.md"), "utf8");
+/** The guide and its translation, each with the heading of its list of icons. */
+const guides = [
+  { file: "GUIDE.md", icons: "## Icon names" },
+  { file: "GUIDE.ko.md", icons: "## 아이콘 이름" },
+];
 
 let temp = "";
 beforeAll(() => {
@@ -62,14 +66,15 @@ describe("the starter example of an extension", () => {
   }, 60_000);
 });
 
-describe("GUIDE.md", () => {
+describe.each(guides)("$file", ({ file, icons }) => {
+  const guide = readFileSync(join(ext, file), "utf8");
   const blocks = (language: string) =>
     [...guide.matchAll(/^```(\w+)\r?\n([\s\S]*?)^```/gm)].filter((block) => block[1] === language).map((block) => block[2]);
 
   it("has examples without type errors", () => {
     const js = blocks("js").map((text, i) => [`example-${i}.js`, `${text}\nexport {};\n`]);
     expect(js.length).toBeGreaterThan(5);
-    expect(check("guide", Object.fromEntries(js))).toEqual([]);
+    expect(check(file, Object.fromEntries(js))).toEqual([]);
   }, 60_000);
 
   it("has valid JSON", () => {
@@ -79,7 +84,8 @@ describe("GUIDE.md", () => {
 
   it("lists the icons there are", () => {
     const declared = [...readFileSync(types, "utf8").matchAll(/^ {2}\| "([^"]+)"$/gm)].map((match) => match[1]);
-    const listed = guide.slice(guide.indexOf("## 아이콘 이름")).match(/`[a-z0-9-]+`/g)?.map((name) => name.slice(1, -1));
+    expect(guide).toContain(icons);
+    const listed = guide.slice(guide.indexOf(icons)).match(/`[a-z0-9-]+`/g)?.map((name) => name.slice(1, -1));
     expect(listed).toEqual(declared);
   });
 });

@@ -456,7 +456,10 @@ impl Frame {
                 let (ext, origin, private) = (ext.clone(), origin.clone(), *private);
                 self.extensions.update(cx, |store, cx| store.origin_allowed(ext, origin, private, cx));
             }
-            ExtHostEvent::Toast { .. } | ExtHostEvent::ShowDialog(_) | ExtHostEvent::CloseDialog { .. } => {}
+            ExtHostEvent::Toast { .. }
+            | ExtHostEvent::ShowDialog(_)
+            | ExtHostEvent::CloseDialog { .. }
+            | ExtHostEvent::DecorationsChanged => {}
         }
     }
 

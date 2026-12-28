@@ -993,6 +993,15 @@ fn open_url(app: &mut App, id: u64, url: &str) {
 }
 
 #[gpui::test]
+fn what_it_paints_is_on_the_page(cx: &mut TestAppContext) {
+    let mut one = code_extension("1.0.0", json!({}), json!({}));
+    one.manifest.contributes.insert("decorations".into(), json!([{ "id": "rainbow", "title": "Indent rainbow" }]));
+    let mut app = open_code("page-decorations", vec![one], code_list("1.0.0", json!({})), cx);
+    app.click("installed-todo");
+    assert!(app.shown("page-decoration-rainbow"));
+}
+
+#[gpui::test]
 fn open_servers_are_on_the_page(cx: &mut TestAppContext) {
     let (mut app, _) = open_running("servers", json!({ "server": true }), cx);
     app.click("installed-todo");

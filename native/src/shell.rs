@@ -288,7 +288,11 @@ impl Shell {
             page: cx.new(|cx| PanelPage::new(frame.clone(), cx)),
             panel_open: frame.read(cx).panel_open,
             panel_tab: frame.read(cx).panel_tab,
-            code: cx.new(|cx| CodeView::with_terminals(code.clone(), terminals.clone(), window, cx)),
+            code: cx.new(|cx| {
+                let mut view = CodeView::with_terminals(code.clone(), terminals.clone(), window, cx);
+                view.set_ext_host(ext_host, cx);
+                view
+            }),
             files: cx.new(|cx| FileTree::new(code.clone(), Some(frame.clone()), window, cx)),
             search: cx.new(|cx| SearchPanel::new(code.clone(), window, cx)),
             git: cx.new(|cx| GitPanel::new(code.clone(), window, cx)),

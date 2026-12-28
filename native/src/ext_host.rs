@@ -14,17 +14,20 @@ use std::{
 use baton_bridge::{Answer, Ask, ExtBackend, ExtEvent, ExtReceiver, Key, Work};
 use baton_core::extensions::InstalledExtension;
 use baton_ext::{
+    decorations::{self, DecoratedFile, Decoration, MAX_DECORATIONS},
     manifest::{CommandSpec, Contributions, Place, ViewSpec},
     page::{Invoke, MAX_TEXT, OpenView, Page, Tone},
     permissions::Permissions,
     protocol::{Call, Level},
+    settings::{SettingSpec, resolve},
 };
 use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task};
+use gpui_component::input::Rope;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use url::Url;
 
-use crate::{code_text, ext_keys::{self, KeyStore}, extensions_store::ExtensionsStore, store_api::Reply, themes};
+use crate::{code_indent::Indent, code_text, ext_keys::{self, KeyStore}, extensions_store::ExtensionsStore, store_api::Reply, themes};
 
 /// Single-value async signal without an extra crate dependency.
 #[derive(Clone)]
@@ -71,6 +74,8 @@ pub const BACKGROUND_DELAY: Duration = Duration::from_secs(3);
 pub const BACKGROUND_RETRY: Duration = Duration::from_secs(5);
 /// Window for toast rate limiting per extension.
 pub const TOAST_WINDOW: Duration = Duration::from_secs(10);
+/// How far apart changes of one setting are saved at least, as while a colour is dragged.
+pub const SETTING_GAP: Duration = Duration::from_millis(100);
 /// Maximum toasts allowed per extension in [`TOAST_WINDOW`].
 pub const MAX_TOASTS: usize = 3;
 /// Window for counting the tabs and files an extension opens and the dialogs it shows by itself.
@@ -107,6 +112,10 @@ pub trait ExtHostApi {
     fn answer(&self, id: u64, answer: Answer);
     /// Tells the running extensions that may know of it; the backend checks that.
     fn event(&self, name: &str, data: Value);
+    /// The value of every setting.
+    fn settings(&self, ext: &str) -> Reply<Result<Map<String, Value>, String>>;
+    /// `None`: back to the default. [`ExtEvent::Settings`] follows.
+    fn set_setting(&self, ext: &str, id: &str, value: Option<Value>) -> Reply<Result<(), String>>;
 }
 
 impl ExtHostApi for ExtBackend {
@@ -137,6 +146,14 @@ impl ExtHostApi for ExtBackend {
     fn event(&self, name: &str, data: Value) {
         ExtBackend::event(self, name, data);
     }
+
+    fn settings(&self, ext: &str) -> Reply<Result<Map<String, Value>, String>> {
+        Box::pin(ExtBackend::settings(self, ext.to_owned()))
+    }
+
+    fn set_setting(&self, ext: &str, id: &str, value: Option<Value>) -> Reply<Result<(), String>> {
+        Box::pin(ExtBackend::set_setting(self, ext.to_owned(), id.to_owned(), value))
+    }
 }
 
 /// Lifecycle state of a single code extension.
@@ -163,6 +180,20 @@ pub struct ExtCommandEntry {
     pub ext_id: String,
     pub ext_name: String,
     pub spec: CommandSpec,
+}
+
+/// Something of a starting or running extension that paints in files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decorator {
+    pub ext: String,
+    pub id: String,
+    /// It can be asked. One that only starts is about to be, so what it painted before may stay.
+    pub runs: bool,
+    pub run: u64,
+    /// The folder the extension knows; another number is another one.
+    pub folder: u64,
+    /// Grows when the extension wants the files painted again.
+    pub refreshes: u64,
 }
 
 /// One log entry emitted by an extension (or a live-reload divider).
@@ -260,6 +291,8 @@ pub enum ExtHostEvent {
     CloseDialog { request_id: u64 },
     /// The user always allows an address; the backend saves that now.
     OriginAllowed { ext: String, origin: String, private: bool },
+    /// [`ExtHost::decorators`] may give something else now.
+    DecorationsChanged,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -312,6 +345,46 @@ struct ExtEntry {
     pending_commands: Vec<PendingCommand>,
     /// The ports of the web servers this run has open.
     servers: Vec<u16>,
+    /// How often it asked for its files to be painted again, by decorator.
+    refreshes: HashMap<String, u64>,
+    /// What this run was told about its decorations in the log, with the decorator.
+    decoration_notes: HashSet<(String, String)>,
+}
+
+impl ExtEntry {
+    /// Whether it paints in files and may know them. Which ones exactly is checked by the backend.
+    fn may_decorate(&self) -> bool {
+        let allowed = &self.sig.allowed;
+        !self.contrib.decorations.is_empty() && allowed.editor_active && !allowed.files_read.is_empty()
+    }
+}
+
+/// A value the user gave a setting.
+struct NewValue {
+    /// `None` for the default.
+    send: Option<Value>,
+    value: Value,
+}
+
+/// One setting that is being saved.
+#[derive(Default)]
+struct Save {
+    sent: Option<NewValue>,
+    /// An event had what was sent already, so that it can only be older than what is known.
+    told: bool,
+    /// The newest one, for when the one before is saved.
+    next: Option<NewValue>,
+}
+
+/// The settings of one extension.
+#[derive(Default)]
+struct Settings {
+    values: Option<Map<String, Value>>,
+    error: Option<String>,
+    loading: bool,
+    /// Grows whenever the values are asked for or told, so that a late answer is noticed.
+    read: u64,
+    saves: HashMap<String, Save>,
 }
 
 struct PageEntry {
@@ -419,6 +492,8 @@ pub struct ExtHost {
     pages: HashMap<PageKey, PageEntry>,
     /// Pages currently on screen (side bar or visible split panes).
     visible: HashSet<PageKey>,
+    /// By extension, once its page was shown.
+    settings: HashMap<String, Settings>,
     /// Per-extension ring buffer of recent logs.
     logs: HashMap<String, VecDeque<LogEntry>>,
     log_seq: u64,
@@ -460,6 +535,7 @@ impl Default for ExtHost {
             manifest_errors: HashMap::new(),
             pages: HashMap::new(),
             visible: HashSet::new(),
+            settings: HashMap::new(),
             logs: HashMap::new(),
             log_seq: 0,
             active_dialog: None,
@@ -565,6 +641,7 @@ impl ExtHost {
     /// Reconciles enabled code extensions from the installed list.
     pub fn sync_installed(&mut self, installed: &[InstalledExtension], loaded: bool, cx: &mut Context<Self>) {
         self.loaded = loaded;
+        let decorated = self.has_decorators();
         let mut next_errors = HashMap::new();
         let mut next_enabled: HashMap<String, (String, ExtSig, Contributions, bool)> = HashMap::new();
         let mut next_order = Vec::new();
@@ -618,6 +695,10 @@ impl ExtHost {
         for id in &removed {
             self.stop_and_drop(id, t!("The extension was disabled or removed."), cx);
             self.exts.remove(id);
+            // What is being saved goes on.
+            if let Some(settings) = self.settings.get_mut(id) {
+                *settings = Settings { read: settings.read + 1, saves: std::mem::take(&mut settings.saves), ..Settings::default() };
+            }
             changed = true;
             cx.emit(ExtHostEvent::Removed { ext: id.clone() });
         }
@@ -698,6 +779,8 @@ impl ExtHost {
                                 question_times: VecDeque::new(),
                                 pending_commands: Vec::new(),
                                 servers: Vec::new(),
+                                refreshes: HashMap::new(),
+                                decoration_notes: HashSet::new(),
                             },
                         );
                         changed = true;
@@ -706,6 +789,9 @@ impl ExtHost {
             }
         }
         self.ext_order = next_order;
+        for id in &updated {
+            self.settings_updated(id, cx);
+        }
 
         if changed {
             cx.emit(ExtHostEvent::ContributionsChanged);
@@ -722,6 +808,9 @@ impl ExtHost {
                 if self.exts.contains_key(&key.ext) {
                     self.request_page(key, true, cx);
                 }
+            }
+            if decorated || self.has_decorators() {
+                cx.emit(ExtHostEvent::DecorationsChanged);
             }
             cx.notify();
         }
@@ -945,7 +1034,123 @@ impl ExtHost {
                 }
             }
         }
+        if self.has_decorators() {
+            cx.emit(ExtHostEvent::DecorationsChanged);
+        }
         cx.notify();
+    }
+
+    /// Whether any extension may paint in files, running or not.
+    pub fn has_decorators(&self) -> bool {
+        self.exts.values().any(ExtEntry::may_decorate)
+    }
+
+    /// What paints in the files of `folder` now. An extension that has stopped isn't here.
+    pub fn decorators(&self, folder: &str) -> Vec<Decorator> {
+        if self.folder.as_deref() != Some(folder) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for ext in &self.ext_order {
+            let Some(entry) = self.exts.get(ext).filter(|entry| entry.may_decorate()) else { continue };
+            if !matches!(entry.state, ExtState::Starting | ExtState::Running) {
+                continue;
+            }
+            out.extend(entry.contrib.decorations.iter().map(|spec| Decorator {
+                ext: ext.clone(),
+                id: spec.id.clone(),
+                runs: entry.state == ExtState::Running,
+                run: entry.run_gen,
+                folder: self.folder_gen,
+                refreshes: entry.refreshes.get(&spec.id).copied().unwrap_or_default(),
+            }));
+        }
+        out
+    }
+
+    /// Starts those that paint in files, as one of the open folder is on screen. `newly`: it wasn't before, which gives
+    /// one that failed another try, as with a view.
+    pub fn start_decorators(&mut self, newly: bool, cx: &mut Context<Self>) {
+        // Not a failure of the extension.
+        if self.api.is_none() {
+            return;
+        }
+        let due = |entry: &ExtEntry| match entry.state {
+            ExtState::Idle => true,
+            ExtState::Failed(_) => newly && !entry.auto_start_blocked,
+            _ => false,
+        };
+        let waits = |id: &&String| self.exts.get(*id).is_some_and(|entry| entry.may_decorate() && due(entry));
+        let ids: Vec<String> = self.ext_order.iter().filter(waits).cloned().collect();
+        for id in ids {
+            self.start_ext(&id, cx);
+        }
+    }
+
+    /// Asks what `decorator` paints in a file of the open folder. Nothing if it can't tell, which the log explains
+    /// where the extension's author can do something about it.
+    pub fn decorate(&self, decorator: &Decorator, path: String, indent: Indent, text: Rope, cx: &mut Context<Self>) -> Task<Vec<Decoration>> {
+        let (ext, id, run) = (decorator.ext.clone(), decorator.id.clone(), decorator.run);
+        cx.spawn(async move |this, cx| {
+            let (sent, text) = cx
+                .background_spawn(async move {
+                    let text = text.to_string();
+                    (text.clone(), text)
+                })
+                .await;
+            let file = DecoratedFile {
+                language: language_of(&path).map(str::to_owned),
+                path,
+                text: sent,
+                tab_size: indent.size,
+                insert_spaces: !indent.hard_tabs,
+            };
+            let asking = this.update(cx, |this, _| {
+                let api = this.api.as_ref().filter(|_| this.is_run(&ext, run))?;
+                Some(api.call(&ext, Call::Decorate { decorator: id.clone(), file }))
+            });
+            let Ok(Some(asking)) = asking else { return Vec::new() };
+            // What the function threw was logged by the helper, and a file it may not read is no failure.
+            let Ok(reply) = asking.await else { return Vec::new() };
+            let read = cx.background_spawn(async move { decorations::read(reply, &text) }).await;
+            let (found, note) = match read {
+                Ok((found, false)) => return found,
+                Ok((found, true)) => {
+                    let note = t!("Only the first {max} decorations of a file are shown.", max = MAX_DECORATIONS);
+                    (found, (Level::Warn, note))
+                }
+                Err(error) => (Vec::new(), (Level::Error, error)),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.is_run(&ext, run) {
+                    this.note_decorations(&ext, &id, note, cx);
+                }
+            });
+            found
+        })
+    }
+
+    fn is_run(&self, ext: &str, run: u64) -> bool {
+        self.exts.get(ext).is_some_and(|entry| entry.run_gen == run && entry.state == ExtState::Running)
+    }
+
+    /// Logs it once in a run, not for every edit and file.
+    fn note_decorations(&mut self, ext: &str, decorator: &str, (level, text): (Level, String), cx: &mut Context<Self>) {
+        let Some(entry) = self.exts.get_mut(ext) else { return };
+        // Errors can have words of the script in them, so that there is no end of different ones.
+        if entry.decoration_notes.len() >= MAX_LOGS {
+            entry.decoration_notes.clear();
+        }
+        if entry.decoration_notes.insert((decorator.to_owned(), text.clone())) {
+            self.push_log(ext, level, format!("{decorator}: {text}"));
+            cx.notify();
+        }
+    }
+
+    fn decorations_changed(&self, ext: &str, cx: &mut Context<Self>) {
+        if self.exts.get(ext).is_some_and(ExtEntry::may_decorate) {
+            cx.emit(ExtHostEvent::DecorationsChanged);
+        }
     }
 
     /// Takes which file is in front and in which folder, and tells the extensions if it is another one.
@@ -966,8 +1171,7 @@ impl ExtHost {
     fn active_editor(&self) -> Value {
         let active = self.active_file.as_ref().filter(|(folder, _)| self.folder.as_ref() == Some(folder));
         active.map_or(Value::Null, |(_, path)| {
-            let language = Some(code_text::language(path)).filter(|language| *language != "text");
-            json!({ "path": path, "language": language })
+            json!({ "path": path, "language": language_of(path) })
         })
     }
 
@@ -1035,6 +1239,7 @@ impl ExtHost {
         entry.run_gen += 1;
         entry.retry = None;
         entry.start_seq = self.log_seq;
+        entry.decoration_notes.clear();
         let run_gen = entry.run_gen;
         let main = entry.contrib.code.main.clone();
         let ext_id = ext.to_owned();
@@ -1057,11 +1262,157 @@ impl ExtHost {
                         pending.done.send(Err(error.clone()));
                     }
                     this.log_failure(&ext_id, error);
+                    this.decorations_changed(&ext_id, cx);
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    // ---- settings ----
+
+    /// The settings of an enabled extension, as its manifest lists them.
+    pub fn setting_specs(&self, ext: &str) -> &[SettingSpec] {
+        self.exts.get(ext).map_or(&[], |entry| &entry.contrib.settings)
+    }
+
+    /// What a setting is now, or will be once it is saved. Nothing until the values were read.
+    pub fn setting(&self, ext: &str, id: &str) -> Option<&Value> {
+        let settings = self.settings.get(ext)?;
+        let saved = settings.values.as_ref()?.get(id);
+        let new = settings.saves.get(id).and_then(|save| save.next.as_ref().or(save.sent.as_ref()));
+        new.map(|new| &new.value).or(saved)
+    }
+
+    /// Why the values couldn't be read.
+    pub fn settings_error(&self, ext: &str) -> Option<&str> {
+        self.settings.get(ext)?.error.as_deref()
+    }
+
+    /// Reads the values, unless they are known. After a failure it tries again.
+    pub fn load_settings(&mut self, ext: &str, cx: &mut Context<Self>) {
+        if self.exts.contains_key(ext) && !self.settings.get(ext).is_some_and(|settings| settings.loading || settings.values.is_some()) {
+            self.read_settings(ext, cx);
+        }
+    }
+
+    fn read_settings(&mut self, ext: &str, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        let settings = self.settings.entry(ext.to_owned()).or_default();
+        settings.loading = true;
+        settings.read += 1;
+        let (read, ext, reply) = (settings.read, ext.to_owned(), api.settings(ext));
+        cx.spawn(async move |this, cx| {
+            let result = reply.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(settings) = this.settings.get_mut(&ext).filter(|settings| settings.read == read) else { return };
+                settings.loading = false;
+                settings.error = None;
+                match result {
+                    Ok(values) => settings.values = Some(values),
+                    Err(error) => settings.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Another version may have other settings: those known stay as far as they fit, until all are read again.
+    fn settings_updated(&mut self, ext: &str, cx: &mut Context<Self>) {
+        let (Some(entry), Some(settings)) = (self.exts.get(ext), self.settings.get_mut(ext)) else { return };
+        if let Some(values) = &mut settings.values {
+            *values = resolve(&entry.contrib.settings, values);
+        }
+        self.read_settings(ext, cx);
+    }
+
+    /// Changes a setting, `None` to its default. One is saved at a time, and of those that came meanwhile only the last.
+    /// It goes on when the page is closed.
+    pub fn set_setting(&mut self, ext: &str, id: &str, value: Option<Value>, cx: &mut Context<Self>) {
+        let Some(spec) = self.setting_specs(ext).iter().find(|spec| spec.id == id) else { return };
+        let next = Some(NewValue { value: value.clone().unwrap_or_else(|| spec.default()), send: value });
+        let saves = &mut self.settings.entry(ext.to_owned()).or_default().saves;
+        cx.notify();
+        if let Some(save) = saves.get_mut(id) {
+            save.next = next;
+            return;
+        }
+        saves.insert(id.to_owned(), Save { next, ..Save::default() });
+        let (ext, id) = (ext.to_owned(), id.to_owned());
+        cx.spawn(async move |this, cx| {
+            while let Ok(Some(reply)) = this.update(cx, |this, _| this.send_setting(&ext, &id)) {
+                let gap = cx.background_executor().timer(SETTING_GAP);
+                let result = reply.await;
+                if this.update(cx, |this, cx| this.setting_saved(&ext, &id, result, cx)).is_err() {
+                    return;
+                }
+                gap.await;
+            }
+        })
+        .detach();
+    }
+
+    /// Sends the newest value of a setting, or ends its saving if there is none.
+    fn send_setting(&mut self, ext: &str, id: &str) -> Option<Reply<Result<(), String>>> {
+        let saves = &mut self.settings.get_mut(ext)?.saves;
+        let save = saves.get_mut(id)?;
+        let Some(new) = save.next.take() else {
+            saves.remove(id);
+            return None;
+        };
+        let reply = match &self.api {
+            Some(api) => api.set_setting(ext, id, new.send.clone()),
+            None => Box::pin(std::future::ready(Err(t!("The extension host isn't connected.").to_owned()))),
+        };
+        save.told = false;
+        save.sent = Some(new);
+        Some(reply)
+    }
+
+    fn setting_saved(&mut self, ext: &str, id: &str, result: Result<(), String>, cx: &mut Context<Self>) {
+        let Some(settings) = self.settings.get_mut(ext) else { return };
+        let Some(save) = settings.saves.get_mut(id) else { return };
+        let (sent, told, newer) = (save.sent.take(), save.told, save.next.is_some());
+        match result {
+            Ok(()) => {
+                // The event with it can come later. Until then it would look like the old value.
+                if let (Some(sent), Some(values), false) = (sent, &mut settings.values, told) {
+                    values.insert(id.to_owned(), sent.value);
+                }
+            }
+            Err(error) => {
+                if !newer && let Some(spec) = self.setting_specs(ext).iter().find(|spec| spec.id == id) {
+                    let title = baton_i18n::data_text("extension", &spec.title);
+                    let text = t!("Couldn't save “{title}”: {error}", title, error);
+                    cx.emit(ExtHostEvent::Toast { text, tone: Tone::Danger });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The user or the script changed a setting. What it shows may depend on that, so that it is asked for all of it.
+    fn settings_changed(&mut self, ext: &str, values: Map<String, Value>, cx: &mut Context<Self>) {
+        let Some(entry) = self.exts.get_mut(ext) else { return };
+        for spec in &entry.contrib.decorations {
+            *entry.refreshes.entry(spec.id.clone()).or_default() += 1;
+        }
+        let views: Vec<String> = entry.contrib.views.iter().map(|view| view.id.clone()).collect();
+        let settings = self.settings.entry(ext.to_owned()).or_default();
+        for (id, save) in &mut settings.saves {
+            save.told |= save.sent.as_ref().is_some_and(|sent| values.get(id) == Some(&sent.value));
+        }
+        settings.values = Some(values);
+        settings.error = None;
+        settings.loading = false;
+        settings.read += 1;
+        for view in views {
+            self.refresh_view(ext, &view, None, cx);
+        }
+        self.decorations_changed(ext, cx);
+        cx.notify();
     }
 
     /// Requests a page from its extension, applying visibility, lazy-start, in-flight+waiting=1, and 100 ms throttle.
@@ -1405,6 +1756,7 @@ impl ExtHost {
                 for key in visible {
                     self.request_page(key, false, cx);
                 }
+                self.decorations_changed(&ext, cx);
                 cx.notify();
             }
             ExtEvent::Stopped { ext, error } => {
@@ -1448,6 +1800,7 @@ impl ExtHost {
                 }
                 self.log_failure(&ext, msg);
                 self.cancel_dialogs_for(Some(&ext), t!("The extension stopped."), cx);
+                self.decorations_changed(&ext, cx);
                 cx.notify();
             }
             ExtEvent::Request { id, ext, method, params } => {
@@ -1464,6 +1817,7 @@ impl ExtHost {
                     cx.notify();
                 }
             }
+            ExtEvent::Settings { ext, values } => self.settings_changed(&ext, values, cx),
             ExtEvent::Log { ext, level, text } => {
                 self.push_log(&ext, level, text);
                 cx.notify();
@@ -1592,6 +1946,29 @@ impl ExtHost {
                     return;
                 }
                 self.refresh_view(&ext, &p.view, p.key.as_deref(), cx);
+                self.reply_once(id, Ok(Value::Null));
+            }
+            "editor.decorations.refresh" => {
+                #[derive(Deserialize)]
+                struct Params {
+                    #[serde(default)]
+                    id: Option<String>,
+                }
+                let Ok(p) = serde_json::from_value::<Params>(params) else {
+                    self.reply_once(id, Err(t!("The arguments of editor.decorations.refresh aren't valid.").into()));
+                    return;
+                };
+                let Some(entry) = self.exts.get_mut(&ext) else { return };
+                let all = entry.contrib.decorations.iter().map(|spec| &spec.id);
+                let asked: Vec<String> = all.filter(|one| p.id.as_ref().is_none_or(|id| id == *one)).cloned().collect();
+                if asked.is_empty() && p.id.is_some() {
+                    self.reply_once(id, Err(t!("These decorations don't belong to this extension.").into()));
+                    return;
+                }
+                for one in asked {
+                    *entry.refreshes.entry(one).or_default() += 1;
+                }
+                self.decorations_changed(&ext, cx);
                 self.reply_once(id, Ok(Value::Null));
             }
             "views.open" => {
@@ -1923,6 +2300,11 @@ fn is_own_server(url: &Url, ports: &[u16]) -> bool {
     url.scheme() == "http"
         && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
         && url.port().is_some_and(|port| ports.contains(&port))
+}
+
+/// As scripts are told; none for plain text.
+fn language_of(path: &str) -> Option<&'static str> {
+    Some(code_text::language(path)).filter(|language| *language != "text")
 }
 
 fn parse_tone(raw: Option<&str>) -> Tone {

@@ -9,7 +9,7 @@ Thanks for helping! Issues and pull requests are fine in English or Korean. 한�
 | Bugs and ideas for the app | [Issues](https://github.com/Baton-IDE/Baton/issues) here |
 | Themes, file icons, languages, language servers | [Baton-IDE/extensions](https://github.com/Baton-IDE/extensions) |
 | Translations of the app | A language pack in [Baton-IDE/extensions](https://github.com/Baton-IDE/extensions); see [Translating Baton](native/locales/README.md) |
-| Your own extension with code | See the [extension guide](native/crates/ext/GUIDE.md) (Korean). You can load it from a folder; the public registry doesn't take extensions with code yet |
+| Your own extension with code | See the [extension guide](native/crates/ext/GUIDE.md). You can load it from a folder; the public registry doesn't take extensions with code yet |
 
 **Bugs**: tell us your system, the Baton version (**Settings → About**), the agent, what you did, and what happened. Remove tokens, account names and private code from logs and screenshots.
 

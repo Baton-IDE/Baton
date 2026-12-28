@@ -44,6 +44,7 @@ mod ext_table;
 mod ext_view;
 mod extension_page;
 mod extension_dev;
+mod extension_settings;
 mod extensions_panel;
 mod extensions_store;
 mod file_icons;

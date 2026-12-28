@@ -7,14 +7,16 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use baton_ext::decorations::{self, DecoratedFile, Decoration};
 use baton_ext::manifest::{Contributions, Place};
 use baton_ext::page::{
     Align, Banner, Body, Button, CheckField, Choice, Code, Column, Direction, Field, Form, Invoke, OpenView, Page, Row,
     Section, SelectField, Split, Table, TableRow, Target, TextField, Tone,
 };
 use baton_ext::protocol::{Call, Folder, ToApp, ToHost};
+use baton_ext::settings;
 use baton_ext::template;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 /// The helper process with one extension, and a stand-in for Baton that answers what it asks.
 struct Host {
@@ -31,6 +33,10 @@ struct Host {
 
 impl Host {
     fn start(script: &str) -> Self {
+        Self::start_with(script, Map::new())
+    }
+
+    fn start_with(script: &str, settings: Map<String, Value>) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_baton-ext-host"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -47,7 +53,7 @@ impl Host {
         let (storage, asked) = (HashMap::new(), Vec::new());
         let mut host = Self { child, stdin, messages, calls: 0, storage, typed: Value::Null, asked };
         let folder = Some(Folder { name: "my-app".into() });
-        host.send(&ToHost::Start { ext: "one".into(), script: script.into(), folder });
+        host.send(&ToHost::Start { ext: "one".into(), script: script.into(), folder, settings });
         assert_eq!(host.next(), ToApp::Started { ext: "one".into() });
         host
     }
@@ -400,4 +406,39 @@ fn the_example_does_what_it_shows() {
     assert!(matches!(host.view("notes", "", Value::Null).body, Body::Message { .. }));
     let tab = host.view(&open.view, &open.key, open.params.clone());
     assert!(matches!(tab.body, Body::Message { .. }));
+}
+
+#[test]
+fn indent_rainbow_colors_each_level_until_it_is_turned_off() {
+    let manifest: Value = serde_json::from_str(include_str!("../examples/indent-rainbow/extension.json")).unwrap();
+    let found = Contributions::read(manifest["contributes"].as_object().unwrap()).unwrap().unwrap();
+    assert_eq!((found.decorations[0].id.as_str(), found.commands[0].id.as_str()), ("indent", "toggle"));
+    assert!(found.code.permissions.editor_active && !found.code.permissions.files_read.is_empty());
+
+    let mut settings = settings::resolve(&found.settings, &Map::new());
+    let mut host = Host::start_with(include_str!("../examples/indent-rainbow/main.js"), settings.clone());
+    let text = "\t\ta\n    b\n  \tc\n   d";
+    let file = DecoratedFile { path: "a.txt".into(), language: None, text: text.into(), tab_size: 4, insert_spaces: false };
+    let decorate = Call::Decorate { decorator: "indent".into(), file };
+    let toggle = Invoke { command: "toggle".into(), args: Value::Null };
+
+    let colored = host.call(decorate.clone());
+    let places = |line: u64| -> Vec<_> {
+        let of_line = colored.as_array().unwrap().iter().filter(|one| one["line"] == line);
+        of_line.map(|one| (one["start"].as_u64().unwrap(), one["end"].as_u64().unwrap())).collect()
+    };
+    assert_eq!([places(1), places(2), places(3), places(4)], [vec![(0, 1), (1, 2)], vec![(0, 4)], vec![(0, 3)], vec![]]);
+    // As the window reads it.
+    let (read, more): (Vec<Decoration>, bool) = decorations::read(colored.clone(), text).unwrap();
+    assert_eq!((read.len(), more), (4, false));
+    assert!(read[0].light != read[1].light && read[0].dark != read[1].dark);
+    assert_eq!((read[0].light, read[0].dark), (read[2].light, read[2].dark));
+
+    for on in [false, true] {
+        host.command(&toggle);
+        assert_eq!(std::mem::take(&mut host.asked), [("settings.set".into(), json!({ "id": "on", "value": on }))]);
+        settings.insert("on".into(), on.into());
+        host.send(&ToHost::Event { ext: "one".into(), name: "settings.changed".into(), data: settings.clone().into() });
+        assert_eq!(host.call(decorate.clone()), if on { colored.clone() } else { Value::Null });
+    }
 }

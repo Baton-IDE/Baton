@@ -13,12 +13,19 @@ pub const MAX_LINE: usize = 8 * 1024 * 1024;
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ToHost {
     /// Runs the script in an engine of its own. Starting one that runs restarts it.
-    Start { ext: String, script: String, folder: Option<Folder> },
+    /// `settings`: the value of every one in `contributes.settings`.
+    Start {
+        ext: String,
+        script: String,
+        folder: Option<Folder>,
+        #[serde(default)]
+        settings: Map<String, Value>,
+    },
     Stop { ext: String },
     /// Another folder was opened, or none.
     Folder { ext: String, folder: Option<Folder> },
     /// Something happened that the extension may know of: `files.changed` (no data), `editor.changed` (what
-    /// `editor.active` answers) or `server.request` (a request to a web server of its own). Baton checks the permission before sending it.
+    /// `editor.active` answers), `settings.changed` (the value of every setting) or `server.request` (a request to a web server of its own). Baton checks the permission before sending it.
     Event { ext: String, name: String, data: Value },
     /// Answered by [`ToApp::Reply`] with the same id.
     Call { id: u64, ext: String, call: Call },
@@ -44,6 +51,9 @@ pub enum Call {
         #[serde(default)]
         values: Map<String, Value>,
     },
+    /// What to paint in a file that is shown; the reply is a list of [`crate::decorations::Decoration`].
+    /// `file`: [`crate::decorations::DecoratedFile`].
+    Decorate { decorator: String, file: crate::decorations::DecoratedFile },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
