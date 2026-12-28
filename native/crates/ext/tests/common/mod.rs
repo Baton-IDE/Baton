@@ -34,7 +34,7 @@ impl Host {
         let script = format!("baton.commands.on('run', async (arg) => {{\n{body}\n}});");
         host.send(&ToHost::Start { ext: "web".into(), script, folder: None, settings: Default::default() });
         assert_eq!(host.next(), ToApp::Started { ext: "web".into() });
-        let call = Call::Command { command: "run".into(), args: Value::Null, values: Default::default() };
+        let call = Call::Command { command: "run".into(), args: Value::Null, values: Default::default(), selections: Default::default() };
         host.send(&ToHost::Call { id: 1, ext: "web".into(), call });
         host
     }

@@ -43,6 +43,8 @@ pub struct FakeExtApi {
     replies: RefCell<Vec<(u64, Result<Value, String>)>>,
     answers: RefCell<Vec<(u64, Answer)>>,
     events: RefCell<Vec<(String, Value)>>,
+    /// The tabs the user closed, by extension.
+    closed: RefCell<Vec<(String, Value)>>,
     /// What [`ExtHostApi::settings`] gives.
     pub values: RefCell<Map<String, Value>>,
     pub setting_reads: Cell<usize>,
@@ -67,8 +69,8 @@ impl FakeExtApi {
     pub fn commands(&self) -> Vec<(String, Value, Value)> {
         let calls = self.calls.borrow();
         let command = |call: &CallRecord| match &call.1 {
-            Call::Command { command, args, values } => Some((command.clone(), args.clone(), values.clone().into())),
-            Call::View { .. } | Call::Decorate { .. } => None,
+            Call::Command { command, args, values, .. } => Some((command.clone(), args.clone(), values.clone().into())),
+            Call::View { .. } | Call::Decorate { .. } | Call::Complete { .. } => None,
         };
         calls.iter().filter_map(command).collect()
     }
@@ -81,6 +83,26 @@ impl FakeExtApi {
             _ => None,
         };
         calls.iter().enumerate().filter_map(one).collect()
+    }
+
+    /// What was asked to complete a code: the number of the call, the completer and the code.
+    pub fn completed(&self) -> Vec<(usize, String, CompletedCode)> {
+        let calls = self.calls.borrow();
+        let one = |(at, call): (usize, &CallRecord)| match &call.1 {
+            Call::Complete { completer, code } => Some((at, completer.clone(), code.clone())),
+            _ => None,
+        };
+        calls.iter().enumerate().filter_map(one).collect()
+    }
+
+    /// What was selected in the page's codes for each command.
+    pub fn selections(&self) -> Vec<Value> {
+        let calls = self.calls.borrow();
+        let one = |call: &CallRecord| match &call.1 {
+            Call::Command { selections, .. } => Some(json!(selections)),
+            _ => None,
+        };
+        calls.iter().filter_map(one).collect()
     }
 
     pub fn resolve_call(&self, index: usize, result: Result<Value, String>) {
@@ -149,6 +171,10 @@ impl ExtHostApi for FakeExtApi {
 
     fn event(&self, name: &str, data: Value) {
         self.events.borrow_mut().push((name.to_owned(), data));
+    }
+
+    fn view_closed(&self, ext: &str, data: Value) {
+        self.closed.borrow_mut().push((ext.to_owned(), data));
     }
 
     fn settings(&self, _: &str) -> Reply<Result<Map<String, Value>, String>> {
@@ -756,6 +782,80 @@ fn tab_identity_title_precedence_and_commands_in_palette(cx: &mut TestAppContext
     let logs = host.read_with(cx, |h, _| h.logs("todo-ext"));
     assert_eq!(logs.len(), MAX_LOGS);
     assert_eq!(logs.last().unwrap().text, format!("line {}", MAX_LOGS + 24));
+}
+
+#[gpui::test]
+fn a_tab_the_user_closes_is_told_once_to_an_extension_that_runs(cx: &mut TestAppContext) {
+    use crate::panes::{Item, Zone};
+    let h = setup(Some("/ws"), vec![todo_ext(true)], cx);
+    h.frame.update(cx, |frame, cx| frame.store.update(cx, |store, _| store.state.workspaces.push("/other".into())));
+    let open = |key: &str, cx: &mut TestAppContext| {
+        let view = OpenView { view: "detail".into(), key: key.into(), title: None, params: json!({ "of": key }) };
+        h.host.update(cx, |host, cx| host.open_own_view("todo-ext", view, cx).unwrap());
+        cx.run_until_parked();
+    };
+    let tab = |key: &str| Doc::ext_view("todo-ext", "detail", key);
+    let close = |key: &str, cx: &mut TestAppContext| {
+        h.frame.update(cx, |frame, cx| frame.code.update(cx, |code, cx| code.close(&tab(key), cx)));
+        cx.run_until_parked();
+    };
+    let told = || h.api.closed.take();
+
+    open("early", cx);
+    close("early", cx);
+    assert!(told().is_empty(), "it doesn't run");
+
+    for key in ["a", "b", "c", "d"] {
+        open(key, cx);
+    }
+    let a = PageKey::tab("todo-ext", "detail", "a");
+    h.host.update(cx, |host, cx| host.set_visible([a.clone()].into(), cx));
+    started(&h, cx);
+    h.api.resolve_call(0, Ok(json!({ "body": { "type": "code", "id": "q", "text": "" } })));
+    cx.run_until_parked();
+    h.host.update(cx, |host, _| host.set_value(&a, "q", "select 1".into()));
+
+    // Another place for the tab, and the same one in another folder.
+    h.frame.update(cx, |frame, cx| {
+        frame.set_wide(true, cx);
+        frame.set_pane_size(gpui::size(gpui::px(1200.), gpui::px(800.)), cx);
+        let group = frame.layout().unwrap().group_of(&Item::Doc(tab("a"))).unwrap();
+        assert!(frame.split_item(group, &Item::Doc(tab("a")), Zone::Right, cx));
+        assert_ne!(frame.layout().unwrap().group_of(&Item::Doc(tab("a"))), Some(group));
+        assert!(frame.drop_tab(&Item::Doc(tab("a")), group, Zone::Center, cx));
+    });
+    cx.run_until_parked();
+    h.frame.update(cx, |frame, cx| frame.select_folder("/other".into(), cx));
+    cx.run_until_parked();
+    open("a", cx);
+    assert!(told().is_empty());
+    close("a", cx);
+    assert!(told().is_empty(), "it is still open in the first folder");
+    h.clock.advance(REFRESH_MIN_GAP);
+    h.frame.update(cx, |frame, cx| frame.select_folder("/ws".into(), cx));
+    cx.run_until_parked();
+    let page = json!({ "body": { "type": "code", "id": "q", "text": "" } });
+    let call = h.api.call_count() - 1;
+    h.api.resolve_call(call, Ok(page));
+    cx.run_until_parked();
+    h.host.update(cx, |host, _| host.set_value(&a, "q", "select 2".into()));
+
+    close("a", cx);
+    let closed = |key: &str, values: Value| ("todo-ext".to_owned(), json!({ "view": "detail", "key": key, "params": { "of": key }, "values": values }));
+    assert_eq!(told(), [closed("a", json!({ "q": "select 2" }))]);
+    assert!(h.host.read_with(cx, |host, _| host.page("todo-ext", "detail", "a").page.is_none()));
+    close("a", cx);
+    assert!(told().is_empty());
+
+    // Several at once.
+    h.frame.update(cx, |frame, cx| frame.close_docs_now("/ws", None, &[tab("b"), tab("c")], None, cx));
+    cx.run_until_parked();
+    assert_eq!(told(), [closed("b", json!({})), closed("c", json!({}))]);
+
+    // One that goes with its extension wasn't closed by the user.
+    save(&h, todo_ext(false), cx);
+    assert!(h.frame.read_with(cx, |frame, cx| frame.code.read(cx).docs().is_empty()));
+    assert!(told().is_empty());
 }
 
 #[gpui::test]

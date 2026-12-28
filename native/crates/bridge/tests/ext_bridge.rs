@@ -43,6 +43,7 @@ fn main() {
         test_files_and_events_with_permission().await;
         test_language_of_the_helper().await;
         test_settings_of_a_script().await;
+        test_completion_and_closed_tabs().await;
     });
 
     let _ = std::fs::remove_file(pid_file_path());
@@ -156,7 +157,7 @@ async fn test_files_and_events_with_permission() {
 
     let (ext, _rx) = backend.extensions();
     ext.start("perm".into(), "main.js".into(), Some(folder.to_string_lossy().into_owned())).await.unwrap();
-    let command = |name: &str| Call::Command { command: name.into(), args: json!(null), values: Default::default() };
+    let command = |name: &str| Call::Command { command: name.into(), args: json!(null), values: Default::default(), selections: Default::default() };
     let got = ext.call("perm", command("files")).await.unwrap();
     assert_eq!((&got["count"], &got["same"]), (&json!(300), &json!(true)));
     assert_eq!(got["hits"], json!([{ "path": "src/7.txt", "line": 1, "text": "TODO src/7.txt" }]));
@@ -193,7 +194,7 @@ async fn test_language_of_the_helper() {
         let (ext, _rx) = backend.extensions();
         ext.set_language_pack(pack.clone());
         ext.start("lang".into(), "main.js".into(), None).await.unwrap();
-        let run = Call::Command { command: "run".into(), args: json!(null), values: Default::default() };
+        let run = Call::Command { command: "run".into(), args: json!(null), values: Default::default(), selections: Default::default() };
         assert_eq!(ext.call("lang", run).await.unwrap(), json!(language), "{file:?}");
         backend.shutdown();
     }
@@ -221,7 +222,7 @@ async fn test_settings_of_a_script() {
 
     let (backend, _events) = Backend::start(dirs, "0.3.4").unwrap();
     let (ext, rx) = backend.extensions();
-    let run = || ext.call("set", Call::Command { command: "run".into(), args: json!(null), values: Default::default() });
+    let run = || ext.call("set", Call::Command { command: "run".into(), args: json!(null), values: Default::default(), selections: Default::default() });
     ext.start("set".into(), "main.js".into(), None).await.unwrap();
     assert_eq!(run().await.unwrap(), json!([4, "changed", 5, "“Size” can't have this value.", []]));
     let mut events = [recv_event(&rx).await, recv_event(&rx).await];
@@ -235,6 +236,50 @@ async fn test_settings_of_a_script() {
     ext.start("set".into(), "main.js".into(), None).await.unwrap();
     assert_eq!(run().await.unwrap()[0], 6);
     backend.shutdown();
+}
+
+async fn test_completion_and_closed_tabs() {
+    let tmp = TempDir::new("closed");
+    let dirs = tmp.dirs();
+    let script = r#"
+        const closed = [];
+        baton.views.onClose((tab, context) => closed.push([tab, context]));
+        baton.views.complete("sql", (code) => [code.text.slice(0, code.offset), { label: code.key, kind: "table" }]);
+        baton.commands.on("run", () => closed);
+    "#;
+    install_code_ext(&dirs.data, "tabs", script);
+    install_code_ext(&dirs.data, "idle", script);
+
+    let (backend, _events) = Backend::start(dirs, "0.3.7").unwrap();
+    let (ext, rx) = backend.extensions();
+    let run = |id: &'static str| ext.call(id, Call::Command { command: "run".into(), args: json!(null), values: Default::default(), selections: Default::default() });
+    let data = json!({ "view": "main", "key": "k", "params": { "table": "users" }, "values": { "sql": "select 1" } });
+
+    // Nothing is started to be told, not even the helper.
+    let _ = std::fs::remove_file(pid_file_path());
+    ext.view_closed("tabs", data.clone());
+    ext.view_closed("missing", data.clone());
+    assert!(run("tabs").await.is_err());
+    assert!(!pid_file_path().exists());
+
+    ext.start("tabs".into(), "main.js".into(), None).await.unwrap();
+    assert_eq!(recv_event(&rx).await, ExtEvent::Started { ext: "tabs".into() });
+    // What was closed before it ran is not kept for it.
+    assert_eq!(run("tabs").await.unwrap(), json!([]));
+
+    ext.view_closed("idle", data.clone());
+    ext.view_closed("tabs", data);
+    let told = json!([{ "view": "main", "key": "k", "params": { "table": "users" } }, { "values": { "sql": "select 1" } }]);
+    assert_eq!(run("tabs").await.unwrap(), json!([told]));
+    assert!(run("idle").await.is_err());
+
+    let code = json!({ "view": "main", "key": "k", "params": null, "id": "q", "text": "가 se", "offset": 4 });
+    let complete = Call::Complete { completer: "sql".into(), code: serde_json::from_value(code).unwrap() };
+    assert_eq!(ext.call("tabs", complete).await.unwrap(), json!(["가 se", { "label": "k", "kind": "table" }]));
+
+    // No other event: the one that does not run was never started.
+    backend.shutdown();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap(), None);
 }
 
 async fn recv_event(rx: &baton_bridge::ExtReceiver) -> ExtEvent {
@@ -287,7 +332,7 @@ async fn test_storage_ui_and_disabled_refusal() {
 
     // Storage round-trips are handled in the bridge and NEVER appear on ExtReceiver.
     let res = ext
-        .call("ext-one", Call::Command { command: "storageTest".into(), args: json!(null), values: Default::default() })
+        .call("ext-one", Call::Command { command: "storageTest".into(), args: json!(null), values: Default::default(), selections: Default::default() })
         .await
         .unwrap();
     assert_eq!(res["gval"], json!({ "v": 1 }));
@@ -299,13 +344,13 @@ async fn test_storage_ui_and_disabled_refusal() {
     // Clearing folder updates workspace.name and makes workspace storage fail cleanly.
     ext.set_folder(None);
     let err_res = ext
-        .call("ext-one", Call::Command { command: "noFolderStorage".into(), args: json!(null), values: Default::default() })
+        .call("ext-one", Call::Command { command: "noFolderStorage".into(), args: json!(null), values: Default::default(), selections: Default::default() })
         .await
         .unwrap();
     assert!(err_res.as_str().unwrap().starts_with("err:"), "got {err_res}");
 
     // Window request (`ui.confirm`) arrives on ExtReceiver and resolves when replied.
-    let call_fut = ext.call("ext-one", Call::Command { command: "askUi".into(), args: json!(null), values: Default::default() });
+    let call_fut = ext.call("ext-one", Call::Command { command: "askUi".into(), args: json!(null), values: Default::default(), selections: Default::default() });
     let ext_clone = ext.clone();
     let rx_clone = rx.clone();
     let responder = tokio::spawn(async move {
@@ -356,7 +401,7 @@ async fn test_process_killed_emits_stopped_and_restarts() {
     let first_pid: u32 = pid_text.trim().parse().unwrap();
 
     // Start an in-flight call so we verify pending calls fail when the process dies.
-    let pending_call = ext.call("ext-live", Call::Command { command: "waitForever".into(), args: json!(null), values: Default::default() });
+    let pending_call = ext.call("ext-live", Call::Command { command: "waitForever".into(), args: json!(null), values: Default::default(), selections: Default::default() });
     // Wait until the request arrives so we know the call reached the helper.
     assert!(matches!(recv_event(&rx).await, ExtEvent::Request { method, .. } if method == "ui.input"));
 
@@ -381,7 +426,7 @@ async fn test_process_killed_emits_stopped_and_restarts() {
     assert_ne!(first_pid, second_pid, "expected a new helper process");
 
     let pong = ext
-        .call("ext-live", Call::Command { command: "ping".into(), args: json!(null), values: Default::default() })
+        .call("ext-live", Call::Command { command: "ping".into(), args: json!(null), values: Default::default(), selections: Default::default() })
         .await
         .unwrap();
     assert_eq!(pong, json!("pong"));

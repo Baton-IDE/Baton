@@ -319,6 +319,16 @@ impl Frame {
                     CodeEvent::DiskChanged { folder } if this.folder.as_ref() == Some(folder) => {
                         this.ext_host.read(cx).files_changed();
                     }
+                    CodeEvent::Closed(docs) => {
+                        for doc in docs {
+                            // The page is the same one in every folder.
+                            if let DocKind::ExtView { ext, view, key } = &doc.kind
+                                && !this.code.read(cx).all().any(|(_, open)| open.doc == *doc)
+                            {
+                                this.ext_host.update(cx, |host, _| host.close_tab(ext, view, key));
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }),
@@ -1403,11 +1413,6 @@ impl Frame {
     ) {
         if docs.is_empty() {
             return;
-        }
-        for doc in docs {
-            if let DocKind::ExtView { ext, view, key } = &doc.kind {
-                self.ext_host.update(cx, |host, _| host.close_tab(ext, view, key));
-            }
         }
         let closed_group_front = group
             .and_then(|id| self.layout()?.front_of(id))

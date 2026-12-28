@@ -5,7 +5,7 @@
 설명 파일 하나와 JavaScript 파일 하나로 Baton에 화면과 명령을 더할 수 있어요. 이 안내서는 Baton의 코드를 본 적이 없어도 따라 할 수 있게 썼어요.
 전체 타입과 설명은 새 확장 폴더에 함께 들어 있는 [`baton.d.ts`](types/baton.d.ts)에 있어요.
 
-> 아직 만드는 중인 기능이라 형식이 바뀔 수 있어요. 만든 확장을 Baton의 확장 목록에 올리는 방법은 아직 없어요. 지금은 내 컴퓨터의 폴더에서 불러와 써요.
+> 아직 만드는 중인 기능이라 형식이 바뀔 수 있어요. 만드는 동안에는 내 컴퓨터의 폴더에서 불러와 써요. 다른 사람과 나누려면 [배포하기](#다른-사람에게-배포하기)를 보세요.
 
 ## 무엇을 더할 수 있나요
 
@@ -358,6 +358,52 @@ baton.views.provide("main", () => ({
 baton.commands.on("run", (args, { values }) => console.log(values.sql));
 ```
 
+#### 적는 동안 자동 완성
+
+`id`가 있는 `code`는 이어서 적을 말을 추천할 수 있어요. `complete`를 적고, 같은 `id`로 `baton.views.complete`에 함수를 등록하세요.
+Baton 0.3.7부터 되니 [`extension.json`](#extensionjson)에 `"baton": "0.3.7"`을 적으세요.
+
+```js
+const tables = ["users", "orders"];
+baton.views.provide("main", () => ({
+  body: { type: "code", id: "sql", language: "sql", text: "select * from ", complete: { id: "names" } },
+}));
+baton.views.complete("names", () => tables.map((label) => ({ label, kind: "table" })));
+```
+
+- Baton은 단어를 적기 시작할 때(숫자는 빼고)와 `Ctrl+Space`(macOS는 `⌥Esc`도)를 누를 때 물어요. `complete: { id: "names", triggers: ["."] }`처럼 `triggers`에 적은 글자를 쳐도 물어요.
+- 함수는 `{ view, key, params, id, text, offset }`을 받아요. `text`는 전체 글이고, `text.slice(0, offset)`이 커서 앞의 글이에요. 사이드바에서는 `key`가 `""`예요.
+- 적은 단어로 시작하는 것만이 아니라 **그 자리에 올 수 있는 것을 모두** 돌려주세요. 단어를 이어 적는 동안에는 다시 묻지 않고 Baton이 목록을 걸러요.
+- `null`이나 빈 목록이면 아무것도 추천하지 않아요. 한 번에 5,000개까지예요.
+- 목록이 빨리 나와야 하니, 데이터베이스의 테이블처럼 가져오는 데 오래 걸리는 것은 매번 서버에 묻지 말고 메모리에 두세요. 커서가 다른 곳으로 간 뒤에 온 답은 보이지 않아요.
+
+하나하나는 글이거나 아래 항목을 가진 객체예요. 글은 `label`만 있는 객체와 같아요.
+
+| 항목 | 뜻 |
+| --- | --- |
+| `label` | 보이는 이름이에요. 사용자가 적는 말과 비교해요. |
+| `kind` | 무엇인지 정해요. `text`(기본), `keyword`, `function`, `variable`, `value`, `type`, `schema`, `table`, `column` 중 하나예요. `detail`이 없으면 이름 옆에 보여요. |
+| `detail` | 열의 타입처럼, 이름 옆에 흐리게 보여요. |
+| `info` | 고른 것의 설명으로, 목록 옆에 마크다운으로 보여요. |
+| `insert` | 넣을 글이에요. 없으면 `label`이에요. |
+| `from` | 바꿀 글이 시작하는 `text` 안의 위치예요. 끝은 커서예요. 없으면 단어(글자, 숫자, `_`, `$`)의 시작이에요. |
+
+#### 커서와 선택
+
+명령은 두 번째 인자로 `values`와 함께 `selections`를 받아요. 그 화면의 `id` 있는 `code`마다 `{ start, end, cursor }`예요.
+JavaScript 문자열의 위치라서 `values[id].slice(start, end)`가 선택한 글이에요. 선택한 것이 없으면 `start`와 `end`가 같고, `cursor`는 `start`나 `end`예요.
+Baton 0.3.7부터 돼요.
+
+```js
+baton.commands.on("run", (args, { values, selections }) => {
+  const text = String(values.sql ?? "");
+  const at = selections.sql;
+  console.log(at && at.start < at.end ? text.slice(at.start, at.end) : text);
+});
+```
+
+한 번도 보인 적 없는 `code`는 들어 있지 않아요. 명령 팔레트나 `baton.commands.run`으로 실행하면 `selections`는 `{}`예요.
+
 ### 마크다운: `type: "markdown"`
 
 설명이나 도움말처럼 꾸민 글에 좋아요. 링크는 시스템 브라우저로 열리고, **이미지는 보이지 않아요.**
@@ -457,6 +503,19 @@ baton.views.provide("detail", ({ key, params }) => ({
 열린 탭은 Baton을 다시 켤 때 `params`와 함께 되살아나요. `params`가 64 KB를 넘는 탭은 되살아나지 않으니, 내용은 저장소에 두고 `id`만 넘기세요.
 `baton.views.refresh("detail")`은 그 화면의 탭을 모두, `refresh("detail", key)`는 탭 하나만 새로 그려요.
 
+#### 탭을 닫았을 때
+
+`baton.views.onClose`는 사용자가 탭 화면을 닫은 뒤에 함수를 불러요. 그 탭을 위해 연 연결을 닫을 때처럼 써요. Baton 0.3.7부터 돼요.
+
+```js
+baton.views.onClose(({ view, key }, { values }) => console.log("닫음", view, key, values));
+```
+
+- 첫 번째 인자는 탭의 `{ view, key, params }`예요. 두 번째 인자의 `values`에는 그 탭에 적은 값이 있어요.
+- 탭이 닫히는 것을 막을 수는 없어요.
+- Baton을 끌 때, 다른 폴더를 열 때, 확장이 실행 중이 아닐 때는 **부르지 않아요**. 그러니 무언가를 저장하는 일을 여기에 맡기지 마세요. 소켓은 확장이 멈추면 어차피 닫혀요.
+- 그만 듣고 싶으면 `onClose`가 돌려준 함수를 부르세요.
+
 ### 예제: 찾아보는 탭
 
 위의 것을 모은 예제예요. 위에는 찾을 말을 적는 `code`, 아래에는 결과 `table`이 있는 탭이에요. 여기서는 네트워크 없이 코드에 적어 둔
@@ -513,6 +572,125 @@ baton.commands.on("run", async (args, { values }) => {
 
 명령 팔레트에서 **과일 찾기 열기**를 실행하고, 위에 `노랑`을 적은 뒤 `⌘/Ctrl+Enter`를 눌러 보세요.
 
+### 예제: SQL 탭
+
+위에는 쿼리, 아래에는 결과가 있는 탭이에요. **실행**(또는 `⌘/Ctrl+Enter`)은 선택한 글을, 선택한 것이 없으면 전체를 실행해요. 적는 동안 키워드와 테이블을 추천하고,
+`users.` 뒤에서는 `users`의 열을 추천해요. 탭마다 연결이 하나씩 있고, 탭을 닫으면 닫혀요. `extension.json`:
+
+```json
+{
+  "id": "sql-tab",
+  "name": "SQL 탭",
+  "version": "0.1.0",
+  "baton": "0.3.7",
+  "contributes": {
+    "code": { "api": 1, "main": "main.js" },
+    "views": [{ "id": "query", "title": "SQL", "place": "tab" }],
+    "commands": [{ "id": "open", "title": "새 SQL 탭" }]
+  }
+}
+```
+
+`main.js`:
+
+```js
+/** @typedef {{ columns: string[], rows: string[][] }} Result */
+/** @typedef {{ run: (sql: string) => Promise<Result>, close: () => void }} Connection */
+
+// 진짜 데이터베이스라면 연결한 뒤에 테이블과 열을 한 번 읽어 여기에 두세요.
+/** @type {Record<string, Record<string, string>>} */
+const schema = {
+  users: { id: "integer", name: "text", email: "text" },
+  orders: { id: "integer", user_id: "integer", total: "numeric" },
+};
+const keywords = ["select", "from", "where", "join", "on", "group by", "order by", "limit"];
+
+/**
+ * 자리만 채운 가짜예요. 여기에 `baton.socket`으로 내 데이터베이스의 프로토콜을 구현하세요(`socket` 권한도 요청해야 해요).
+ * 무엇이 보내질지 볼 수 있게, 받은 쿼리를 그대로 돌려줘요.
+ * @returns {Promise<Connection>}
+ */
+async function connect() {
+  return {
+    run: async (sql) => ({ columns: ["받은 쿼리"], rows: [[sql]] }),
+    close: () => {}, // socket.close()
+  };
+}
+
+/** 탭의 key마다 하나예요. @type {Map<string, Promise<Connection>>} */
+const connections = new Map();
+/** @type {Map<string, Result>} */
+const results = new Map();
+
+/** @param {string} key */
+function connectionFor(key) {
+  let connection = connections.get(key);
+  if (!connection) {
+    connection = connect();
+    connections.set(key, connection);
+    connection.catch(() => connections.delete(key)); // 다음에 다시 시도해요.
+  }
+  return connection;
+}
+
+baton.commands.on("open", () => baton.views.open({ view: "query", key: String(Date.now()), title: "SQL" }));
+
+baton.views.provide("query", ({ key }) => {
+  const result = results.get(key);
+  const run = { command: "run", args: { key } };
+  return {
+    toolbar: [{ icon: "play", label: "실행", ...run }],
+    body: {
+      type: "split",
+      size: 0.4,
+      first: {
+        type: "code",
+        id: "sql",
+        language: "sql",
+        text: "select * from users;",
+        submit: run,
+        complete: { id: "sql", triggers: ["."] },
+      },
+      second: result
+        ? { type: "table", columns: result.columns.map((title) => ({ title })), rows: result.rows.map((cells) => ({ cells })) }
+        : { type: "message", text: "⌘/Ctrl+Enter를 누르면 쿼리를 실행해요." },
+    },
+  };
+});
+
+baton.views.complete("sql", ({ text, offset }) => {
+  // `users.`나 `users.na` 뒤에서는 그 테이블의 열만 추천해요.
+  const table = /(\w+)\.\w*$/.exec(text.slice(0, offset))?.[1];
+  if (table) {
+    return Object.entries(schema[table] ?? {}).map(([label, detail]) => ({ label, detail, kind: "column" }));
+  }
+  /** @type {Completion[]} */
+  const tables = Object.keys(schema).map((label) => ({ label, kind: "table" }));
+  /** @type {Completion[]} */
+  const words = keywords.map((label) => ({ label, kind: "keyword" }));
+  return [...tables, ...words];
+});
+
+baton.commands.on("run", async ({ key }, { values, selections }) => {
+  const text = String(values.sql ?? "");
+  const at = selections.sql;
+  const sql = at && at.start < at.end ? text.slice(at.start, at.end) : text;
+  if (!sql.trim()) return;
+  const connection = await connectionFor(key);
+  results.set(key, await connection.run(sql));
+  await baton.views.refresh("query", key);
+});
+
+baton.views.onClose(({ view, key }) => {
+  if (view !== "query") return;
+  connections.get(key)?.then((connection) => connection.close()).catch(() => {});
+  connections.delete(key);
+  results.delete(key);
+});
+```
+
+명령 팔레트에서 **새 SQL 탭**을 실행하고, 쿼리의 일부를 선택한 뒤 `⌘/Ctrl+Enter`를 눌러 보세요.
+
 ## 명령
 
 ```js
@@ -523,6 +701,7 @@ baton.commands.on("greet", (args) => baton.ui.toast(`안녕하세요, ${args?.na
 
 두 번째 인자의 `values`에는 명령을 실행한 화면의 [입력](#입력-양식-type-form)과 `id` 있는 [`code`](#코드-type-code)에 **지금 들어 있는 값**이
 `id`를 이름으로 와요. 명령 팔레트나 `baton.commands.run`으로 실행하면 `{}`예요. 그러니 값이 없을 때도 생각해 두세요.
+두 번째 인자에는 `code`에서 선택한 곳인 [`selections`](#커서와-선택)도 있어요.
 
 ```js
 baton.commands.on("save", (args, { values }) => console.log(args, values.name ?? "(화면 없이 실행)"));
@@ -1525,6 +1704,9 @@ baton.views.provide("main", () => ({ body: { type: "message", text: text.empty }
 | 양식의 입력(`row` 포함) / `buttons` / 선택 항목 | 100 / 6 / 1,000개 | 나머지가 빠져요 |
 | 입력의 글 | 100,000자, 보내는 한 줄 입력의 `value`는 1,000자 | 잘려요 |
 | `code`의 글(고쳐 적는 것 포함) / `markdown`의 글 | 1,000,000 / 200,000자 | 잘려요 |
+| 한 번에 추천하는 자동 완성 | 5,000개 | 나머지가 빠져요 |
+| 자동 완성의 `label`, `detail` / `insert`, `info` | 500 / 20,000자 | 잘려요 |
+| `code`의 `triggers` | 한 글자씩 20개 | 나머지는 빠져요 |
 | 표의 열 / 열 너비 | 100개 / 40~1,000픽셀 | 넘는 열과 칸은 빠지고, 너비는 맞춰요 |
 | `split` 안의 `split` | 세 겹 | 더 깊은 곳은 보이지 않아요 |
 | 화면 새로고침 | 0.1초에 한 번 | 모아서 한 번만 해요 |
@@ -1596,6 +1778,16 @@ Baton은 시작 파일 하나만 실행하고, `import`와 `require`로 다른 �
 - 브라우저에 있는 것 가운데 `fetch`, `URL`, `TextEncoder` 등은 [있고](#있는-것과-없는-것), `FormData`, `Blob`, `crypto`, `structuredClone`은 없어요.
 - `Intl`이 없어서 `toLocaleString("ko-KR")`이 한국어 형식으로 나오지 않아요. 날짜와 숫자는 직접 꾸미세요.
 - 파일 맨 바깥에서는 `await`를 쓸 수 없어요. 함수 안에서 쓰세요.
+
+## 다른 사람에게 배포하기
+
+Baton의 확장 목록은 [Baton-IDE/extensions](https://github.com/Baton-IDE/extensions) 저장소에서 와요. 내 확장을 올리려면 이렇게 하세요.
+
+1. `publisher`에 내 GitHub 이름, `homepage`에 공개된 소스 저장소, `license`에 라이선스, `baton`에 쓸 수 있는 가장 낮은 버전을 적어요.
+2. 그 저장소를 포크하고, `id`와 이름이 같은 폴더에 `extension.json`, 시작 파일, `README.md`, `LICENSE`를 복사한 뒤 PR을 보내요.
+3. 코드를 읽고 써본 뒤에 병합해요. 무엇을 확인하는지는 [규칙](https://github.com/Baton-IDE/extensions/blob/main/CONTRIBUTING.ko.md#코드-확장-contributescode)에 있어요.
+
+업데이트할 때는 `version`을 올려 PR을 다시 보내면 돼요.
 
 ## 일부러 막아 둔 것
 

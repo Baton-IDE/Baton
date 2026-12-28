@@ -4,6 +4,7 @@
 #[macro_use]
 extern crate baton_i18n;
 
+pub mod completions;
 pub mod decorations;
 pub mod host;
 pub mod manifest;

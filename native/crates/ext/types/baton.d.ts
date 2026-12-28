@@ -406,6 +406,18 @@ interface CodeBody {
   submit?: Invoke;
   /** If `true`, long lines are wrapped. `false` by default. */
   wrap?: boolean;
+  /** Offers completions while the user types. Only with an `id`. */
+  complete?: CodeCompletion;
+}
+
+/** Which function completes a {@link CodeBody}, and when it is asked. */
+interface CodeCompletion {
+  /** The id you gave to {@link BatonViews.complete}. */
+  id: string;
+  /**
+   * Baton asks when a word is started (not a number) and on Ctrl+Space (on macOS also ⌥Esc). Characters listed here ask too, such as `["."]`. Up to 20, one character each.
+   */
+  triggers?: string[];
 }
 
 /** One column of a table. */
@@ -570,6 +582,70 @@ interface BatonViews {
    * `views.open`, `editor.open`, `ui.confirm` and `ui.input` are limited to 15 in 30 seconds together.
    */
   open(target: OpenView): Promise<void>;
+  /**
+   * Offers what could be typed next in a `code` part whose `complete` has this `id`. Return everything that fits the place, not only what
+   * starts with the typed word: Baton filters the list while the word goes on, without asking again. `null` offers nothing. An answer
+   * that comes after the cursor went elsewhere is not shown.
+   * Call the returned function to remove it.
+   */
+  complete(
+    id: string,
+    provide: (code: CompletedCode) => (string | Completion)[] | null | Promise<(string | Completion)[] | null>,
+  ): () => void;
+  /**
+   * Called after the user closed a tab view, for example to close a connection. The second argument has what was typed into it.
+   * Not called when Baton quits, when another folder is opened or when the extension isn't running. It can't keep the tab open.
+   * Call the returned function to stop being told.
+   */
+  onClose(listener: (tab: ClosedView, context: { values: Record<string, any> }) => void): () => void;
+}
+
+/** A tab view that was closed. */
+interface ClosedView {
+  /** The `id` of the view. */
+  view: string;
+  key: string;
+  params: any;
+}
+
+/** The code that is being typed into. */
+interface CompletedCode {
+  /** The `id` of the view. */
+  view: string;
+  /** The `key` of the tab. `""` in the side bar. */
+  key: string;
+  params: any;
+  /** The `id` of the `code` part. */
+  id: string;
+  /** The whole text. Lines end with `\n`. */
+  text: string;
+  /** Where the cursor is: `text.slice(0, offset)` is what comes before it. */
+  offset: number;
+}
+
+/** Something to offer. A string is the same as one with only a `label`. Up to 5,000 in one list. */
+interface Completion {
+  /** The name shown. What the user types is compared with it. */
+  label: string;
+  /** What it is, such as "table". Shown beside the label if there is no `detail`. `"text"` by default, which shows nothing. */
+  kind?: "text" | "keyword" | "function" | "variable" | "value" | "type" | "schema" | "table" | "column";
+  /** Shown faintly beside the label, such as the type of a column. Up to 500 characters in it and in `label`, and 20,000 in `info` and `insert`. */
+  detail?: string;
+  /** Markdown shown beside the list for the one that is selected. */
+  info?: string;
+  /** What is inserted. `label` without it. */
+  insert?: string;
+  /** Where the text to replace starts; it ends at the cursor. The start of the word without it. */
+  from?: number;
+}
+
+/** What is selected in a `code` part. All are positions in its text of `values`: `text.slice(start, end)` is the selected text. */
+interface CodeSelection {
+  start: number;
+  /** The same as `start` if nothing is selected. */
+  end: number;
+  /** Where the cursor is: `start` or `end`. */
+  cursor: number;
 }
 
 /** What a command function gets as its second argument. */
@@ -579,6 +655,8 @@ interface CommandContext {
    * and `code` are strings, and `check` is `true` or `false`. `{}` when run from the command palette or with {@link BatonCommands.run}.
    */
   values: Record<string, any>;
+  /** The selection and the cursor in the `code` parts with an `id` in the same view, named by `id`. One that was never shown isn't there. */
+  selections: Record<string, CodeSelection | undefined>;
 }
 
 /** The commands of this extension. To show one in the command palette, also list it in `contributes.commands` of extension.json. */

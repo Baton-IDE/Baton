@@ -226,6 +226,11 @@ impl ExtBackend {
         let _ = self.cmd_tx.send(Cmd::Event { name: name.to_owned(), data });
     }
 
+    /// Tells one extension that its tab was closed, if it runs. `data`: see `view.closed` of `ToHost::Event`.
+    pub fn view_closed(&self, ext: &str, data: Value) {
+        let _ = self.cmd_tx.send(Cmd::ViewClosed { ext: ext.to_owned(), data });
+    }
+
     /// The value of every setting of an installed extension, whether it runs or not.
     pub fn settings(&self, ext: String) -> impl Future<Output = Result<Map<String, Value>, String>> + Send + 'static {
         let (core, storage) = (self.core.clone(), self.storage.clone());
@@ -364,6 +369,10 @@ enum Cmd {
     },
     Event {
         name: String,
+        data: Value,
+    },
+    ViewClosed {
+        ext: String,
         data: Value,
     },
     SetSetting {
@@ -768,7 +777,7 @@ impl Manager {
         let id = self.next_call_id;
         self.next_call_id += 1;
         let limit = match &call {
-            Call::View { .. } | Call::Decorate { .. } => CALL_TIMEOUT,
+            Call::View { .. } | Call::Decorate { .. } | Call::Complete { .. } => CALL_TIMEOUT,
             Call::Command { .. } => COMMAND_TIMEOUT,
         };
         let sent = match call {
@@ -845,6 +854,20 @@ impl Manager {
             }
         }
         self.tell_files_changed(Instant::now());
+    }
+
+    fn handle_view_closed(&self, ext: String, mut data: Value) {
+        let Some(proc) = &self.process else { return };
+        // One that is starting has nothing to clean up yet.
+        if !self.extensions.get(&ext).is_some_and(|entry| entry.is_running() && entry.proc_epoch == proc.epoch) {
+            return;
+        }
+        let event = |data: &Value| ToHost::Event { ext: ext.clone(), name: "view.closed".into(), data: data.clone() };
+        if proc.send(&event(&data)).is_err() {
+            // More was typed than one message holds; that it closed matters more.
+            data["values"] = serde_json::json!({});
+            let _ = proc.send(&event(&data));
+        }
     }
 
     fn set_setting(&mut self, change: SettingChange) {
@@ -1416,6 +1439,7 @@ async fn run_manager(
                     Cmd::SetLanguagePack { path } => mgr.language_pack = Some(path),
                     Cmd::Call { ext, call, reply } => mgr.handle_call(ext, call, reply),
                     Cmd::Event { name, data } => mgr.handle_event(&name, data),
+                    Cmd::ViewClosed { ext, data } => mgr.handle_view_closed(ext, data),
                     Cmd::SetSetting { change } => mgr.set_setting(change),
                     Cmd::Reply { id, result } => mgr.handle_app_reply(id, result),
                     Cmd::Answer { id, answer } => mgr.handle_answer(id, answer),
@@ -1684,7 +1708,7 @@ mod tests {
 
         // Call reply from a wrong process epoch is ignored; right epoch delivers.
         let (call_tx, mut call_rx) = oneshot::channel();
-        mgr.handle_call("demo".into(), Call::Command { command: "c".into(), args: json!(null), values: Default::default() }, call_tx);
+        mgr.handle_call("demo".into(), Call::Command { command: "c".into(), args: json!(null), values: Default::default(), selections: Default::default() }, call_tx);
         let ToHost::Call { id: call_id, .. } = read_sent(&mut out_rx) else { panic!("expected Call") };
         mgr.handle_host_line(999, ToApp::Reply { id: call_id, result: Ok(json!("spoofed")) });
         assert!(call_rx.try_recv().is_err());
@@ -1774,7 +1798,7 @@ mod tests {
         start_rx.await.unwrap().unwrap();
 
         let (call_tx, call_rx) = oneshot::channel();
-        mgr.handle_call("ok".into(), Call::Command { command: "hang".into(), args: json!(null), values: Default::default() }, call_tx);
+        mgr.handle_call("ok".into(), Call::Command { command: "hang".into(), args: json!(null), values: Default::default(), selections: Default::default() }, call_tx);
         let _ = read_sent(&mut out_rx);
         let (view_tx, view_rx) = oneshot::channel();
         mgr.handle_call("ok".into(), Call::View { view: "v".into(), key: String::new(), params: json!(null) }, view_tx);

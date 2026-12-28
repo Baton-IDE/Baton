@@ -10,7 +10,7 @@ use std::time::Duration;
 use baton_ext::decorations::{self, DecoratedFile, Decoration};
 use baton_ext::manifest::{Contributions, Place};
 use baton_ext::page::{
-    Align, Banner, Body, Button, CheckField, Choice, Code, Column, Direction, Field, Form, Invoke, OpenView, Page, Row,
+    Align, Banner, Body, Button, CheckField, Choice, Code, Column, Complete, Direction, Field, Form, Invoke, OpenView, Page, Row,
     Section, SelectField, Split, Table, TableRow, Target, TextField, Tone,
 };
 use baton_ext::protocol::{Call, Folder, ToApp, ToHost};
@@ -109,7 +109,7 @@ impl Host {
     }
 
     fn command(&mut self, invoke: &Invoke) {
-        self.call(Call::Command { command: invoke.command.clone(), args: invoke.args.clone(), values: Default::default() });
+        self.call(Call::Command { command: invoke.command.clone(), args: invoke.args.clone(), values: Default::default(), selections: Default::default() });
     }
 }
 
@@ -217,7 +217,7 @@ fn the_types_declare_just_what_scripts_are_given() {
         baton.commands.on("paths", () => paths);
         "#,
     );
-    let given = host.call(Call::Command { command: "paths".into(), args: Value::Null, values: Default::default() });
+    let given = host.call(Call::Command { command: "paths".into(), args: Value::Null, values: Default::default(), selections: Default::default() });
     let given: BTreeSet<String> = serde_json::from_value(given).unwrap();
     assert_eq!(declared, given);
     assert!(given.contains("baton.storage.workspace.get()") && given.contains("setTimeout()"));
@@ -257,7 +257,7 @@ fn the_types_have_the_fields_that_pages_are_read_with() {
     let loading = fields!(Body, Body::Loading { text });
     let markdown = fields!(Body, Body::Markdown { text });
     let form = fields!(Form, Form { fields, buttons, submit });
-    let code = fields!(Code, Code { text, language, id, placeholder, submit, wrap });
+    let code = fields!(Code, Code { text, language, id, placeholder, submit, complete, wrap });
     let table = fields!(Table, Table { columns, rows, more, empty });
     let split = fields!(Split, Split { direction, first, second, size });
     let text = fields!(TextField, TextField { id, label, value, placeholder, multiline, password, small, disabled });
@@ -278,6 +278,7 @@ fn the_types_have_the_fields_that_pages_are_read_with() {
         ("MessageBody", [tag(), message].concat()),
         ("FormBody", [tag(), form].concat()),
         ("CodeBody", [tag(), code].concat()),
+        ("CodeCompletion", fields!(Complete, Complete { id, triggers })),
         ("TableBody", [tag(), table].concat()),
         ("MarkdownBody", [tag(), markdown].concat()),
         ("LoadingBody", [tag(), loading].concat()),

@@ -32,6 +32,7 @@ mod dev_script;
 mod dialog_keys;
 mod edition;
 mod ext_code;
+mod ext_complete;
 mod ext_form;
 mod ext_host;
 mod ext_keys;

@@ -12,6 +12,7 @@ pub const MAX_TOOLBAR: usize = 6;
 pub const MAX_DEPTH: usize = 16;
 /// Characters of a code or of what is typed in one.
 pub const MAX_CODE: usize = 1_000_000;
+const MAX_TRIGGERS: usize = 20;
 pub const MAX_MARKDOWN: usize = 200_000;
 /// Characters of a text field; one of a single line has at most [`MAX_TEXT`] when it is sent.
 pub const MAX_FIELD: usize = 100_000;
@@ -169,6 +170,17 @@ pub struct Code {
     /// Cmd/Ctrl+Enter.
     pub submit: Option<Invoke>,
     pub wrap: bool,
+    /// What offers completions while it is edited.
+    pub complete: Option<Complete>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Complete {
+    /// The id given to `baton.views.complete`.
+    pub id: String,
+    /// Characters that ask for completions besides the start of a word, one each.
+    pub triggers: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -475,6 +487,11 @@ fn cut_body(body: &mut Body, left: &mut usize, splits: usize) {
             clip(&mut code.text, MAX_CODE);
             code.placeholder = code.placeholder.take().map(cut);
             code.id.take_if(|id| id.is_empty());
+            if let Some(complete) = &mut code.complete {
+                complete.triggers.retain(|text| text.chars().count() == 1);
+                complete.triggers.truncate(MAX_TRIGGERS);
+            }
+            code.complete.take_if(|complete| complete.id.is_empty() || code.id.is_none());
         }
         Body::Table(table) => {
             table.columns.truncate(MAX_COLUMNS);

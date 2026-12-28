@@ -118,7 +118,7 @@ pub fn read(reply: Value, text: &str) -> Result<(Vec<Decoration>, bool), String>
 }
 
 /// Where the UTF-16 column `column` is in `line`, at most its end; a column inside of a character is its start.
-fn byte_of(line: &str, column: usize) -> usize {
+pub(crate) fn byte_of(line: &str, column: usize) -> usize {
     let mut at = 0;
     for (byte, c) in line.char_indices() {
         at += c.len_utf16();

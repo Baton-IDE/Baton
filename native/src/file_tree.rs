@@ -404,6 +404,7 @@ impl FileTree {
             | CodeEvent::Note(_)
             | CodeEvent::Language(_)
             | CodeEvent::Places(_)
+            | CodeEvent::Closed(_)
             | CodeEvent::Problem(_) => {}
         }
     }

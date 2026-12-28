@@ -57,11 +57,13 @@
   const views = new Map_();
   const commands = new Map_();
   const decorators = new Map_();
+  const completers = new Map_();
   const pendingRequests = new Map_();
   const timers = new Map_();
   const workspaceListeners = new Set_();
   const fileListeners = new Set_();
   const editorListeners = new Set_();
+  const closeListeners = new Set_();
   const settingsListeners = new Set_();
 
   // The language of Baton's own texts; another one needs a restart.
@@ -536,6 +538,21 @@
         params: opts.params === undefined ? null : opts.params,
       });
     },
+    complete: function (id, fn) {
+      if (typeof id !== "string" || id.length === 0) {
+        throw new TypeError_("completer id must be a non-empty string");
+      }
+      if (typeof fn !== "function") {
+        throw new TypeError_("completer must be a function");
+      }
+      reflectApply(mapSet, completers, [id, fn]);
+      return function () {
+        if (reflectApply(mapGet, completers, [id]) === fn) {
+          reflectApply(mapDelete, completers, [id]);
+        }
+      };
+    },
+    onClose: makeOnChange(closeListeners, "views.onClose"),
   });
 
   const commandsObj = freeze({
@@ -564,7 +581,7 @@
       return new Promise_(function (resolve, reject) {
         let out;
         try {
-          out = fn(args, { values: {} });
+          out = fn(args, { values: {}, selections: {} });
         } catch (err) {
           reject(err);
           return;
@@ -898,14 +915,14 @@
 
   // ---------- internal host callbacks (never attached to globalThis) ----------
 
-  function onCall(callId, kind, name, key, payloadJson, valuesJson) {
+  function onCall(callId, kind, name, key, payloadJson, fromJson) {
     let fn;
     let arg;
     let parsed;
     let from;
     try {
       parsed = jsonParse(payloadJson);
-      from = { values: jsonParse(valuesJson) };
+      from = jsonParse(fromJson);
     } catch (err) {
       const pair = extractError(err);
       __host.finishCall(callId, false, pair[0], pair[1]);
@@ -923,6 +940,13 @@
       fn = reflectApply(mapGet, decorators, [name]);
       if (typeof fn !== "function") {
         __host.finishCall(callId, false, "Unknown decorator: " + name, "");
+        return;
+      }
+      arg = parsed;
+    } else if (kind === "complete") {
+      fn = reflectApply(mapGet, completers, [name]);
+      if (typeof fn !== "function") {
+        __host.finishCall(callId, false, "Unknown completer: " + name, "");
         return;
       }
       arg = parsed;
@@ -1011,6 +1035,9 @@
     } else if (name === "settings.changed") {
       settings = readSettings(dataJson);
       notify(settingsListeners, []);
+    } else if (name === "view.closed") {
+      const tab = jsonParse(dataJson);
+      notify(closeListeners, [{ view: tab.view, key: tab.key, params: tab.params }, { values: tab.values }]);
     } else if (name === "server.request") {
       webBridge.serveRequest(jsonParse(dataJson));
     }

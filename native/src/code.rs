@@ -83,6 +83,8 @@ pub enum CodeEvent {
     Goto { folder: String, doc: Doc, place: Place },
     /// The user wants to close a tab with unsaved changes. The editor asks and then calls [`Code::close_now`].
     AskClose { folder: String, doc: Doc },
+    /// These tabs were closed. Not told when they went with their extension or folder.
+    Closed(Vec<Doc>),
     /// Show this path in the file tree. The window opens the tree first.
     RevealInTree { folder: String, path: String },
     /// Files or Git state of the folder may have changed: an agent worked, a file was saved, a Git
@@ -410,9 +412,8 @@ impl Code {
         let front_at = folder.front.as_ref().and_then(|front| folder.open.iter().position(|open| open.doc == *front));
         let closed_front = folder.front.as_ref().is_some_and(|front| docs.contains(front));
         let removed_before = front_at.map_or(0, |at| folder.open[..at].iter().filter(|open| docs.contains(&open.doc)).count());
-        let before = folder.open.len();
-        folder.open.retain(|open| !docs.contains(&open.doc));
-        if folder.open.len() == before {
+        let closed: Vec<Doc> = folder.open.extract_if(.., |open| docs.contains(&open.doc)).map(|open| open.doc).collect();
+        if closed.is_empty() {
             return;
         }
         if closed_front {
@@ -422,6 +423,7 @@ impl Code {
                 folder.open.get(next_at).or(folder.open.last()).map(|open| open.doc.clone())
             });
         }
+        cx.emit(CodeEvent::Closed(closed));
         cx.notify();
     }
 

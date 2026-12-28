@@ -14,7 +14,7 @@ use gpui_component::{
 use gpui_kit_assets::IconName;
 
 use crate::{
-    ext_code::ExtCode,
+    ext_code::{self, ExtCode},
     ext_form::{self, ExtForm},
     ext_host::{ExtHost, ExtState, PageKey},
     ext_list::{self, ExtList},
@@ -28,10 +28,11 @@ use crate::{
 
 const UNKNOWN_BODY_TEXT: &str = mark!("This version of Baton can't show this view. Update Baton.");
 
-/// Registers the keys of lists and forms.
+/// Registers the keys of lists, forms and codes.
 pub fn bind_keys(cx: &mut App) {
     ext_list::bind_keys(cx);
     ext_form::bind_keys(cx);
+    ext_code::bind_keys(cx);
 }
 
 /// Every lucide-style icon name Baton ships (from `gpui-kit-assets` default bundle and `ExtraIcons`),
@@ -840,6 +841,15 @@ pub mod tests {
         }
     }
 
+    impl ExtView {
+        pub fn code_of(&self, path: &str) -> Entity<ExtCode> {
+            match &self.parts[path].view {
+                PartView::Code(code) => code.clone(),
+                _ => panic!("no code at {path}"),
+            }
+        }
+    }
+
     pub fn bounds(selector: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
         cx.run_until_parked();
         cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is not drawn"))
@@ -973,6 +983,27 @@ pub mod tests {
         click("ext-msg-btn", cx);
         let values = json!({ "url": "typed" });
         assert_eq!(api.commands(), [("retry".into(), Value::Null, values.clone()), ("said".into(), Value::Null, values)]);
+    }
+
+    #[gpui::test]
+    fn commands_of_any_part_get_the_selections_of_all_codes(cx: &mut TestAppContext) {
+        let code = |id: &str| json!({ "type": "code", "id": id, "text": "abcdef" });
+        let buttons = json!({ "type": "form", "fields": [], "buttons": [{ "label": "Run", "command": "run" }] });
+        let codes = json!({ "type": "split", "first": code("one"), "second": code("two") });
+        let page = json!({ "body": { "type": "split", "first": codes, "second": buttons } });
+        let (view, part, api, cx) = open_page(page, true, cx);
+        for (path, range) in [("00", 1..3), ("01", 4..4)] {
+            let code = view.read_with(cx, |view, _| view.code_of(path));
+            code.update(cx, |code, cx| code.editor().update(cx, |editor, cx| editor.set_selected_range(range, cx)));
+        }
+        let form = Part { path: "1".into(), ..part };
+        let button = view.read_with(cx, |view, _| match form.body(view.page.as_ref().unwrap()) {
+            Some(Body::Form(form)) => form.buttons[0].invoke.clone(),
+            _ => panic!("no form"),
+        });
+        cx.update(|_, cx| form.run("button:0", &button, cx));
+        let selected = json!({ "one": { "start": 1, "end": 3, "cursor": 3 }, "two": { "start": 4, "end": 4, "cursor": 4 } });
+        assert_eq!(api.selections(), [selected]);
     }
 
     #[gpui::test]

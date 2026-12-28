@@ -1,26 +1,43 @@
-//! Code of an extension's page, to read or to edit (`Body::Code`).
+//! Code of an extension's page, to read or to edit (`Body::Code`). `ext_complete.rs` offers completions in it.
 
 use std::rc::Rc;
 
-use baton_ext::page::{Body, Code, MAX_CODE, Page};
+use baton_ext::{
+    page::{Body, Code, MAX_CODE, Page},
+    protocol::Selection,
+};
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
+    Action, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
     Pixels, Point, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::{
     Sizable as _,
     clipboard::Clipboard,
     highlighter::LanguageRegistry,
-    input::{Editor, EditorState, InputEvent, Rope, TabSize},
+    input::{Editor, EditorState, Enter, Escape, IndentInline, InputEvent, Rope, ShowCompletions, TabSize},
     notification::Notification,
 };
 
-use crate::{code_indent, code_text, ext_part::Part, theme::tokens, toast};
+use crate::{
+    code_indent, code_text,
+    ext_complete::{self, Completer},
+    ext_part::Part,
+    theme::tokens,
+    toast,
+};
 
 /// Longer texts are shown without colours.
 const MAX_COLOURED: usize = 512 * 1024;
 /// A longer line wraps in any case: without wrapping the library lays out all of it, however little is seen.
 const MAX_UNWRAPPED: usize = 5_000;
+const EDITOR_CONTEXT: &str = "ExtCode > Input && !SearchPanel";
+
+/// The same keys as in the editor of files.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("ctrl-space", ShowCompletions, Some(EDITOR_CONTEXT))]);
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([KeyBinding::new("alt-escape", ShowCompletions, Some(EDITOR_CONTEXT))]);
+}
 
 pub struct ExtCode {
     part: Part,
@@ -32,14 +49,40 @@ pub struct ExtCode {
     /// Where `editor` was scrolled to since it was last drawn; it doesn't tell before.
     scrolled: Option<Point<Pixels>>,
     copy_focus: FocusHandle,
-    _typed: Subscription,
+    completer: Option<Rc<Completer>>,
+    _subscriptions: [Subscription; 2],
 }
 
 impl ExtCode {
     pub fn new(part: Part, page: Rc<Page>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let code = code(&part, &page);
-        let (editor, wrap, _typed) = editor(&part, &code, window, cx);
-        Self { part, page, editor, id: code.id, wrap, scrolled: None, copy_focus: cx.focus_handle(), _typed }
+        let (editor, wrap, _subscriptions) = editor(&part, &code, window, cx);
+        let copy_focus = cx.focus_handle();
+        let mut this = Self { part, page, editor, id: None, wrap, scrolled: None, copy_focus, completer: None, _subscriptions };
+        this.set_editor(&code, cx);
+        this
+    }
+
+    /// There is another editor, which shows `code`.
+    fn set_editor(&mut self, code: &Code, cx: &mut Context<Self>) {
+        self.id = code.id.clone();
+        self.set_completer(code, cx);
+        if let Some(id) = &self.id {
+            self.part.add_code(id, &self.editor, cx);
+        }
+    }
+
+    fn set_completer(&mut self, code: &Code, cx: &mut Context<Self>) {
+        let wanted = code.id.clone().zip(code.complete.clone());
+        self.completer = wanted.map(|(id, complete)| Rc::new(Completer::new(self.part.clone(), id, complete)));
+        self.editor.update(cx, |editor, cx| {
+            // What the one before found or is still asked.
+            editor.dismiss_lsp_overlays(cx);
+            let options = editor.lsp_mut();
+            options.completion_provider = self.completer.clone().map(|completer| completer as _);
+            options.completion_menu.max_width = px(480.);
+            options.set_completion_highlighter(Rc::new(ext_complete::highlight));
+        });
     }
 
     /// The page was sent again.
@@ -51,13 +94,16 @@ impl ExtCode {
         cx.notify();
         if new.id != self.id {
             let focused = self.editor.focus_handle(cx).contains_focused(window, cx);
-            (self.editor, self.wrap, self._typed) = editor(&self.part, &new, window, cx);
-            self.id = new.id;
+            (self.editor, self.wrap, self._subscriptions) = editor(&self.part, &new, window, cx);
+            self.set_editor(&new, cx);
             self.scrolled = None;
             if focused {
                 self.focus(window, cx);
             }
             return;
+        }
+        if new.complete != old.complete {
+            self.set_completer(&new, cx);
         }
         let text = shown_text(&self.part, &new, cx);
         let language = language(new.language.as_deref(), &text);
@@ -117,12 +163,43 @@ impl ExtCode {
             }
             InputEvent::PressEnter { secondary: true, .. } if !self.editor.read(cx).is_composing() => {
                 if let Some(submit) = code(&self.part, &self.page).submit {
+                    self.editor.update(cx, |editor, cx| editor.dismiss_lsp_overlays(cx));
                     self.part.run("submit", &submit, cx);
                 }
             }
             _ => {}
         }
     }
+
+    /// Gives a key to the open menu, before the library does so and lets it go on: Enter would also arrive as a line
+    /// break, and Escape also close what is around the editor.
+    fn on_menu_key(&mut self, key: Box<dyn Action>, window: &mut Window, cx: &mut Context<Self>) {
+        let taken = self.editor.update(cx, |editor, cx| {
+            editor.completion_menu_state().open && editor.route_overlay_action(key, window, cx)
+        });
+        if taken {
+            if let Some(completer) = &self.completer {
+                completer.forget();
+            }
+            cx.stop_propagation();
+        }
+    }
+}
+
+/// What is selected in `editor`, in UTF-16 units of `value`: the same text, but maybe with other line ends.
+pub fn selection(editor: &EditorState, value: &str) -> Selection {
+    /// The length of each character, with a `\r\n` as one.
+    fn lengths(chars: impl Iterator<Item = char>) -> impl Iterator<Item = usize> {
+        let mut chars = chars.peekable();
+        std::iter::from_fn(move || {
+            let c = chars.next()?;
+            Some(if c == '\r' && chars.next_if_eq(&'\n').is_some() { 2 } else { c.len_utf16() })
+        })
+    }
+    let at = |byte: usize| lengths(value.chars()).take(lengths(editor.text().slice(..byte).chars()).count()).sum();
+    let range = editor.selected_range();
+    let (start, end) = (at(range.start), at(range.end));
+    Selection { start, end, cursor: if editor.is_selection_reversed() { start } else { end } }
 }
 
 fn code(part: &Part, page: &Page) -> Code {
@@ -144,7 +221,7 @@ fn unix_lines(text: &str) -> String {
 }
 
 /// Also tells whether it wraps.
-fn editor(part: &Part, code: &Code, window: &mut Window, cx: &mut Context<ExtCode>) -> (Entity<EditorState>, bool, Subscription) {
+fn editor(part: &Part, code: &Code, window: &mut Window, cx: &mut Context<ExtCode>) -> (Entity<EditorState>, bool, [Subscription; 2]) {
     let text = shown_text(part, code, cx);
     let wrap = wraps(code, &text);
     let indent = code_indent::detect(&text, "");
@@ -159,7 +236,14 @@ fn editor(part: &Part, code: &Code, window: &mut Window, cx: &mut Context<ExtCod
         state
     });
     let typed = cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, window, cx| this.on_input(event, window, cx));
-    (editor, wrap, typed)
+    // The library leaves the menu open then.
+    let composed = cx.observe(&editor, |_, editor, cx| {
+        let editor_now = editor.read(cx);
+        if editor_now.is_composing() && editor_now.completion_menu_state().open {
+            editor.update(cx, |editor, cx| editor.dismiss_completion_overlay(cx));
+        }
+    });
+    (editor, wrap, [typed, composed])
 }
 
 fn wraps(code: &Code, text: &str) -> bool {
@@ -209,6 +293,11 @@ impl Render for ExtCode {
             .debug_selector(|| "ext-code".into())
             .group("ext-code")
             .key_context("ExtCode")
+            .capture_action(cx.listener(|this, key: &Enter, window, cx| this.on_menu_key(key.boxed_clone(), window, cx)))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                this.on_menu_key(Box::new(Enter { secondary: false, shift: false }), window, cx);
+            }))
+            .capture_action(cx.listener(|this, key: &Escape, window, cx| this.on_menu_key(key.boxed_clone(), window, cx)))
             .relative()
             .size_full()
             .bg(t.bg)
@@ -241,8 +330,11 @@ impl Render for ExtCode {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::time::{Duration, Instant};
+pub mod tests {
+    use std::{
+        prelude::v1::test,
+        time::{Duration, Instant},
+    };
 
     use gpui::{ClipboardItem, Modifiers, TestAppContext, VisualTestContext, point};
     use gpui_component::Root;
@@ -267,6 +359,7 @@ mod tests {
 
     fn show(body: Value, cx: &mut TestAppContext) -> Shown<'_> {
         cx.update(gpui_component::init);
+        cx.update(bind_keys);
         let (part, page, api) = shown_part(page(body), "", cx);
         let mut view = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
@@ -303,7 +396,7 @@ mod tests {
             let mut page = page(body);
             page["version"] = version.into();
             let (part, later) = (self.view.read_with(self.cx, |view, _| view.part.clone()), 60 * self.sent as u64);
-            let call = self.sent + self.api.commands().len();
+            let call = self.api.call_count();
             let now = Instant::now() + Duration::from_secs(later);
             part.host.update(self.cx, |host, cx| {
                 host.set_clock(Rc::new(move || now));
@@ -321,6 +414,58 @@ mod tests {
             self.cx.simulate_keystrokes(if cfg!(target_os = "macos") { mac } else { other });
             self.cx.run_until_parked();
         }
+
+        fn key(&mut self, keys: &str) {
+            self.keys(keys, keys);
+        }
+
+        fn typed(&mut self, text: &str) {
+            self.cx.simulate_input(text);
+            self.cx.run_until_parked();
+        }
+
+        /// How often completions were asked for.
+        fn asked(&self) -> usize {
+            self.api.completed().len()
+        }
+
+        /// Answers the last question.
+        fn answer(&mut self, found: Value) {
+            self.api.resolve_call(self.api.completed().last().expect("nothing was asked").0, Ok(found));
+            self.cx.run_until_parked();
+        }
+
+        /// The labels of the open menu.
+        fn menu(&self) -> Vec<String> {
+            self.view.read_with(self.cx, |view, cx| {
+                let menu = view.editor.read(cx).completion_menu_state();
+                menu.items.iter().filter(|_| menu.open).map(|item| item.label.clone()).collect()
+            })
+        }
+
+        fn select(&mut self, range: std::ops::Range<usize>, reversed: bool) {
+            self.view.update(self.cx, |view, cx| {
+                view.editor.update(cx, |editor, cx| editor.set_selected_range_with_direction(range, reversed, cx));
+            });
+            self.cx.run_until_parked();
+        }
+
+        fn logs(&self) -> Vec<String> {
+            self.view.read_with(self.cx, |view, cx| {
+                view.part.host.read(cx).logs(&view.part.key.ext).iter().map(|entry| entry.text.to_string()).collect()
+            })
+        }
+    }
+
+    impl ExtCode {
+        pub fn editor(&self) -> &Entity<EditorState> {
+            &self.editor
+        }
+    }
+
+    fn sql(text: &str) -> Value {
+        let complete = json!({ "id": "sql", "triggers": ["."] });
+        json!({ "id": "q", "text": text, "complete": complete, "submit": { "command": "run" } })
     }
 
     #[test]
@@ -489,5 +634,281 @@ mod tests {
             assert!(w.text() == *text);
             assert_eq!(w.view.read_with(w.cx, |view, _| view.wrap), wrap || text == &one_line);
         }
+    }
+
+    #[gpui::test]
+    fn completions_are_asked_for_once_in_a_word(cx: &mut TestAppContext) {
+        let mut w = show(sql(""), cx);
+        w.typed("s");
+        let (_, completer, code) = w.api.completed().pop().unwrap();
+        assert_eq!((completer.as_str(), code.view.as_str(), code.key.as_str(), code.id.as_str()), ("sql", "todos", "", "q"));
+        assert_eq!((code.text.as_str(), code.offset, code.params), ("s", 1, Value::Null));
+        // It goes on before and after the answer.
+        w.typed("e");
+        w.answer(json!(["from", "select", "SET", "users", "base"]));
+        assert_eq!((w.menu(), w.asked()), (vec!["select".to_owned(), "SET".into(), "users".into(), "base".into()], 1));
+        w.typed("l");
+        assert_eq!((w.menu(), w.asked()), (vec!["select".to_owned()], 1));
+        w.key("backspace");
+        assert_eq!((w.menu().len(), w.asked()), (4, 1));
+        w.key("backspace backspace");
+        assert!(w.menu().is_empty());
+
+        // Another word, a trigger, a number and other characters.
+        w.typed("u");
+        assert_eq!(w.asked(), 2);
+        w.answer(json!(["users"]));
+        assert_eq!(w.menu(), ["users"]);
+        w.typed(".");
+        assert_eq!((w.asked(), w.menu()), (3, vec![]));
+        w.answer(json!(["id", "name"]));
+        assert_eq!(w.menu(), ["id", "name"]);
+        w.typed("n");
+        assert_eq!((w.asked(), w.menu()), (3, vec!["name".to_owned()]));
+        w.typed(" 12 =(");
+        assert_eq!((w.asked(), w.menu()), (3, vec![]));
+        w.key("ctrl-space");
+        assert_eq!(w.asked(), 4);
+        w.answer(json!(["a", "b"]));
+        assert_eq!(w.menu(), ["a", "b"]);
+
+        // Pasted text isn't typed.
+        w.key("escape");
+        w.cx.write_to_clipboard(ClipboardItem::new_string("pasted".into()));
+        w.keys("cmd-v", "ctrl-v");
+        assert_eq!((w.asked(), w.menu()), (4, vec![]));
+    }
+
+    #[gpui::test]
+    fn an_answer_for_another_place_is_dropped(cx: &mut TestAppContext) {
+        let mut w = show(sql("one two"), cx);
+        w.typed("a");
+        w.key("right");
+        w.answer(json!(["and"]));
+        assert!(w.menu().is_empty());
+        w.typed("b");
+        assert_eq!(w.asked(), 2, "the same word, but the cursor is elsewhere in it");
+        w.typed(" ");
+        w.answer(json!(["about"]));
+        assert!(w.menu().is_empty());
+
+        // The extension stopped meanwhile.
+        w.typed("c");
+        let host = w.view.read_with(w.cx, |view, _| view.part.host.clone());
+        let stopped = baton_bridge::ExtEvent::Stopped { ext: "todo-ext".into(), error: "boom".into() };
+        host.update(w.cx, |host, cx| host.on_event(stopped, cx));
+        w.answer(json!(["cast"]));
+        assert!(w.menu().is_empty());
+        w.typed(" d");
+        assert_eq!(w.asked(), 3, "it doesn't run");
+    }
+
+    #[gpui::test]
+    fn a_chosen_completion_replaces_what_it_says(cx: &mut TestAppContext) {
+        let mut w = show(sql(""), cx);
+        w.typed("가😀 pub.");
+        let code = w.api.completed().pop().unwrap().2;
+        assert_eq!((code.text.as_str(), code.offset), ("가😀 pub.", 8));
+        w.typed("us");
+        // It replaces up to where the cursor is when it is chosen.
+        w.answer(json!([{ "label": "pub.users", "insert": "\"pub\".\"users\"", "from": 4, "kind": "table", "detail": "table", "info": "**all**" }]));
+        w.view.read_with(w.cx, |view, cx| {
+            let item = &view.editor.read(cx).completion_menu_state().items[0];
+            assert_eq!(item.kind, Some(baton_bridge::lsp::types::CompletionItemKind::STRUCT));
+            assert_eq!(item.detail.as_deref(), Some("table"));
+            assert!(item.documentation.is_some());
+        });
+        w.key("enter");
+        assert_eq!((w.text().as_str(), w.menu()), ("가😀 \"pub\".\"users\"", vec![]));
+        assert_eq!(w.value(), Some("가😀 \"pub\".\"users\"".into()));
+        assert_eq!(w.cursor(), w.text().len());
+        w.keys("cmd-z", "ctrl-z");
+        assert_eq!(w.text(), "가😀 pub.us", "one step to undo");
+
+        // Tab too, and what only inserts is a step of its own.
+        w.typed(".");
+        w.answer(json!(["first", "second"]));
+        w.key("down tab");
+        assert_eq!(w.text(), "가😀 pub.us.second");
+        w.keys("cmd-z", "ctrl-z");
+        assert_eq!(w.text(), "가😀 pub.us.");
+
+        // Hangul is a word like any other.
+        w.typed(" 이");
+        w.typed("름");
+        w.answer(json!(["이름표", "주소"]));
+        assert_eq!(w.menu(), ["이름표"]);
+        w.key("enter");
+        assert_eq!(w.text(), "가😀 pub.us. 이름표");
+        assert!(w.api.commands().is_empty());
+    }
+
+    #[gpui::test]
+    fn line_ends_of_pasted_text_do_not_move_completions(cx: &mut TestAppContext) {
+        let mut w = show(sql(""), cx);
+        w.cx.write_to_clipboard(ClipboardItem::new_string("a\r\n가\r\n".into()));
+        w.keys("cmd-v", "ctrl-v");
+        w.typed("x.");
+        let code = w.api.completed().pop().unwrap().2;
+        assert_eq!((code.text.as_str(), code.offset), ("a\n가\nx.", 6));
+        w.typed("y");
+        w.answer(json!([{ "label": "x.yes", "from": 4 }, { "label": "가 x.y all", "from": 2, "insert": "!" }]));
+        assert_eq!(w.menu()[0], "x.yes");
+        w.key("enter");
+        assert_eq!(w.text(), "a\r\n가\r\nx.yes");
+    }
+
+    #[gpui::test]
+    fn submit_and_escape_close_the_menu_without_choosing(cx: &mut TestAppContext) {
+        let mut w = show(sql(""), cx);
+        w.typed("se");
+        w.answer(json!(["select"]));
+        assert_eq!(w.menu(), ["select"]);
+        w.keys("cmd-enter", "ctrl-enter");
+        assert_eq!((w.text().as_str(), w.menu()), ("se", vec![]));
+        assert_eq!(w.api.commands(), [("run".into(), Value::Null, json!({ "q": "se" }))]);
+
+        w.key("ctrl-space");
+        w.answer(json!(["select"]));
+        let escaped = Rc::new(std::cell::Cell::new(0));
+        let heard = escaped.clone();
+        w.cx.update(|_, cx| {
+            cx.on_action(move |_: &Escape, _| heard.set(heard.get() + 1));
+        });
+        assert_eq!(w.menu(), ["select"]);
+        w.key("escape");
+        assert_eq!((w.text().as_str(), w.menu(), escaped.get()), ("se", vec![], 0));
+        w.key("backspace");
+        assert!(w.menu().is_empty(), "deleting doesn't open it again");
+        w.key("enter");
+        assert_eq!(w.text(), "s\n");
+    }
+
+    #[gpui::test]
+    fn code_that_cannot_be_completed_asks_nothing(cx: &mut TestAppContext) {
+        let complete = json!({ "id": "sql", "triggers": ["."] });
+        let mut w = show(json!({ "text": "a", "complete": complete }), cx);
+        w.typed("b.");
+        w.key("ctrl-space");
+        assert_eq!(w.asked(), 0);
+
+        let mut w = show(json!({ "id": "q", "text": "" }), cx);
+        w.typed("b.");
+        w.key("ctrl-space");
+        assert_eq!(w.asked(), 0);
+        // Until the page says otherwise.
+        w.send(0, json!({ "id": "q", "text": "", "complete": complete }));
+        w.typed("c");
+        assert_eq!((w.text().as_str(), w.asked()), ("b.c", 1));
+        w.answer(json!(["count"]));
+        assert_eq!(w.menu(), ["count"]);
+        w.send(0, json!({ "id": "q", "text": "", "complete": complete }));
+        assert_eq!(w.menu(), ["count"], "the same page changes nothing");
+        w.send(0, json!({ "id": "q", "text": "", "complete": { "id": "other" } }));
+        assert!(w.menu().is_empty());
+        w.typed("o");
+        assert_eq!(w.api.completed().last().unwrap().1, "other");
+        w.send(0, json!({ "id": "q", "text": "" }));
+        w.answer(json!(["count"]));
+        w.typed("u n");
+        assert_eq!((w.asked(), w.menu()), (2, vec![]));
+    }
+
+    #[gpui::test]
+    fn there_is_no_menu_while_text_is_composed(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let mut w = show(sql(""), cx);
+        let editor = w.view.read_with(w.cx, |view, _| view.editor.clone());
+        w.typed("a");
+        w.answer(json!(["a하", "ab"]));
+        assert_eq!(w.menu().len(), 2);
+        let mark = |w: &mut Shown| {
+            editor.update_in(w.cx, |editor, window, cx| editor.replace_and_mark_text_in_range(None, "하", None, window, cx));
+            w.cx.run_until_parked();
+        };
+        mark(&mut w);
+        assert_eq!((w.menu(), w.asked()), (vec![], 1));
+        w.key("ctrl-space");
+        assert_eq!(w.asked(), 1);
+        editor.update_in(w.cx, |editor, window, cx| editor.replace_text_in_range(None, "하", window, cx));
+        w.cx.run_until_parked();
+        assert_eq!((w.text().as_str(), w.menu(), w.asked()), ("a하", vec!["a하".to_owned()], 1));
+    }
+
+    #[gpui::test]
+    fn wrong_and_long_answers_are_noted_once(cx: &mut TestAppContext) {
+        let mut w = show(sql(""), cx);
+        for _ in 0..2 {
+            w.typed("a");
+            w.answer(json!({ "no": "list" }));
+            assert!(w.menu().is_empty());
+            w.typed(" ");
+        }
+        assert_eq!(w.logs(), ["sql: The completions must be a list."]);
+        let many: Vec<String> = (0..6_000).map(|n| format!("column_{n}")).collect();
+        for _ in 0..2 {
+            w.typed("c");
+            w.answer(json!(many));
+            assert_eq!((w.menu().len(), w.menu()[0].as_str()), (200, "column_0"));
+            // All of them are searched.
+            w.typed("olumn_4999");
+            assert_eq!(w.menu(), ["column_4999"]);
+            w.typed(" ");
+        }
+        assert_eq!(w.logs()[1..], ["sql: Only the first 5000 completions are used."]);
+    }
+
+    #[gpui::test]
+    fn a_command_gets_what_is_selected_when_it_is_started(cx: &mut TestAppContext) {
+        let units = |value: &Value, at: &Value| {
+            let all: Vec<u16> = value.as_str().unwrap().encode_utf16().collect();
+            let place = |name: &str| at["q"][name].as_u64().unwrap() as usize;
+            (String::from_utf16(&all[place("start")..place("end")]).unwrap(), place("cursor") == place("start"))
+        };
+        let run = |w: &mut Shown| {
+            let call = w.api.call_count();
+            w.keys("cmd-enter", "ctrl-enter");
+            w.api.resolve_call(call, Ok(Value::Null));
+            w.cx.run_until_parked();
+            units(&w.api.commands().last().unwrap().2["q"], w.api.selections().last().unwrap())
+        };
+        // The page's own text, which the editor shows without the `\r`.
+        let mut w = show(json!({ "id": "q", "text": "가\r\n😀b\r\nend", "submit": { "command": "run" } }), cx);
+        assert_eq!(w.text(), "가\n😀b\nend");
+        assert_eq!(run(&mut w), (String::new(), true));
+        w.select(0.."가\n😀b".len(), true);
+        assert_eq!(run(&mut w), ("가\r\n😀b".to_owned(), true));
+        w.select("가\n".len().."가\n😀b\n".len(), false);
+        assert_eq!(run(&mut w), ("😀b\r\n".to_owned(), false));
+        // Typed over, so that it is the editor's.
+        w.typed("한");
+        w.select("가".len().."가\n한e".len(), false);
+        assert_eq!(run(&mut w), ("\n한e".to_owned(), false));
+
+        // One that has to wait for the extension keeps what was selected then.
+        let part = w.view.read_with(w.cx, |view, _| view.part.clone());
+        let event = |event: baton_bridge::ExtEvent, w: &mut Shown| {
+            part.host.update(w.cx, |host, cx| host.on_event(event, cx));
+            w.cx.run_until_parked();
+        };
+        event(baton_bridge::ExtEvent::Stopped { ext: "todo-ext".into(), error: "boom".into() }, &mut w);
+        w.keys("cmd-enter", "ctrl-enter");
+        w.select(0..0, false);
+        event(baton_bridge::ExtEvent::Started { ext: "todo-ext".into() }, &mut w);
+        assert_eq!(units(&w.api.commands().last().unwrap().2["q"], w.api.selections().last().unwrap()).0, "\n한e");
+
+        // From the palette, and once the view is gone.
+        part.host.update(w.cx, |host, cx| host.run_command("todo-ext", "run", Value::Null, false, cx)).detach();
+        assert_eq!(w.api.selections().last(), Some(&json!({})));
+        let gone = w.view.downgrade();
+        let api = w.api.clone();
+        w.cx.update(|window, cx| {
+            drop(w.view);
+            window.replace_root(cx, |window, cx| Root::new(cx.new(|_| gpui::Empty), window, cx));
+        });
+        w.cx.run_until_parked();
+        assert!(gone.upgrade().is_none());
+        w.cx.update(|_, cx| part.run("button", &serde_json::from_value(json!({ "command": "run" })).unwrap(), cx));
+        assert_eq!(api.selections().last(), Some(&json!({})));
     }
 }

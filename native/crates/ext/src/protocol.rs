@@ -3,6 +3,8 @@
 //! The helper only runs scripts. Whether an extension may do something is decided by Baton, for each
 //! [`ToApp::Request`]: the helper is not trusted.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -25,7 +27,8 @@ pub enum ToHost {
     /// Another folder was opened, or none.
     Folder { ext: String, folder: Option<Folder> },
     /// Something happened that the extension may know of: `files.changed` (no data), `editor.changed` (what
-    /// `editor.active` answers), `settings.changed` (the value of every setting) or `server.request` (a request to a web server of its own). Baton checks the permission before sending it.
+    /// `editor.active` answers), `settings.changed` (the value of every setting), `view.closed` (a tab of its own: `{ view, key, params, values }`)
+    /// or `server.request` (a request to a web server of its own). Baton checks the permission before sending it.
     Event { ext: String, name: String, data: Value },
     /// Answered by [`ToApp::Reply`] with the same id.
     Call { id: u64, ext: String, call: Call },
@@ -39,6 +42,15 @@ pub struct Folder {
     pub name: String,
 }
 
+/// In UTF-16 units of the code's text in `values`. Nothing is selected when `start` is `end`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Selection {
+    pub start: usize,
+    pub end: usize,
+    /// Where the cursor is: `start` or `end`.
+    pub cursor: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Call {
@@ -50,7 +62,12 @@ pub enum Call {
         args: Value,
         #[serde(default)]
         values: Map<String, Value>,
+        /// What is selected in the codes of that page, by their ids.
+        #[serde(default)]
+        selections: BTreeMap<String, Selection>,
     },
+    /// What could be typed next in a code of a page; the reply is read by [`crate::completions::read`].
+    Complete { completer: String, code: crate::completions::CompletedCode },
     /// What to paint in a file that is shown; the reply is a list of [`crate::decorations::Decoration`].
     /// `file`: [`crate::decorations::DecoratedFile`].
     Decorate { decorator: String, file: crate::decorations::DecoratedFile },

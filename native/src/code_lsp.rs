@@ -476,7 +476,7 @@ pub fn menu(items: &[CompletionItem], text: &Rope, start: usize, asked: usize, c
 }
 
 /// The first line, not too long.
-fn short(text: &str, limit: usize) -> String {
+pub fn short(text: &str, limit: usize) -> String {
     let line = text.lines().next().unwrap_or_default().trim();
     match line.char_indices().nth(limit) {
         Some((end, _)) => format!("{}…", &line[..end]),

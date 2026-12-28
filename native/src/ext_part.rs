@@ -4,6 +4,7 @@
 
 use baton_ext::page::{Body, Invoke, Page, Target};
 use gpui::{App, Entity};
+use gpui_component::input::EditorState;
 use serde_json::Value;
 
 use crate::ext_host::{ExtHost, ExtHostEvent, PageKey};
@@ -22,7 +23,7 @@ impl Part {
         page.body.part(&self.path)
     }
 
-    /// Runs a command with the values of the page's fields. `place` is unique in the part, like `button:0`.
+    /// Runs a command with the values of the page's fields and what is selected in its codes. `place` is unique in the part, like `button:0`.
     pub fn run(&self, place: &str, invoke: &Invoke, cx: &mut App) {
         let place = self.place(place);
         self.host.update(cx, |host, cx| host.run_in_page(&self.key, &place, invoke, cx));
@@ -59,5 +60,10 @@ impl Part {
 
     pub fn set_value(&self, id: &str, value: Value, cx: &mut App) {
         self.host.update(cx, |host, _| host.set_value(&self.key, id, value));
+    }
+
+    /// `editor` shows the code with this id: commands of the whole page are told what is selected in it.
+    pub fn add_code(&self, id: &str, editor: &Entity<EditorState>, cx: &mut App) {
+        self.host.update(cx, |host, _| host.add_code(&self.key, id, editor.downgrade()));
     }
 }

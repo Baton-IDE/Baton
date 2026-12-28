@@ -5,7 +5,7 @@
 With one manifest file and one JavaScript file, you can add views and commands to Baton. You can follow this guide without ever having seen Baton's code.
 All the types and their descriptions are in [`baton.d.ts`](types/baton.d.ts), which also comes with every new extension folder.
 
-> This feature is still being built, so the format may change. There is no way yet to add your extension to Baton's extension list. For now, you load it from a folder on your computer and use it there.
+> This feature is still being built, so the format may change. While you make an extension, you load it from a folder on your computer. To share it with others, see [Publishing](#publishing).
 
 ## What you can add
 
@@ -358,6 +358,52 @@ baton.views.provide("main", () => ({
 baton.commands.on("run", (args, { values }) => console.log(values.sql));
 ```
 
+#### Completions while typing
+
+A `code` with an `id` can offer what to type next. Give it `complete`, and register the function with the same `id` with `baton.views.complete`.
+This needs Baton 0.3.7, so write `"baton": "0.3.7"` in [`extension.json`](#extensionjson).
+
+```js
+const tables = ["users", "orders"];
+baton.views.provide("main", () => ({
+  body: { type: "code", id: "sql", language: "sql", text: "select * from ", complete: { id: "names" } },
+}));
+baton.views.complete("names", () => tables.map((label) => ({ label, kind: "table" })));
+```
+
+- Baton asks when a word is started (not a number) and on `Ctrl+Space` (on macOS also `⌥Esc`). Characters in `triggers` ask too, such as `complete: { id: "names", triggers: ["."] }`.
+- The function gets `{ view, key, params, id, text, offset }`: `text` is the whole text, and `text.slice(0, offset)` is what comes before the cursor. `key` is `""` in the sidebar.
+- Return **everything that fits the place**, not only what starts with the typed word. Baton filters the list as the word goes on, without asking again.
+- `null` or an empty list offers nothing. One answer can have up to 5,000.
+- The list should show up quickly, so keep what takes long to get, such as the tables of a database, in memory instead of asking the server every time. An answer that comes after the cursor went elsewhere is not shown.
+
+Each one is a string, or an object with these fields. A string is the same as an object with only a `label`.
+
+| Field | Meaning |
+| --- | --- |
+| `label` | The name shown. What the user types is compared with it. |
+| `kind` | What it is: `text` (the default), `keyword`, `function`, `variable`, `value`, `type`, `schema`, `table` or `column`. Shown beside the label if there is no `detail`. |
+| `detail` | Shown faintly beside the label, such as the type of a column. |
+| `info` | Markdown shown beside the list for the selected one. |
+| `insert` | What is inserted. `label` if you leave it out. |
+| `from` | Where the text to replace starts, as a position in `text`. It ends at the cursor. If you leave it out, it is the start of the word (letters, digits, `_` and `$`). |
+
+#### The cursor and the selection
+
+As its second argument, a command gets `selections` next to `values`: for each `code` with an `id` in that view, `{ start, end, cursor }`.
+They are positions in a JavaScript string, so `values[id].slice(start, end)` is the selected text. `start` and `end` are the same when nothing is selected, and `cursor` is `start` or `end`.
+This needs Baton 0.3.7.
+
+```js
+baton.commands.on("run", (args, { values, selections }) => {
+  const text = String(values.sql ?? "");
+  const at = selections.sql;
+  console.log(at && at.start < at.end ? text.slice(at.start, at.end) : text);
+});
+```
+
+A `code` that was never shown isn't there. `selections` is `{}` when the command runs from the command palette or with `baton.commands.run`.
+
 ### Markdown: `type: "markdown"`
 
 Good for formatted text, such as explanations and help. Links open in the system browser, and **images are not shown.**
@@ -457,6 +503,19 @@ baton.views.provide("detail", ({ key, params }) => ({
 Open tabs come back with their `params` when you start Baton again. A tab whose `params` are over 64 KB does not come back, so keep the content in storage and pass only the `id`.
 `baton.views.refresh("detail")` draws all the tabs of that view again, and `refresh("detail", key)` only one tab.
 
+#### When a tab is closed
+
+`baton.views.onClose` calls your function after the user closed a tab view, for example to close a connection you opened for that tab. It needs Baton 0.3.7.
+
+```js
+baton.views.onClose(({ view, key }, { values }) => console.log("closed", view, key, values));
+```
+
+- The first argument is the tab's `{ view, key, params }`. The second has `values`, what was typed into it.
+- It can't keep the tab open.
+- It is **not called** when Baton quits, when another folder is opened or when the extension isn't running. So don't count on it to save something. Sockets are closed anyway when the extension stops.
+- Call the function that `onClose` returns to stop being told.
+
 ### Example: a search tab
 
 This example puts the above together: a tab with a `code` part at the top for the words to search, and a `table` of results below. It does not use the network; it searches a list
@@ -513,6 +572,125 @@ baton.commands.on("run", async (args, { values }) => {
 
 Run **Open fruit search** from the command palette, type `yellow` at the top and press `⌘/Ctrl+Enter`.
 
+### Example: a SQL tab
+
+A tab with a query on top and the result below. **Run** (or `⌘/Ctrl+Enter`) runs the selected text, or everything if nothing is selected. Typing offers keywords and tables,
+and after `users.` the columns of `users`. Each tab has its own connection, which is closed with the tab. `extension.json`:
+
+```json
+{
+  "id": "sql-tab",
+  "name": "SQL tab",
+  "version": "0.1.0",
+  "baton": "0.3.7",
+  "contributes": {
+    "code": { "api": 1, "main": "main.js" },
+    "views": [{ "id": "query", "title": "SQL", "place": "tab" }],
+    "commands": [{ "id": "open", "title": "New SQL tab" }]
+  }
+}
+```
+
+`main.js`:
+
+```js
+/** @typedef {{ columns: string[], rows: string[][] }} Result */
+/** @typedef {{ run: (sql: string) => Promise<Result>, close: () => void }} Connection */
+
+// With a real database, read the tables and columns once after connecting and keep them here.
+/** @type {Record<string, Record<string, string>>} */
+const schema = {
+  users: { id: "integer", name: "text", email: "text" },
+  orders: { id: "integer", user_id: "integer", total: "numeric" },
+};
+const keywords = ["select", "from", "where", "join", "on", "group by", "order by", "limit"];
+
+/**
+ * A STAND-IN. Put your database's protocol here, over `baton.socket` (and request the `socket` permission).
+ * It only gives back the query it got, so you can see what would be sent.
+ * @returns {Promise<Connection>}
+ */
+async function connect() {
+  return {
+    run: async (sql) => ({ columns: ["Query received"], rows: [[sql]] }),
+    close: () => {}, // socket.close()
+  };
+}
+
+/** By the key of the tab. @type {Map<string, Promise<Connection>>} */
+const connections = new Map();
+/** @type {Map<string, Result>} */
+const results = new Map();
+
+/** @param {string} key */
+function connectionFor(key) {
+  let connection = connections.get(key);
+  if (!connection) {
+    connection = connect();
+    connections.set(key, connection);
+    connection.catch(() => connections.delete(key)); // Try again next time.
+  }
+  return connection;
+}
+
+baton.commands.on("open", () => baton.views.open({ view: "query", key: String(Date.now()), title: "SQL" }));
+
+baton.views.provide("query", ({ key }) => {
+  const result = results.get(key);
+  const run = { command: "run", args: { key } };
+  return {
+    toolbar: [{ icon: "play", label: "Run", ...run }],
+    body: {
+      type: "split",
+      size: 0.4,
+      first: {
+        type: "code",
+        id: "sql",
+        language: "sql",
+        text: "select * from users;",
+        submit: run,
+        complete: { id: "sql", triggers: ["."] },
+      },
+      second: result
+        ? { type: "table", columns: result.columns.map((title) => ({ title })), rows: result.rows.map((cells) => ({ cells })) }
+        : { type: "message", text: "Press ⌘/Ctrl+Enter to run the query." },
+    },
+  };
+});
+
+baton.views.complete("sql", ({ text, offset }) => {
+  // After `users.` or `users.na`, only the columns of that table.
+  const table = /(\w+)\.\w*$/.exec(text.slice(0, offset))?.[1];
+  if (table) {
+    return Object.entries(schema[table] ?? {}).map(([label, detail]) => ({ label, detail, kind: "column" }));
+  }
+  /** @type {Completion[]} */
+  const tables = Object.keys(schema).map((label) => ({ label, kind: "table" }));
+  /** @type {Completion[]} */
+  const words = keywords.map((label) => ({ label, kind: "keyword" }));
+  return [...tables, ...words];
+});
+
+baton.commands.on("run", async ({ key }, { values, selections }) => {
+  const text = String(values.sql ?? "");
+  const at = selections.sql;
+  const sql = at && at.start < at.end ? text.slice(at.start, at.end) : text;
+  if (!sql.trim()) return;
+  const connection = await connectionFor(key);
+  results.set(key, await connection.run(sql));
+  await baton.views.refresh("query", key);
+});
+
+baton.views.onClose(({ view, key }) => {
+  if (view !== "query") return;
+  connections.get(key)?.then((connection) => connection.close()).catch(() => {});
+  connections.delete(key);
+  results.delete(key);
+});
+```
+
+Run **New SQL tab** from the command palette, select part of the query and press `⌘/Ctrl+Enter`.
+
 ## Commands
 
 ```js
@@ -523,6 +701,7 @@ The function gets the `args` written on the button or row. It gets `null` if the
 
 `values` of the second argument holds **the current values** of the [inputs](#form-type-form) and of the [`code`](#code-type-code) parts with an `id`, in the view that ran the command,
 named by `id`. It is `{}` when the command runs from the command palette or with `baton.commands.run`. So also think about the case where a value is missing.
+The second argument also has [`selections`](#the-cursor-and-the-selection), the selected text of the `code` parts.
 
 ```js
 baton.commands.on("save", (args, { values }) => console.log(args, values.name ?? "(run without a view)"));
@@ -1525,6 +1704,9 @@ If a request of `baton` fails, it throws an `Error` that says why. `main.js:12:3
 | Inputs of a form (including `row`) / `buttons` / options of a select | 100 / 6 / 1,000 | The rest are left out |
 | Text of an input | 100,000 characters; 1,000 characters for the `value` you send to a one-line input | It is cut off |
 | Text of `code` (including edited text) / text of `markdown` | 1,000,000 / 200,000 characters | It is cut off |
+| Completions in one answer | 5,000 | The rest are left out |
+| `label` or `detail` of a completion / `insert` or `info` | 500 / 20,000 characters | It is cut off |
+| `triggers` of a `code` | 20, one character each | The others are left out |
 | Columns of a table / column width | 100 / 40 to 1,000 pixels | Extra columns and cells are left out, and the width is adjusted |
 | `split` inside `split` | Three levels | Deeper parts are not shown |
 | Refreshing a view | Once every 0.1 seconds | Calls are collected and done once |
@@ -1596,6 +1778,16 @@ Good to know
 - Of the things browsers have, `fetch`, `URL`, `TextEncoder` and others [are there](#what-is-there-and-what-is-not); `FormData`, `Blob`, `crypto` and `structuredClone` are not.
 - There is no `Intl`, so `toLocaleString("ko-KR")` does not give the Korean format. Format dates and numbers yourself.
 - You can't use `await` at the top level of a file. Use it inside a function.
+
+## Publishing
+
+Baton's extension list comes from the repository [Baton-IDE/extensions](https://github.com/Baton-IDE/extensions). To add yours:
+
+1. Set `publisher` to your GitHub name, `homepage` to your public source repository, `license`, and `baton` to the oldest version it works with.
+2. Fork that repository, copy `extension.json`, the start file, `README.md` and `LICENSE` into a folder named like the `id`, and open a pull request.
+3. We read the code and try it before merging. The [rules](https://github.com/Baton-IDE/extensions/blob/main/CONTRIBUTING.md#extensions-with-code-contributescode) say what we look at.
+
+For an update, raise `version` and open another pull request.
 
 ## What is blocked on purpose
 

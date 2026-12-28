@@ -666,18 +666,24 @@ fn run_extension_worker(cfg: WorkerConfig) {
                     });
                 }
                 WorkerMsg::Call { id, call } => {
-                    let (kind, name, key, payload, values) = match call {
-                        Call::View { view, key, params } => ("view", view, key, params, Default::default()),
-                        Call::Command { command, args, values } => ("command", command, String::new(), args, values),
+                    let none = || serde_json::json!({});
+                    let (kind, name, key, payload, from) = match call {
+                        Call::View { view, key, params } => ("view", view, key, params, none()),
+                        Call::Command { command, args, values, selections } => {
+                            ("command", command, String::new(), args, serde_json::json!({ "values": values, "selections": selections }))
+                        }
+                        Call::Complete { completer, code } => {
+                            ("complete", completer, String::new(), serde_json::to_value(code).unwrap_or_default(), none())
+                        }
                         Call::Decorate { decorator, file } => {
-                            ("decorate", decorator, String::new(), serde_json::to_value(file).unwrap_or_default(), Default::default())
+                            ("decorate", decorator, String::new(), serde_json::to_value(file).unwrap_or_default(), none())
                         }
                     };
-                    let values_json = Value::Object(values).to_string();
+                    let from_json = from.to_string();
                     let payload_json = serde_json::to_string(&payload).unwrap_or_else(|_| "null".into());
                     run_turn(&ctx, &cfg, &state, |ctx| {
                         let f = dispatch.on_call.clone().restore(ctx)?;
-                        f.call::<_, ()>((id as f64, kind, name, key, payload_json, values_json))
+                        f.call::<_, ()>((id as f64, kind, name, key, payload_json, from_json))
                     });
                 }
                 WorkerMsg::Reply { id, result } => {
@@ -1803,7 +1809,7 @@ mod tests {
         host.send(&ToHost::Call {
             id: 1,
             ext: "sec".into(),
-            call: Call::Command { command: "probe".into(), args: json!(null), values: Default::default() },
+            call: Call::Command { command: "probe".into(), args: json!(null), values: Default::default(), selections: Default::default() },
         });
         let ToApp::Reply { id: 1, result: Ok(val) } = host.recv() else { panic!("expected Ok reply") };
         assert_eq!(val["api"], 1);
@@ -1847,7 +1853,7 @@ mod tests {
         host.send(&ToHost::Call {
             id: 7,
             ext: "tamper".into(),
-            call: Call::Command { command: "echo".into(), args: json!({ "a": 1 }), values: Default::default() },
+            call: Call::Command { command: "echo".into(), args: json!({ "a": 1 }), values: Default::default(), selections: Default::default() },
         });
 
         let (req, _) = host.recv_until(|m| matches!(m, ToApp::Request { .. }));
@@ -1890,7 +1896,7 @@ mod tests {
         host.send(&ToHost::Call {
             id: 1,
             ext: "esm".into(),
-            call: Call::Command { command: "ans".into(), args: json!(null), values: Default::default() },
+            call: Call::Command { command: "ans".into(), args: json!(null), values: Default::default(), selections: Default::default() },
         });
         assert_eq!(host.recv(), ToApp::Reply { id: 1, result: Ok(json!(42)) });
 
@@ -1925,7 +1931,7 @@ mod tests {
         host.send(&ToHost::Call {
             id: 2,
             ext: "dyn-import".into(),
-            call: Call::Command { command: "tryImport".into(), args: json!(null), values: Default::default() },
+            call: Call::Command { command: "tryImport".into(), args: json!(null), values: Default::default(), selections: Default::default() },
         });
         let ToApp::Reply { id: 2, result: Ok(val) } = host.recv() else { panic!("expected reply") };
         assert!(val.as_str().unwrap().starts_with("rejected:"), "got {val}");
@@ -1982,7 +1988,7 @@ mod tests {
         host.send(&ToHost::Call {
             id: 2,
             ext: "api".into(),
-            call: Call::Command { command: "missing.cmd".into(), args: json!(null), values: Default::default() },
+            call: Call::Command { command: "missing.cmd".into(), args: json!(null), values: Default::default(), selections: Default::default() },
         });
         let ToApp::Reply { id: 2, result: Err(err) } = host.recv() else { panic!("expected err") };
         assert!(err.contains("missing.cmd"), "err: {err}");
@@ -1991,7 +1997,7 @@ mod tests {
         host.send(&ToHost::Call {
             id: 3,
             ext: "api".into(),
-            call: Call::Command { command: "exercise".into(), args: json!(null), values: Default::default() },
+            call: Call::Command { command: "exercise".into(), args: json!(null), values: Default::default(), selections: Default::default() },
         });
 
         let mut logs = Vec::new();
@@ -2059,19 +2065,75 @@ mod tests {
 
         let values = json!({ "url": "https://example.com", "follow": true });
         let values = values.as_object().unwrap();
-        let command = |command: &str, args: Value, values| Call::Command { command: command.into(), args, values };
+        let command = |command: &str, args: Value, values| Call::Command { command: command.into(), args, values, selections: Default::default() };
         let view = Call::View { view: "view".into(), key: "k".into(), params: json!({ "p": 1 }) };
         let calls = [
-            (command("got", json!(1), values.clone()), json!({ "args": 1, "context": { "values": values } })),
-            (command("got", json!(null), Default::default()), json!({ "args": null, "context": { "values": {} } })),
+            (command("got", json!(1), values.clone()), json!({ "args": 1, "context": { "values": values, "selections": {} } })),
+            (command("got", json!(null), Default::default()), json!({ "args": null, "context": { "values": {}, "selections": {} } })),
             // A command run by another one has none of the page it was started from.
-            (command("pass", json!(null), values.clone()), json!({ "args": 2, "context": { "values": {} } })),
+            (command("pass", json!(null), values.clone()), json!({ "args": 2, "context": { "values": {}, "selections": {} } })),
             (view, json!([{ "key": "k", "params": { "p": 1 } }])),
         ];
         for (id, (call, expected)) in (1..).zip(calls) {
             host.send(&ToHost::Call { id, ext: "form".into(), call });
             assert_eq!(host.recv(), ToApp::Reply { id, result: Ok(expected) });
         }
+    }
+
+    #[test]
+    fn completers_selections_and_closed_tabs() {
+        let host = TestHost::start(Limits::default());
+        host.send(&ToHost::Start {
+            ext: "db".into(),
+            settings: Default::default(),
+            script: r##"
+                baton.views.complete("sql", async (...all) => all);
+                const off = baton.views.complete("gone", () => []);
+                off();
+                baton.commands.on("run", (args, from) => from);
+                baton.commands.on("own", () => baton.commands.run("run"));
+                baton.commands.on("wrong", () => [["", () => null], [1, () => null], ["a", null]].map(([id, fn]) => {
+                    try { baton.views.complete(id, fn); return false; } catch (e) { return e instanceof TypeError; }
+                }));
+                const stop = baton.views.onClose((...all) => { console.log(JSON.stringify(all)); stop(); });
+            "##
+            .into(),
+            folder: None,
+        });
+        assert_eq!(host.recv(), ToApp::Started { ext: "db".into() });
+        let run = |id: u64, call: Call| {
+            host.send(&ToHost::Call { id, ext: "db".into(), call });
+            loop {
+                if let ToApp::Reply { id: of, result } = host.recv()
+                    && of == id
+                {
+                    return result;
+                }
+            }
+        };
+        let complete = |completer: &str| {
+            let code = json!({ "view": "v", "key": "k", "params": { "a": 1 }, "id": "q", "text": "가 s", "offset": 3 });
+            (code.clone(), Call::Complete { completer: completer.into(), code: serde_json::from_value(code).unwrap() })
+        };
+        let (code, call) = complete("sql");
+        assert_eq!(run(1, call), Ok(json!([code])));
+        assert_eq!(run(2, complete("gone").1), Err("Unknown completer: gone".into()));
+
+        let selection = crate::protocol::Selection { start: 1, end: 3, cursor: 1 };
+        let command = |name: &str, selections| Call::Command { command: name.into(), args: json!(null), values: Default::default(), selections };
+        let given = run(3, command("run", [("q".to_owned(), selection)].into()));
+        assert_eq!(given, Ok(json!({ "values": {}, "selections": { "q": { "start": 1, "end": 3, "cursor": 1 } } })));
+        assert_eq!(run(4, command("own", Default::default())), Ok(json!({ "values": {}, "selections": {} })));
+        assert_eq!(run(5, command("wrong", Default::default())), Ok(json!([true, true, true])));
+
+        let data = json!({ "view": "v", "key": "k", "params": null, "values": { "q": "select 1" } });
+        let closed = || host.send(&ToHost::Event { ext: "db".into(), name: "view.closed".into(), data: data.clone() });
+        closed();
+        let told = r#"[{"view":"v","key":"k","params":null},{"values":{"q":"select 1"}}]"#;
+        assert_eq!(host.recv(), ToApp::Log { ext: "db".into(), level: Level::Info, text: told.into() });
+        // It stopped listening.
+        closed();
+        assert!(run(6, command("own", Default::default())).is_ok());
     }
 
     #[test]
@@ -2108,7 +2170,7 @@ mod tests {
             let file = DecoratedFile { path: "src/a.txt".into(), language: None, text: "\ta\n".into(), tab_size: 4, insert_spaces: true };
             Call::Decorate { decorator: id.into(), file }
         };
-        let command = |id: &str| Call::Command { command: id.into(), args: json!(null), values: Default::default() };
+        let command = |id: &str| Call::Command { command: id.into(), args: json!(null), values: Default::default(), selections: Default::default() };
         let run = |id: u64, call: Call| {
             host.send(&ToHost::Call { id, ext: "deco".into(), call });
             let mut asked = Vec::new();
@@ -2165,7 +2227,7 @@ mod tests {
         host.send(&ToHost::Call {
             id: 1,
             ext: "wait".into(),
-            call: Call::Command { command: "slowReply".into(), args: json!(null), values: Default::default() },
+            call: Call::Command { command: "slowReply".into(), args: json!(null), values: Default::default(), selections: Default::default() },
         });
         let ToApp::Request { id: req_id, .. } = host.recv() else { panic!("expected request") };
 
@@ -2240,7 +2302,7 @@ mod tests {
         host.send(&ToHost::Call {
             id: 1,
             ext: "big".into(),
-            call: Call::Command { command: "hugeReply".into(), args: json!(null), values: Default::default() },
+            call: Call::Command { command: "hugeReply".into(), args: json!(null), values: Default::default(), selections: Default::default() },
         });
         let ToApp::Reply { id: 1, result: Err(err) } = host.recv() else { panic!("expected oversized reply err") };
         assert_eq!(err, OVERSIZED_REPLY_ERROR);
@@ -2248,7 +2310,7 @@ mod tests {
         host.send(&ToHost::Call {
             id: 2,
             ext: "big".into(),
-            call: Call::Command { command: "hugeReq".into(), args: json!(null), values: Default::default() },
+            call: Call::Command { command: "hugeReq".into(), args: json!(null), values: Default::default(), selections: Default::default() },
         });
         let ToApp::Reply { id: 2, result: Ok(val) } = host.recv() else { panic!("expected handled req err") };
         assert_eq!(val, json!(format!("err:{OVERSIZED_REQUEST_ERROR}")));
@@ -2257,7 +2319,7 @@ mod tests {
         host.send(&ToHost::Call {
             id: 3,
             ext: "big".into(),
-            call: Call::Command { command: "alive".into(), args: json!(null), values: Default::default() },
+            call: Call::Command { command: "alive".into(), args: json!(null), values: Default::default(), selections: Default::default() },
         });
         assert_eq!(host.recv(), ToApp::Reply { id: 3, result: Ok(json!("yes")) });
     }
@@ -2324,7 +2386,7 @@ mod tests {
         assert_eq!(host.recv(), ToApp::Started { ext: "perm".into() });
 
         let call = |id, command: &str| {
-            let call = Call::Command { command: command.into(), args: json!(null), values: Default::default() };
+            let call = Call::Command { command: command.into(), args: json!(null), values: Default::default(), selections: Default::default() };
             host.send(&ToHost::Call { id, ext: "perm".into(), call });
         };
         call(1, "exercise");
@@ -2393,7 +2455,7 @@ mod tests {
             settings: Default::default(),
         });
         assert_eq!(host.recv(), ToApp::Started { ext: "many".into() });
-        host.send(&ToHost::Call { id: 1, ext: "many".into(), call: Call::Command { command: "all".into(), args: json!(null), values: Default::default() } });
+        host.send(&ToHost::Call { id: 1, ext: "many".into(), call: Call::Command { command: "all".into(), args: json!(null), values: Default::default(), selections: Default::default() } });
 
         let mut next = 0;
         let mut request = || {
@@ -2440,7 +2502,7 @@ mod tests {
 
         let event = |name: &str, data: Value| host.send(&ToHost::Event { ext: "events".into(), name: name.into(), data });
         let call = |id, command: &str| {
-            let call = Call::Command { command: command.into(), args: json!(null), values: Default::default() };
+            let call = Call::Command { command: command.into(), args: json!(null), values: Default::default(), selections: Default::default() };
             host.send(&ToHost::Call { id, ext: "events".into(), call });
         };
         let file = json!({ "path": "src/a.rs", "language": "rust" });
@@ -2497,7 +2559,7 @@ mod tests {
         });
         assert_eq!(host.recv(), ToApp::Started { ext: "set".into() });
         let call = |id, command: &str| {
-            let call = Call::Command { command: command.into(), args: json!(null), values: Default::default() };
+            let call = Call::Command { command: command.into(), args: json!(null), values: Default::default(), selections: Default::default() };
             host.send(&ToHost::Call { id, ext: "set".into(), call });
         };
 

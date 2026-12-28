@@ -780,6 +780,7 @@ impl CodeView {
             | CodeEvent::SendToChat(_)
             | CodeEvent::Note(_)
             | CodeEvent::Places(_)
+            | CodeEvent::Closed(_)
             | CodeEvent::Problem(_) => {}
         }
     }

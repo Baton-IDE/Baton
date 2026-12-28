@@ -14,20 +14,21 @@ use std::{
 use baton_bridge::{Answer, Ask, ExtBackend, ExtEvent, ExtReceiver, Key, Work};
 use baton_core::extensions::InstalledExtension;
 use baton_ext::{
+    completions::{self, CompletedCode, Completion, MAX_COMPLETIONS},
     decorations::{self, DecoratedFile, Decoration, MAX_DECORATIONS},
     manifest::{CommandSpec, Contributions, Place, ViewSpec},
     page::{Invoke, MAX_TEXT, OpenView, Page, Tone},
     permissions::Permissions,
-    protocol::{Call, Level},
+    protocol::{Call, Level, Selection},
     settings::{SettingSpec, resolve},
 };
-use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task};
-use gpui_component::input::Rope;
+use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task, WeakEntity};
+use gpui_component::input::{EditorState, Rope};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use url::Url;
 
-use crate::{code_indent::Indent, code_text, ext_keys::{self, KeyStore}, extensions_store::ExtensionsStore, store_api::Reply, themes};
+use crate::{code_indent::Indent, code_text, ext_code, ext_keys::{self, KeyStore}, extensions_store::ExtensionsStore, store_api::Reply, themes};
 
 /// Single-value async signal without an extra crate dependency.
 #[derive(Clone)]
@@ -112,6 +113,8 @@ pub trait ExtHostApi {
     fn answer(&self, id: u64, answer: Answer);
     /// Tells the running extensions that may know of it; the backend checks that.
     fn event(&self, name: &str, data: Value);
+    /// Tells one that its tab was closed, see [`ExtHost::close_tab`].
+    fn view_closed(&self, ext: &str, data: Value);
     /// The value of every setting.
     fn settings(&self, ext: &str) -> Reply<Result<Map<String, Value>, String>>;
     /// `None`: back to the default. [`ExtEvent::Settings`] follows.
@@ -145,6 +148,10 @@ impl ExtHostApi for ExtBackend {
 
     fn event(&self, name: &str, data: Value) {
         ExtBackend::event(self, name, data);
+    }
+
+    fn view_closed(&self, ext: &str, data: Value) {
+        ExtBackend::view_closed(self, ext, data);
     }
 
     fn settings(&self, ext: &str) -> Reply<Result<Map<String, Value>, String>> {
@@ -324,6 +331,7 @@ struct PendingCommand {
     command: String,
     args: Value,
     values: Map<String, Value>,
+    selections: BTreeMap<String, Selection>,
     done: OneShot<Result<Value, String>>,
 }
 
@@ -347,8 +355,8 @@ struct ExtEntry {
     servers: Vec<u16>,
     /// How often it asked for its files to be painted again, by decorator.
     refreshes: HashMap<String, u64>,
-    /// What this run was told about its decorations in the log, with the decorator.
-    decoration_notes: HashSet<(String, String)>,
+    /// What this run was told about its decorations and completions in the log, with the decorator or completer.
+    notes: HashSet<(String, String)>,
 }
 
 impl ExtEntry {
@@ -490,6 +498,8 @@ pub struct ExtHost {
     manifest_errors: HashMap<String, String>,
     /// Cached pages by `(ext, view, key)`.
     pages: HashMap<PageKey, PageEntry>,
+    /// The editors of codes with an id, by page and id.
+    codes: Vec<(PageKey, String, WeakEntity<EditorState>)>,
     /// Pages currently on screen (side bar or visible split panes).
     visible: HashSet<PageKey>,
     /// By extension, once its page was shown.
@@ -534,6 +544,7 @@ impl Default for ExtHost {
             ext_order: Vec::new(),
             manifest_errors: HashMap::new(),
             pages: HashMap::new(),
+            codes: Vec::new(),
             visible: HashSet::new(),
             settings: HashMap::new(),
             logs: HashMap::new(),
@@ -780,7 +791,7 @@ impl ExtHost {
                                 pending_commands: Vec::new(),
                                 servers: Vec::new(),
                                 refreshes: HashMap::new(),
-                                decoration_notes: HashSet::new(),
+                                notes: HashSet::new(),
                             },
                         );
                         changed = true;
@@ -966,11 +977,14 @@ impl ExtHost {
         }
     }
 
-    /// Drops cached page entry when a tab is closed.
+    /// Drops the cached page of a tab that the user closed, and tells the extension if it runs.
     pub fn close_tab(&mut self, ext: &str, view: &str, key: &str) {
         let k = PageKey::tab(ext, view, key);
         self.visible.remove(&k);
-        self.pages.remove(&k);
+        let (params, values) = self.pages.remove(&k).map(|entry| (entry.params, entry.values)).unwrap_or_default();
+        if let Some(api) = self.api.as_ref().filter(|_| self.state(ext) == ExtState::Running) {
+            api.view_closed(ext, json!({ "view": view, "key": key, "params": params, "values": values }));
+        }
     }
 
     /// Updates which pages are currently visible on screen, triggering lazy start and stale refreshes.
@@ -1123,10 +1137,70 @@ impl ExtHost {
             };
             let _ = this.update(cx, |this, cx| {
                 if this.is_run(&ext, run) {
-                    this.note_decorations(&ext, &id, note, cx);
+                    this.note_once(&ext, &id, note, cx);
                 }
             });
             found
+        })
+    }
+
+    /// Asks what could be typed next in the code `code` of `page`, with the cursor at a byte of `text`. What is
+    /// replaced is in bytes of `text` too. Nothing if the extension doesn't run; for the rest see [`Self::decorate`].
+    pub fn complete(
+        &self,
+        page: &PageKey,
+        code: &str,
+        completer: &str,
+        text: Rope,
+        cursor: usize,
+        cx: &mut Context<Self>,
+    ) -> Task<Vec<Completion>> {
+        let Some(run) = self.exts.get(&page.ext).filter(|entry| entry.state == ExtState::Running).map(|entry| entry.run_gen) else {
+            return Task::ready(Vec::new());
+        };
+        let params = self.pages.get(page).map(|entry| entry.params.clone()).unwrap_or_default();
+        let (page, code, completer) = (page.clone(), code.to_owned(), completer.to_owned());
+        cx.spawn(async move |this, cx| {
+            let (sent, text, cursor, offset, breaks) = cx
+                .background_spawn(async move {
+                    let text = text.to_string();
+                    // Pasted text can have them. Where the `\r` were, in the text without them.
+                    let breaks: Vec<usize> = text.match_indices("\r\n").enumerate().map(|(n, (at, _))| at - n).collect();
+                    let cursor = cursor - text[..cursor].matches("\r\n").count();
+                    let text = if breaks.is_empty() { text } else { text.replace("\r\n", "\n") };
+                    let offset = text[..cursor].encode_utf16().count();
+                    (text.clone(), text, cursor, offset, breaks)
+                })
+                .await;
+            let asking = this.update(cx, |this, _| {
+                let api = this.api.as_ref().filter(|_| this.is_run(&page.ext, run))?;
+                let code = CompletedCode { view: page.view.clone(), key: page.key.clone(), params, id: code, text: sent, offset };
+                Some(api.call(&page.ext, Call::Complete { completer: completer.clone(), code }))
+            });
+            let Ok(Some(asking)) = asking else { return Vec::new() };
+            // What the function threw was logged by the helper.
+            let Ok(reply) = asking.await else { return Vec::new() };
+            let read = cx.background_spawn(async move {
+                let (mut found, more) = completions::read(reply, &text, cursor)?;
+                let back = |at: usize| at + breaks.partition_point(|gone| *gone < at);
+                found.iter_mut().for_each(|one| one.replaces = back(one.replaces.start)..back(one.replaces.end));
+                Ok((found, more))
+            });
+            let (found, note) = match read.await {
+                Ok((found, more)) => {
+                    let note = || (Level::Warn, t!("Only the first {max} completions are used.", max = MAX_COMPLETIONS));
+                    (found, more.then(note))
+                }
+                Err(error) => (Vec::new(), Some((Level::Error, error))),
+            };
+            let current = this.update(cx, |this, cx| {
+                let current = this.is_run(&page.ext, run);
+                if let Some(note) = note.filter(|_| current) {
+                    this.note_once(&page.ext, &completer, note, cx);
+                }
+                current
+            });
+            if current.unwrap_or_default() { found } else { Vec::new() }
         })
     }
 
@@ -1134,15 +1208,15 @@ impl ExtHost {
         self.exts.get(ext).is_some_and(|entry| entry.run_gen == run && entry.state == ExtState::Running)
     }
 
-    /// Logs it once in a run, not for every edit and file.
-    fn note_decorations(&mut self, ext: &str, decorator: &str, (level, text): (Level, String), cx: &mut Context<Self>) {
+    /// Logs what is wrong with an answer of a decorator or completer once in a run, not for every edit and file.
+    fn note_once(&mut self, ext: &str, asked: &str, (level, text): (Level, String), cx: &mut Context<Self>) {
         let Some(entry) = self.exts.get_mut(ext) else { return };
         // Errors can have words of the script in them, so that there is no end of different ones.
-        if entry.decoration_notes.len() >= MAX_LOGS {
-            entry.decoration_notes.clear();
+        if entry.notes.len() >= MAX_LOGS {
+            entry.notes.clear();
         }
-        if entry.decoration_notes.insert((decorator.to_owned(), text.clone())) {
-            self.push_log(ext, level, format!("{decorator}: {text}"));
+        if entry.notes.insert((asked.to_owned(), text.clone())) {
+            self.push_log(ext, level, format!("{asked}: {text}"));
             cx.notify();
         }
     }
@@ -1239,7 +1313,7 @@ impl ExtHost {
         entry.run_gen += 1;
         entry.retry = None;
         entry.start_seq = self.log_seq;
-        entry.decoration_notes.clear();
+        entry.notes.clear();
         let run_gen = entry.run_gen;
         let main = entry.contrib.code.main.clone();
         let ext_id = ext.to_owned();
@@ -1560,7 +1634,13 @@ impl ExtHost {
         }
     }
 
-    /// Runs what was clicked in `page` with the values of its fields, unless it still runs. `place` tells apart
+    /// See [`crate::ext_part::Part::add_code`].
+    pub fn add_code(&mut self, page: &PageKey, id: &str, editor: WeakEntity<EditorState>) {
+        self.codes.retain(|(_, _, editor)| editor.upgrade().is_some());
+        self.codes.push((page.clone(), id.to_owned(), editor));
+    }
+
+    /// Runs what was clicked in `page` with the values of its fields and what is selected in its codes, unless it still runs. `place` tells apart
     /// what can be clicked in the page.
     pub fn run_in_page(&mut self, page: &PageKey, place: &str, invoke: &Invoke, cx: &mut Context<Self>) {
         let button = page_button(page, place);
@@ -1569,7 +1649,13 @@ impl ExtHost {
         }
         cx.notify();
         let values = self.pages.get(page).map(|entry| entry.values.clone()).unwrap_or_default();
-        let task = self.run_with_values(&page.ext, &invoke.command, invoke.args.clone(), values, true, cx);
+        let selection = |(at, id, editor): &(PageKey, String, WeakEntity<EditorState>)| {
+            let value = values.get(id).filter(|_| at == page)?.as_str()?;
+            Some((id.clone(), ext_code::selection(editor.upgrade()?.read(cx), value)))
+        };
+        let selections = self.codes.iter().filter_map(selection).collect();
+        let (command, args, done) = (invoke.command.clone(), invoke.args.clone(), OneShot::new());
+        let task = self.run_with_values(&page.ext, PendingCommand { command, args, values, selections, done }, true, cx);
         cx.spawn(async move |this, cx| {
             let _ = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -1594,15 +1680,14 @@ impl ExtHost {
         toast_on_error: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<Value, String>> {
-        self.run_with_values(ext, command, args, Map::new(), toast_on_error, cx)
+        let (command, values, selections, done) = (command.to_owned(), Map::new(), BTreeMap::new(), OneShot::new());
+        self.run_with_values(ext, PendingCommand { command, args, values, selections, done }, toast_on_error, cx)
     }
 
     fn run_with_values(
         &mut self,
         ext: &str,
-        command: &str,
-        args: Value,
-        values: Map<String, Value>,
+        command: PendingCommand,
         toast_on_error: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<Value, String>> {
@@ -1618,17 +1703,17 @@ impl ExtHost {
             return Task::ready(Err(err));
         }
 
-        let done = OneShot::new();
+        let done = command.done.clone();
         match entry.state {
             ExtState::Running => {
-                self.dispatch_command(ext, command.to_owned(), args, values, done.clone(), cx);
+                self.dispatch_command(ext, command, cx);
             }
             ExtState::Idle | ExtState::Failed(_) => {
-                entry.pending_commands.push(PendingCommand { command: command.to_owned(), args, values, done: done.clone() });
+                entry.pending_commands.push(command);
                 self.start_ext(ext, cx);
             }
             ExtState::Starting => {
-                entry.pending_commands.push(PendingCommand { command: command.to_owned(), args, values, done: done.clone() });
+                entry.pending_commands.push(command);
             }
         }
 
@@ -1649,17 +1734,14 @@ impl ExtHost {
     fn dispatch_command(
         &self,
         ext: &str,
-        command: String,
-        args: Value,
-        values: Map<String, Value>,
-        done: OneShot<Result<Value, String>>,
+        PendingCommand { command, args, values, selections, done }: PendingCommand,
         cx: &mut Context<Self>,
     ) {
         let Some(api) = self.api.clone() else {
             done.send(Err(t!("The extension host isn't connected.").into()));
             return;
         };
-        let fut = api.call(ext, Call::Command { command, args, values });
+        let fut = api.call(ext, Call::Command { command, args, values, selections });
         cx.spawn(async move |_, _| {
             done.send(fut.await);
         })
@@ -1750,7 +1832,7 @@ impl ExtHost {
                     std::mem::take(&mut entry.pending_commands)
                 };
                 for cmd in pending {
-                    self.dispatch_command(&ext, cmd.command, cmd.args, cmd.values, cmd.done, cx);
+                    self.dispatch_command(&ext, cmd, cx);
                 }
                 let visible: Vec<PageKey> = self.visible.iter().filter(|k| k.ext == ext).cloned().collect();
                 for key in visible {
