@@ -11,6 +11,7 @@
 //!   - `acp-elicitation` an `elicitation/create` question waiting for the user
 //!   - `acp-elicitation-closed`  that question (or a withdrawn prompt) is gone
 //!   - `agent-status`    starting / ready / exited / error
+//!   - `agent-notice`    status or retry notice for one session
 //!   - `agent-log`       agent stderr, for the debug panel
 //!   - `agent-auth`      the logged-in account of one profile (Claude only)
 //!   - `account-usage`   plan limits read with an agent's `usageArgs` command
@@ -249,9 +250,18 @@ impl Hub {
 
     /// `base` (the session's own MCP servers) plus the enabled shared servers;
     /// http ones only when this agent's `initialize` advertised support.
-    fn with_shared_mcp(&self, rt: &AgentRuntime, base: &Value) -> Value {
+    /// `dsh` requires absolute paths for stdio commands, so resolve them
+    /// against the PATH `dsh` starts with.
+    fn with_shared_mcp(&self, agent_id: &str, rt: &AgentRuntime, base: &Value) -> Value {
         let http_ok = rt.init.pointer("/agentCapabilities/mcpCapabilities/http").and_then(Value::as_bool) == Some(true);
-        crate::mcp::merge_shared(base.clone(), &self.mcp.enabled(), http_ok)
+        let path = (agent_id == "dsh").then(|| self.agent_path(agent_id)).flatten();
+        crate::mcp::merge_shared_with_path(base.clone(), &self.mcp.enabled(), http_ok, path.as_deref())
+    }
+
+    fn agent_path(&self, agent_id: &str) -> Option<std::ffi::OsString> {
+        crate::shell_env::refreshed_path()
+            .or_else(|| self.def(agent_id).ok().and_then(|d| d.env.get("PATH")).map(std::ffi::OsString::from))
+            .or_else(|| std::env::var_os("PATH"))
     }
 
     /// Whether this agent takes http MCP servers: None until one of its
@@ -388,24 +398,63 @@ impl Hub {
             env.insert(var, home.display().to_string());
         }
 
+        let patched_args = if def.id == "dsh" && crate::dsh::is_acp_args(&def.args) {
+            match crate::dsh::prepare_patch(self.app.data_dir()) {
+                Ok(extra) => Some(crate::dsh::with_patch_args(&def.args, &extra)),
+                Err(e) => {
+                    self.emit_log(agent_id, &format!("[hub] couldn't write dsh stream plugin: {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         self.emit_status(agent_id, "starting", None);
-        let (conn, incoming) = AcpConnection::spawn(SpawnSpec {
-            command: &def.command,
-            args: &def.args,
-            env: &env,
-            cwd: def.process_per_workspace.then_some(cwd),
-        })
-        .map_err(|e| {
-            let msg = t!("Couldn't run `{command}`: {e}", command = def.command, e);
-            self.emit_status(agent_id, "error", Some(&msg));
-            HubError::plain(msg)
-        })?;
+        let cwd_opt = def.process_per_workspace.then_some(cwd);
+        let (conn, init) = match patched_args.as_deref() {
+            Some(args) => match self.spawn_and_init(agent_id, &def.command, args, &env, cwd_opt, &profile_id, &key).await {
+                Ok(pair) => pair,
+                Err(InitFailure::Rpc(e, failed)) if e.is_transport_closed() => {
+                    failed.abandon();
+                    self.emit_log(agent_id, "[hub] dsh exited with stream patch, retrying without it");
+                    self.spawn_and_init(agent_id, &def.command, &def.args, &env, cwd_opt, &profile_id, &key)
+                        .await
+                        .map_err(|err| self.finish_init_error(agent_id, err))?
+                }
+                Err(err) => return Err(self.finish_init_error(agent_id, err)),
+            },
+            None => self
+                .spawn_and_init(agent_id, &def.command, &def.args, &env, cwd_opt, &profile_id, &key)
+                .await
+                .map_err(|err| self.finish_init_error(agent_id, err))?,
+        };
+
+        let rt = Arc::new(AgentRuntime { conn, init, active_sessions: Default::default() });
+        *guard = Some(rt.clone());
+        self.emit_status(agent_id, "ready", None);
+        Ok((key, rt))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn spawn_and_init(
+        &self,
+        agent_id: &str,
+        command: &str,
+        args: &[String],
+        env: &HashMap<String, String>,
+        cwd: Option<&str>,
+        profile_id: &str,
+        key: &str,
+    ) -> Result<(Arc<AcpConnection>, Value), InitFailure> {
+        let (conn, incoming) = AcpConnection::spawn(SpawnSpec { command, args, env, cwd })
+            .map_err(|e| InitFailure::Plain(t!("Couldn't run `{command}`: {e}", command, e)))?;
 
         tokio::spawn(pump_incoming(
             self.app.clone(),
             agent_id.to_string(),
-            profile_id,
-            key.clone(),
+            profile_id.to_string(),
+            key.to_string(),
             conn.clone(),
             incoming,
         ));
@@ -423,25 +472,30 @@ impl Hub {
             },
             "clientInfo": { "name": "baton", "version": self.app.version() }
         });
-        let init = match tokio::time::timeout(INIT_TIMEOUT, conn.request("initialize", params)).await {
-            Ok(Ok(init)) => init,
+        match tokio::time::timeout(INIT_TIMEOUT, conn.request("initialize", params)).await {
+            Ok(Ok(init)) => Ok((conn, init)),
             Ok(Err(e)) => {
                 conn.kill();
-                self.emit_status(agent_id, "error", Some(&e.message));
-                return Err(e.into());
+                Err(InitFailure::Rpc(e, conn))
             }
             Err(_) => {
                 conn.kill();
-                let msg = t!("The agent took too long to start");
-                self.emit_status(agent_id, "error", Some(msg));
-                return Err(HubError::plain(msg));
+                Err(InitFailure::Plain(t!("The agent took too long to start").into()))
             }
-        };
+        }
+    }
 
-        let rt = Arc::new(AgentRuntime { conn, init, active_sessions: Default::default() });
-        *guard = Some(rt.clone());
-        self.emit_status(agent_id, "ready", None);
-        Ok((key, rt))
+    fn finish_init_error(&self, agent_id: &str, err: InitFailure) -> HubError {
+        match err {
+            InitFailure::Rpc(e, _) => {
+                self.emit_status(agent_id, "error", Some(&e.message));
+                e.into()
+            }
+            InitFailure::Plain(msg) => {
+                self.emit_status(agent_id, "error", Some(&msg));
+                HubError::plain(msg)
+            }
+        }
     }
 
     fn remember(&self, agent_id: &str, session_id: &str, home: SessionHome, rt: &AgentRuntime) {
@@ -461,7 +515,7 @@ impl Hub {
         meta: Value,
     ) -> Result<Value, HubError> {
         let (key, rt) = self.runtime(agent_id, cwd, launch).await?;
-        let mut params = json!({ "cwd": cwd, "mcpServers": self.with_shared_mcp(&rt, &mcp_servers) });
+        let mut params = json!({ "cwd": cwd, "mcpServers": self.with_shared_mcp(agent_id, &rt, &mcp_servers) });
         if !meta.is_null() {
             params["_meta"] = meta.clone();
         }
@@ -541,7 +595,7 @@ impl Hub {
             return Ok(json!({ "alreadyActive": true }));
         }
         let mut params =
-            json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": self.with_shared_mcp(&rt, &mcp_servers) });
+            json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": self.with_shared_mcp(agent_id, &rt, &mcp_servers) });
         if !meta.is_null() {
             params["_meta"] = meta;
         }
@@ -599,7 +653,7 @@ impl Hub {
         let capture_key = (agent_id.to_string(), session_id.to_string());
         self.captures.lock().unwrap().insert(capture_key.clone(), Vec::new());
         let mut params =
-            json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": self.with_shared_mcp(&rt, &mcp_servers) });
+            json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": self.with_shared_mcp(agent_id, &rt, &mcp_servers) });
         if !meta.is_null() {
             params["_meta"] = meta.clone();
         }
@@ -672,6 +726,10 @@ impl Hub {
 
     fn is_capturing(&self, agent_id: &str, session_id: &str) -> bool {
         self.captures.lock().unwrap().contains_key(&(agent_id.to_string(), session_id.to_string()))
+    }
+
+    fn is_known_session(&self, agent_id: &str, session_id: &str) -> bool {
+        self.homes.lock().unwrap().contains_key(&(agent_id.to_string(), session_id.to_string()))
     }
 
     /// The runtime hosting a session; restarts and resumes it if its process
@@ -1081,6 +1139,9 @@ impl Hub {
             *guard = None;
         }
         drop(guard);
+        if conn.is_abandoned() {
+            return; // a failed first try: another process was started in its place
+        }
         self.permissions.lock().unwrap().retain(|_, p| p.runtime_key != runtime_key);
         let dropped = take_where(&mut self.elicitations.lock().unwrap(), |p| p.runtime_key == runtime_key);
         for (key, _) in dropped {
@@ -1101,6 +1162,11 @@ impl Hub {
     }
 }
 
+enum InitFailure {
+    Rpc(RpcError, Arc<AcpConnection>),
+    Plain(String),
+}
+
 async fn pump_incoming(
     app: Core,
     agent_id: String,
@@ -1109,6 +1175,7 @@ async fn pump_incoming(
     conn: Arc<AcpConnection>,
     mut incoming: mpsc::UnboundedReceiver<Incoming>,
 ) {
+    let mut dsh_stream = (agent_id == "dsh").then(crate::dsh::DshStream::default);
     while let Some(msg) = incoming.recv().await {
         match msg {
             Incoming::Notification { method, params } if method == "session/update" => {
@@ -1116,22 +1183,72 @@ async fn pump_incoming(
                 if let Some(info) = update.pointer("/_meta/_claude~1rateLimit") {
                     app.state::<Hub>().store_quota(&agent_id, &profile_id, info.clone());
                 }
+                let mut ui_update = Some(update);
                 if let Some(session_id) = params.get("sessionId").and_then(Value::as_str) {
-                    if app.state::<Hub>().capture(&agent_id, session_id, &update) {
+                    let u = ui_update.as_ref().unwrap();
+                    if app.state::<Hub>().capture(&agent_id, session_id, u) {
                         continue;
                     }
-                    app.state::<Hub>().note_lead_tool_call(&agent_id, session_id, &update);
-                    app.state::<crate::orchestra::Orchestra>().observe(&agent_id, session_id, &update);
+                    app.state::<Hub>().note_lead_tool_call(&agent_id, session_id, u);
+                    app.state::<crate::orchestra::Orchestra>().observe(&agent_id, session_id, u);
+                    if let Some(stream) = dsh_stream.as_mut() {
+                        match stream.filter_session_update(session_id, u) {
+                            crate::dsh::UpdateEffect::Pass => {}
+                            crate::dsh::UpdateEffect::Suppress => ui_update = None,
+                            crate::dsh::UpdateEffect::Replace(patched) => ui_update = Some(patched),
+                        }
+                    }
                 }
-                let _ = app.emit(
-                    "acp-update",
-                    json!({
-                        "agentId": agent_id,
-                        "profileId": profile_id,
-                        "sessionId": params.get("sessionId"),
-                        "update": params.get("update"),
-                    }),
-                );
+                if let Some(update) = ui_update {
+                    let _ = app.emit(
+                        "acp-update",
+                        json!({
+                            "agentId": agent_id,
+                            "profileId": profile_id,
+                            "sessionId": params.get("sessionId"),
+                            "update": update,
+                        }),
+                    );
+                }
+            }
+            Incoming::Notification { method, params } if method.starts_with("_baton/") => {
+                let Some(stream) = dsh_stream.as_mut() else { continue };
+                let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else { continue };
+                let hub = app.state::<Hub>();
+                if !hub.is_known_session(&agent_id, session_id) || hub.is_capturing(&agent_id, session_id) {
+                    continue;
+                }
+                for action in stream.handle(&method, session_id, &params) {
+                    match action {
+                        crate::dsh::StreamAction::UiUpdate { session_id, update } => {
+                            app.state::<crate::orchestra::Orchestra>().observe(&agent_id, &session_id, &Value::Null);
+                            let _ = app.emit(
+                                "acp-update",
+                                json!({
+                                    "agentId": agent_id,
+                                    "profileId": profile_id,
+                                    "sessionId": session_id,
+                                    "update": update,
+                                }),
+                            );
+                        }
+                        crate::dsh::StreamAction::Activity { session_id } => {
+                            app.state::<crate::orchestra::Orchestra>().observe(&agent_id, &session_id, &Value::Null);
+                        }
+                        crate::dsh::StreamAction::Notice { session_id, text, tone } => {
+                            app.state::<crate::orchestra::Orchestra>().observe(&agent_id, &session_id, &Value::Null);
+                            let _ = app.emit(
+                                "agent-notice",
+                                json!({
+                                    "agentId": agent_id,
+                                    "sessionId": session_id,
+                                    "text": text,
+                                    "tone": tone,
+                                }),
+                            );
+                        }
+                    }
+                }
             }
             // Claude adapter extension: who is logged in for this process.
             Incoming::Notification { method, params } if method == "_auth/status_update" => {
@@ -1209,11 +1326,13 @@ async fn pump_incoming(
 }
 
 /// Environment Baton gives an agent unless the user set the variable. Claude
-/// Code fails an MCP tool call after 60 s and moves one that runs past 2 min to
-/// the background; Baton's `wait` blocks longer than that on purpose.
+/// Code and OpenCode fail an MCP tool call after 60 s (and Claude moves one
+/// that runs past 2 min to the background); Baton's `wait` blocks longer than
+/// that on purpose.
 fn agent_default_env(agent_id: &str) -> &'static [(&'static str, &'static str)] {
     match agent_id {
         "claude" => &[("MCP_TOOL_TIMEOUT", "330000"), ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0")],
+        "opencode" => &[("OPENCODE_CONFIG_CONTENT", r#"{"experimental":{"mcp_timeout":330000}}"#)],
         _ => &[],
     }
 }
@@ -1287,6 +1406,10 @@ mod tests {
         let claude = agent_default_env("claude");
         assert!(claude.contains(&("MCP_TOOL_TIMEOUT", "330000")));
         assert!(claude.contains(&("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0")));
+        let opencode = agent_default_env("opencode");
+        assert_eq!(opencode, &[("OPENCODE_CONFIG_CONTENT", r#"{"experimental":{"mcp_timeout":330000}}"#)]);
+        let parsed: serde_json::Value = serde_json::from_str(opencode[0].1).unwrap();
+        assert_eq!(parsed["experimental"]["mcp_timeout"], 330000);
         assert!(agent_default_env("codex").is_empty());
     }
 
@@ -1321,10 +1444,11 @@ mod tests {
         assert!(has_usage_reader_def(&print));
         assert!(has_usage_reader_def(&app_server));
 
-        let (_rt, dir, hub) = test_hub("reader", vec![none, print, app_server]);
+        let (_rt, dir, hub) = test_hub("reader", vec![none, print, app_server, test_def("opencode", &[], &[])]);
         assert!(!hub.has_usage_reader("claude"));
         assert!(hub.has_usage_reader("antigravity"));
         assert!(hub.has_usage_reader("codex"));
+        assert!(!hub.has_usage_reader("opencode"));
         assert!(!hub.has_usage_reader("unknown"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1343,6 +1467,60 @@ mod tests {
         assert_eq!(hub.quota("claude", DEFAULT_PROFILE), Some(old_claude));
         assert!(!rt.block_on(hub.read_usage("antigravity", &Launch::new())));
         assert_eq!(hub.quota("antigravity", DEFAULT_PROFILE), Some(old_agy));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dsh_retries_once_without_patch_when_patched_process_exits() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("baton-hub-dsh-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake-dsh.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = \"--patch\" ]; then exit 2; fi; done\nread -r line\nprintf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{}}}\\n'\nsleep 5\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let def: AgentDef = serde_json::from_value(json!({
+            "id": "dsh",
+            "name": "dsh",
+            "command": script.to_string_lossy(),
+            "args": ["--profile", "acp"],
+        }))
+        .unwrap();
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let dirs = Dirs { config: dir.clone(), data: dir.clone() };
+        let core = Core::new(dirs, "0.0.0", recorder.clone(), rt.handle().clone(), Options::default());
+        let profiles = Arc::new(Profiles::load(&dir, &dir));
+        let mcp = Arc::new(McpStore::load(&dir));
+        let hub = Hub::new(core.clone(), vec![def], profiles, mcp, dir.join("options.json"));
+        core.manage(hub);
+
+        rt.block_on(async {
+            let hub = core.state::<Hub>();
+            let (_, agent_rt) = hub.runtime("dsh", dir.to_str().unwrap(), &Launch::new()).await.unwrap();
+            assert_eq!(agent_rt.init["protocolVersion"], 1);
+            // Let the first (failed patched) child's exit task settle and make sure it didn't emit "exited".
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let statuses: Vec<String> = recorder
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(n, _)| n == "agent-status")
+                .filter_map(|(_, p)| p.get("status").and_then(serde_json::Value::as_str).map(str::to_owned))
+                .collect();
+            assert_eq!(statuses, ["starting", "ready"]);
+            hub.stop_all().await;
+        });
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

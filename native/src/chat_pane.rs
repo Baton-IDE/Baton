@@ -7,7 +7,7 @@ use std::{
 };
 
 use baton_model::{
-    Attachment, Changes, ChatItem, is_delivered_tag, ItemChange, NoticeTone, PlanEntry, Session, TaskInfo, Turn,
+    Attachment, Changes, ChatItem, is_delivered_tag, ItemChange, NoticeTone, Session, TaskInfo, Turn,
     group_turns, regroup_from, session_key,
 };
 use gpui::{prelude::*, *};
@@ -29,7 +29,7 @@ use crate::{
     folder_banners::FolderBanners,
     chat_heights::{ChatHeights, Jump, RowContext},
     chat_rows::{Row, difference, tasks_by_turn, turn_rows},
-    chat_tool::{Details, ToolHost, chevron, details, duration_label, first_line, has_details, tool_row},
+    chat_tool::{Details, ToolHost, chevron, details, duration_label, first_line, has_details, render_plan_entries, tool_row},
     code::Doc,
     composer::{Composer, DROP_AREA, Sent},
     pending::PendingCards,
@@ -1005,20 +1005,6 @@ impl ChatPane {
             }
             ChatItem::Plan { entries, .. } => {
                 let done = entries.iter().filter(|e| e.status == "completed").count();
-                let entry = |e: &PlanEntry| {
-                    let checkbox = div().flex_none().size(px(12.)).rounded(px(4.)).border(px(1.5));
-                    let checkbox = match e.status.as_str() {
-                        "completed" => checkbox.border_color(t.ok).bg(t.ok),
-                        "in_progress" => checkbox.border_color(t.accent).bg(t.accent_soft),
-                        _ => checkbox.border_color(t.muted),
-                    };
-                    let label = div()
-                        .flex_1()
-                        .min_w_0()
-                        .when(e.status == "completed", |d| d.line_through())
-                        .child(e.content.clone());
-                    h_flex().items_center().gap(px(8.)).py(px(2.)).text_size(text(14.)).text_color(t.muted).child(checkbox).child(label)
-                };
                 v_flex()
                     .w_full()
                     .px(px(14.))
@@ -1037,7 +1023,7 @@ impl ChatPane {
                             .child(t!("Plan"))
                             .child(format!("{done}/{}", entries.len())),
                     )
-                    .child(v_flex().mt(px(8.)).children(entries.iter().map(entry)))
+                    .child(render_plan_entries(entries, cx))
                     .into_any_element()
             }
             _ => Empty.into_any_element(),

@@ -1435,13 +1435,13 @@ fn task_report(task: &Task, now: u64) -> Value {
 }
 
 /// Longest a single `wait` call may block for a lead running on `agent_id`.
-/// Claude Code fails MCP calls after 60 s unless `MCP_TOOL_TIMEOUT` is raised,
-/// which Baton does for the agents it starts (`hub::agent_default_env`, 330 s);
-/// stay under that and under its 5-minute idle limit for HTTP servers. Codex
-/// times tools out at 60s. Others keep a short wait.
+/// Claude Code and OpenCode fail MCP calls after 60 s unless their timeout is
+/// raised, which Baton does for the agents it starts (`hub::agent_default_env`,
+/// 330 s); stay under that and under Claude's 5-minute idle limit for HTTP
+/// servers. Codex times tools out at 60 s. Others keep a short wait.
 fn max_wait_for(agent_id: &str) -> Duration {
     match agent_id {
-        "claude" => Duration::from_secs(240),
+        "claude" | "opencode" => Duration::from_secs(240),
         "codex" => Duration::from_secs(50),
         _ => Duration::from_secs(40),
     }
@@ -2376,20 +2376,41 @@ const TOOL_NAMES: [&str; 8] =
 
 /// Whether `text` names one of Baton's own tools the way agents write MCP
 /// tools: `mcp__baton__delegate` (Claude), `mcp_baton_delegate` (Antigravity),
-/// `baton.delegate`, `baton/delegate`…
+/// `baton_delegate` (OpenCode), `baton.delegate`, `baton/delegate`…
 pub fn names_baton_tool(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     text.match_indices(SERVER_NAME).any(|(i, _)| {
-        if text[..i].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric()) {
-            return false; // part of a longer word
+        let before = &text[..i];
+        let valid_before = match before.chars().next_back() {
+            None => true,
+            Some(c) if !word(c) => true,
+            Some('_') => {
+                let stripped = before.strip_suffix("__").or_else(|| before.strip_suffix('_'));
+                stripped.and_then(|s| s.strip_suffix("mcp")).is_some_and(|s| !s.chars().next_back().is_some_and(word))
+            }
+            _ => false,
+        };
+        if !valid_before {
+            return false; // part of a longer word or another server's prefix
         }
         let after = &text[i + SERVER_NAME.len()..];
-        let sep = after.chars().take_while(|c| !c.is_ascii_alphanumeric()).count();
-        if sep == 0 || sep > 3 {
+        let mut sep_chars = 0usize;
+        let mut sep_bytes = 0usize;
+        for ch in after.chars() {
+            if ch.is_ascii_alphanumeric() {
+                break;
+            }
+            sep_chars += 1;
+            sep_bytes += ch.len_utf8();
+            if sep_chars > 3 {
+                return false;
+            }
+        }
+        if sep_chars == 0 {
             return false;
         }
-        let rest = &after[sep..];
+        let rest = &after[sep_bytes..];
         TOOL_NAMES.iter().any(|name| rest.starts_with(name) && !rest[name.len()..].starts_with(word))
     })
 }
@@ -2922,10 +2943,35 @@ mod tests {
 
     #[test]
     fn recognises_baton_tool_names() {
-        for yes in ["mcp__baton__delegate", "Run mcp_baton_list_agents", "baton.wait", "baton/get_result", "Baton: merge_task"] {
+        for yes in [
+            "mcp__baton__delegate",
+            "Run mcp_baton_list_agents",
+            "baton.wait",
+            "baton/get_result",
+            "Baton: merge_task",
+            "baton — wait",
+        ] {
             assert!(names_baton_tool(yes), "{yes}");
         }
-        for no in ["mcp_other_delegate", "rm -rf baton_wait_x", "mybaton_delegate", "baton_delegates", "baton", "delegate"] {
+        for tool in TOOL_NAMES {
+            let oc = format!("baton_{tool}");
+            assert!(names_baton_tool(&oc), "{oc}");
+            let oc_upper = format!("BATON_{tool}");
+            assert!(names_baton_tool(&oc_upper), "{oc_upper}");
+        }
+        for no in [
+            "mcp_other_delegate",
+            "rm -rf baton_wait_x",
+            "mybaton_delegate",
+            "my_baton_delegate",
+            "notmcp_baton_wait",
+            "baton_delegates",
+            "baton_delegate_extra",
+            "baton_other",
+            "baton_",
+            "baton",
+            "delegate",
+        ] {
             assert!(!names_baton_tool(no), "{no}");
         }
     }
@@ -2941,6 +2987,14 @@ mod tests {
             "toolCallId": "call_1", "name": "mcp_baton_list_agents", "title": "Run mcp_baton_list_agents",
             "kind": "other", "rawInput": { "toolSummary": "List team members" } } });
         assert_eq!(baton_tool_approval(&agy, None).as_deref(), Some("allow"));
+
+        // OpenCode names MCP tools `<server>_<tool>`.
+        let oc = json!({ "sessionId": "s", "options": options, "toolCall": {
+            "toolCallId": "call_oc", "title": "baton_delegate", "kind": "other" } });
+        assert_eq!(baton_tool_approval(&oc, None).as_deref(), Some("allow"));
+        let oc_other = json!({ "sessionId": "s", "options": options, "toolCall": {
+            "toolCallId": "call_oc2", "title": "baton_other", "kind": "other" } });
+        assert_eq!(baton_tool_approval(&oc_other, None), None);
 
         // Codex: the request may carry only the call id; the name came earlier.
         let codex = json!({ "sessionId": "s", "options": options, "_meta": { "is_mcp_tool_approval": true },
@@ -3575,6 +3629,7 @@ mod tests {
     #[test]
     fn max_wait_per_agent() {
         assert_eq!(max_wait_for("claude"), Duration::from_secs(240));
+        assert_eq!(max_wait_for("opencode"), Duration::from_secs(240));
         assert_eq!(max_wait_for("codex"), Duration::from_secs(50));
         assert_eq!(max_wait_for("dsh"), Duration::from_secs(40));
         assert_eq!(max_wait_for("antigravity"), Duration::from_secs(40));

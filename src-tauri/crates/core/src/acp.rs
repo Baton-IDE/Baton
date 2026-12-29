@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -31,6 +31,14 @@ impl RpcError {
 
     pub fn method_not_found(method: &str) -> Self {
         Self::new(-32601, format!("method not found: {method}"))
+    }
+
+    /// True when a request failed because the child process exited or its pipe closed.
+    pub fn is_transport_closed(&self) -> bool {
+        self.code == -32000
+            && (self.message == "agent process exited"
+                || self.message == "agent connection closed"
+                || self.message.starts_with("failed to write to agent:"))
     }
 
     fn from_value(v: &Value) -> Self {
@@ -82,6 +90,7 @@ pub struct AcpConnection {
     child: Mutex<Child>,
     next_id: AtomicI64,
     pending: Pending,
+    abandoned: AtomicBool,
 }
 
 impl AcpConnection {
@@ -108,31 +117,15 @@ impl AcpConnection {
             child: Mutex::new(child),
             next_id: AtomicI64::new(1),
             pending: Pending::default(),
+            abandoned: AtomicBool::new(false),
         });
 
         let stderr_tx = tx.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let _ = stderr_tx.send(Incoming::Stderr(line));
-            }
-        });
+        tokio::spawn(pump_stderr(stderr, stderr_tx));
 
         let reader_conn = conn.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let line = line.trim();
-                if line.is_empty() {
-                    continue;
-                }
-                match serde_json::from_str::<Value>(line) {
-                    Ok(msg) => route_message(msg, &tx),
-                    Err(_) => {
-                        let _ = tx.send(Incoming::Stderr(format!("[non-JSON stdout] {line}")));
-                    }
-                }
-            }
+            pump_stdout(stdout, &tx).await;
 
             // stdout closed: the agent is gone. The consumer fails whatever is
             // still pending once it reaches `Exited`, after any queued responses.
@@ -190,6 +183,15 @@ impl AcpConnection {
         }
     }
 
+    /// Another process takes this one's place before it was ever used, so nobody needs to hear of its end.
+    pub fn abandon(&self) {
+        self.abandoned.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_abandoned(&self) -> bool {
+        self.abandoned.load(Ordering::Relaxed)
+    }
+
     /// Wait until the child process has exited (reaping it).
     pub async fn wait_exit(&self) {
         let _ = self.child.lock().await.wait().await;
@@ -201,6 +203,52 @@ impl AcpConnection {
         let mut stdin = self.stdin.lock().await;
         stdin.write_all(&line).await?;
         stdin.flush().await
+    }
+}
+
+/// Read one `\n`-terminated (or EOF-terminated) line as lossy UTF-8, stripping
+/// trailing `\r`/`\n`. Unlike `AsyncBufReadExt::lines`, invalid UTF-8 bytes are
+/// replaced instead of silently stopping the reader.
+async fn read_lossy_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<Option<String>> {
+    buf.clear();
+    let n = reader.read_until(b'\n', buf).await?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.ends_with(b"\n") {
+        buf.pop();
+        if buf.ends_with(b"\r") {
+            buf.pop();
+        }
+    }
+    Ok(Some(String::from_utf8_lossy(buf).into_owned()))
+}
+
+async fn pump_stderr<R: tokio::io::AsyncRead + Unpin>(stderr: R, tx: mpsc::UnboundedSender<Incoming>) {
+    let mut reader = BufReader::new(stderr);
+    let mut buf = Vec::new();
+    while let Ok(Some(line)) = read_lossy_line(&mut reader, &mut buf).await {
+        let _ = tx.send(Incoming::Stderr(line));
+    }
+}
+
+async fn pump_stdout<R: tokio::io::AsyncRead + Unpin>(stdout: R, tx: &mpsc::UnboundedSender<Incoming>) {
+    let mut reader = BufReader::new(stdout);
+    let mut buf = Vec::new();
+    while let Ok(Some(line)) = read_lossy_line(&mut reader, &mut buf).await {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(line) {
+            Ok(msg) => route_message(msg, tx),
+            Err(_) => {
+                let _ = tx.send(Incoming::Stderr(format!("[non-JSON stdout] {line}")));
+            }
+        }
     }
 }
 
@@ -288,5 +336,48 @@ mod tests {
         // Responses to ids we never send (non-numeric) and junk are dropped.
         assert!(route(json!({ "jsonrpc": "2.0", "id": "x", "result": {} })).is_none());
         assert!(route(json!({ "hello": "world" })).is_none());
+    }
+
+    #[test]
+    fn stdout_reader_survives_invalid_utf8_and_keeps_reading() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"junk \xff\xfe bytes\r\n");
+        raw.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"text\":\"a\xffb\"}}\n");
+        raw.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{\"ok\":true}}");
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        rt.block_on(pump_stdout(&raw[..], &tx));
+        drop(tx);
+
+        let mut items = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            items.push(msg);
+        }
+        assert_eq!(items.len(), 3);
+        assert!(matches!(&items[0], Incoming::Stderr(s) if s == "[non-JSON stdout] junk \u{FFFD}\u{FFFD} bytes"));
+        assert!(matches!(
+            &items[1],
+            Incoming::Notification { method, params }
+            if method == "session/update" && params["text"] == "a\u{FFFD}b"
+        ));
+        assert!(matches!(
+            &items[2],
+            Incoming::Response { id: 42, result: Ok(v) } if v == &json!({ "ok": true })
+        ));
+    }
+
+    #[test]
+    fn stderr_reader_survives_invalid_utf8_until_eof() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let raw = b"first\r\nbad \x80\xff line\nlast";
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        rt.block_on(pump_stderr(&raw[..], tx));
+
+        let mut lines = Vec::new();
+        while let Ok(Incoming::Stderr(line)) = rx.try_recv() {
+            lines.push(line);
+        }
+        assert_eq!(lines, ["first", "bad \u{FFFD}\u{FFFD} line", "last"]);
     }
 }

@@ -3,7 +3,8 @@
 
 use crate::team::{InboxItem, TaskInfo, TaskSession};
 use crate::types::{
-    session_key, AgentStatus, AuthStatus, ElicitationCloseReason, ElicitationRequest, PermissionRequest, QuotaEntry,
+    session_key, AgentStatus, AuthStatus, ElicitationCloseReason, ElicitationRequest, NoticeTone, PermissionRequest,
+    QuotaEntry,
 };
 use crate::usage::quotas_from_usage_report;
 use serde::Deserialize;
@@ -32,6 +33,11 @@ pub enum BackendEvent {
         agent_id: String,
         status: AgentStatus,
         message: Option<String>,
+    },
+    AgentNotice {
+        key: String,
+        text: String,
+        tone: NoticeTone,
     },
     AgentLog {
         agent_id: String,
@@ -91,6 +97,15 @@ struct AgentStatusPayload {
     status: AgentStatus,
     #[serde(default)]
     message: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentNoticePayload {
+    agent_id: String,
+    session_id: String,
+    text: String,
+    tone: NoticeTone,
 }
 
 #[derive(Deserialize)]
@@ -155,6 +170,16 @@ impl BackendEvent {
                     agent_id: p.agent_id,
                     status: p.status,
                     message: p.message,
+                })
+            }
+            "agent-notice" => {
+                let p: AgentNoticePayload = serde_json::from_value(payload).ok()?;
+                (!p.agent_id.is_empty() && !p.session_id.is_empty() && !p.text.is_empty()).then(|| {
+                    Self::AgentNotice {
+                        key: session_key(&p.agent_id, &p.session_id),
+                        text: p.text,
+                        tone: p.tone,
+                    }
                 })
             }
             "task-update" => {
@@ -287,6 +312,49 @@ mod tests {
             })
         );
 
+        let notice = BackendEvent::parse(
+            "agent-notice",
+            json!({
+                "agentId": "dsh",
+                "sessionId": "s1",
+                "text": "The connection to DeepSeek was lost. Trying again (1)…",
+                "tone": "info"
+            }),
+        );
+        assert_eq!(
+            notice,
+            Some(BackendEvent::AgentNotice {
+                key: "dsh:s1".to_owned(),
+                text: "The connection to DeepSeek was lost. Trying again (1)…".to_owned(),
+                tone: NoticeTone::Info,
+            })
+        );
+        assert_eq!(
+            BackendEvent::parse(
+                "agent-notice",
+                json!({ "agentId": "dsh", "sessionId": "s1", "text": "err", "tone": "error" }),
+            ),
+            Some(BackendEvent::AgentNotice {
+                key: "dsh:s1".to_owned(),
+                text: "err".to_owned(),
+                tone: NoticeTone::Error,
+            })
+        );
+        assert_eq!(
+            BackendEvent::parse(
+                "agent-notice",
+                json!({ "agentId": "dsh", "sessionId": "s1", "text": "", "tone": "info" }),
+            ),
+            None
+        );
+        assert_eq!(
+            BackendEvent::parse(
+                "agent-notice",
+                json!({ "agentId": "dsh", "sessionId": "s1", "text": "x", "tone": "bogus" }),
+            ),
+            None
+        );
+
         let log = BackendEvent::parse(
             "agent-log",
             json!({ "agentId": "claude", "line": "started" }),
@@ -366,6 +434,7 @@ mod tests {
             "acp-elicitation",
             "acp-elicitation-closed",
             "agent-status",
+            "agent-notice",
             "agent-log",
             "agent-auth",
             "account-usage",

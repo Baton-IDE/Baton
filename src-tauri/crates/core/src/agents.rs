@@ -161,6 +161,12 @@ const GOOGLE_INSTALL_NOTE: &str = mark!("This is Google's official install scrip
 const CODEX_LOGIN_HINT: &str = mark!("The sign-in button opens a ChatGPT account sign-in in a terminal.");
 const CODEX_LOGIN_NOTE: &str = mark!("Sign in to your ChatGPT account in the browser and you're done.");
 const CODEX_INSTALL_NOTE: &str = mark!("All you need is Node.js. The Codex adapter is downloaded on first run.");
+const OPENCODE_LOGIN_HINT: &str = mark!("Sign in to OpenCode with the sign-in button to choose a provider and paste its API key in a terminal.");
+const OPENCODE_LOGIN_NOTE: &str = mark!("Choose your provider and paste its API key in the terminal. The key stays in OpenCode.");
+const OPENCODE_ALLOW: &str = mark!("Runs without asking");
+const OPENCODE_ALLOW_ABOUT: &str = mark!("Edits files and runs commands without approval");
+const OPENCODE_ASK: &str = mark!("Ask first");
+const OPENCODE_ASK_ABOUT: &str = mark!("Asks for approval before editing files or running commands");
 
 /// Each of those texts with what earlier versions saved in its place, so that users' files are still recognised.
 const STORED_TEXTS: &[(&str, &str)] = &[
@@ -182,6 +188,12 @@ const STORED_TEXTS: &[(&str, &str)] = &[
     (CODEX_LOGIN_HINT, "로그인 버튼을 누르면 터미널에서 ChatGPT 계정 로그인이 열려요."),
     (CODEX_LOGIN_NOTE, "브라우저에서 ChatGPT 계정으로 로그인하면 끝나요."),
     (CODEX_INSTALL_NOTE, "Node.js만 있으면 돼요. Codex 어댑터는 처음 실행할 때 자동으로 받아요."),
+    (OPENCODE_LOGIN_HINT, OPENCODE_LOGIN_HINT),
+    (OPENCODE_LOGIN_NOTE, OPENCODE_LOGIN_NOTE),
+    (OPENCODE_ALLOW, OPENCODE_ALLOW),
+    (OPENCODE_ALLOW_ABOUT, OPENCODE_ALLOW_ABOUT),
+    (OPENCODE_ASK, OPENCODE_ASK),
+    (OPENCODE_ASK_ABOUT, OPENCODE_ASK_ABOUT),
 ];
 
 /// A built-in text of agents.json in the user's language; what the user wrote stays as it is.
@@ -334,6 +346,50 @@ pub fn default_agents() -> Vec<AgentDef> {
             usage_app_server: vec!["-y".into(), "@openai/codex@0.176.1".into(), "app-server".into()],
             use_system_cli: true,
             install: via_npx(CODEX_INSTALL_NOTE),
+        },
+        AgentDef {
+            id: "opencode".into(),
+            name: "OpenCode".into(),
+            description: "OpenCode: models of many API providers".into(),
+            command: "opencode".into(),
+            args: vec!["acp".into()],
+            env: HashMap::new(),
+            login_hint: OPENCODE_LOGIN_HINT.into(),
+            default_config: HashMap::new(),
+            process_per_workspace: false,
+            launch_options: vec![LaunchOption {
+                id: "permission".into(),
+                name: DSH_PERMISSION.into(),
+                category: Some("mode".into()),
+                env: "OPENCODE_PERMISSION".into(),
+                default: "{}".into(),
+                choices: vec![
+                    LaunchChoice {
+                        value: "{}".into(),
+                        name: OPENCODE_ALLOW.into(),
+                        description: OPENCODE_ALLOW_ABOUT.into(),
+                    },
+                    LaunchChoice {
+                        value: r#"{"edit":"ask","bash":"ask"}"#.into(),
+                        name: OPENCODE_ASK.into(),
+                        description: OPENCODE_ASK_ABOUT.into(),
+                    },
+                ],
+            }],
+            profile_env: None,
+            login_args: vec!["auth".into(), "login".into()],
+            login_note: OPENCODE_LOGIN_NOTE.into(),
+            lead_config: HashMap::new(),
+            usage_args: Vec::new(),
+            usage_app_server: Vec::new(),
+            use_system_cli: true,
+            install: Some(Install {
+                unix: Some("npm install -g opencode-ai".into()),
+                windows: Some("npm install -g opencode-ai".into()),
+                requires: vec!["npm".into()],
+                url: "https://opencode.ai/docs".into(),
+                note: String::new(),
+            }),
         },
     ]
 }
@@ -740,10 +796,33 @@ mod tests {
         std::fs::write(config_path(&dir), serde_json::to_string(&old).unwrap()).unwrap();
 
         let ids: Vec<String> = load_or_init(&dir).unwrap().into_iter().map(|a| a.id).collect();
-        assert_eq!(ids, ["claude", "dsh", "mine", "antigravity", "codex"]);
+        assert_eq!(ids, ["claude", "dsh", "mine", "antigravity", "codex", "opencode"]);
         let saved: Vec<AgentDef> = serde_json::from_str(&std::fs::read_to_string(config_path(&dir)).unwrap()).unwrap();
-        assert_eq!(saved.len(), 5, "the additions are written back");
+        assert_eq!(saved.len(), 6, "the additions are written back");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opencode_launch_options_and_defaults() {
+        let def = default_agents().into_iter().find(|a| a.id == "opencode").unwrap();
+        assert_eq!(def.command, "opencode");
+        assert_eq!(def.args, ["acp"]);
+        assert_eq!(def.login_args, ["auth", "login"]);
+        assert!(def.profile_env.is_none());
+        assert!(!def.process_per_workspace);
+        assert!(def.default_config.is_empty());
+        assert!(def.lead_config.is_empty());
+        assert!(def.usage_args.is_empty() && def.usage_app_server.is_empty());
+        assert!(adapter_pin(&def).is_none());
+
+        assert_eq!(
+            def.resolve_launch(&HashMap::new()),
+            vec![("permission".into(), "OPENCODE_PERMISSION".into(), "{}".into())]
+        );
+        let ask = HashMap::from([("permission".into(), r#"{"edit":"ask","bash":"ask"}"#.into())]);
+        assert_eq!(def.resolve_launch(&ask)[0].2, r#"{"edit":"ask","bash":"ask"}"#);
+        let bogus = HashMap::from([("permission".into(), "other".into())]);
+        assert_eq!(def.resolve_launch(&bogus)[0].2, "{}");
     }
 
     #[test]
@@ -774,7 +853,7 @@ mod tests {
         let second = load_or_init(&dir).unwrap();
         let ids = |a: &[AgentDef]| a.iter().map(|d| d.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&first), ids(&second));
-        assert_eq!(ids(&first), ["claude", "dsh", "antigravity", "codex"]);
+        assert_eq!(ids(&first), ["claude", "dsh", "antigravity", "codex", "opencode"]);
 
         std::fs::write(config_path(&dir), "not json").unwrap();
         assert!(load_or_init(&dir).is_err(), "a broken file is reported, not overwritten");

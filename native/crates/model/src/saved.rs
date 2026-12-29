@@ -629,10 +629,13 @@ impl Session {
             Some(Value::String(s)) => s,
             _ => t!("Chat").to_owned(),
         };
-        let items = match map.remove("items") {
+        let mut items: Vec<ChatItem> = match map.remove("items") {
             Some(Value::Array(arr)) => arr.into_iter().map(ChatItem::from_saved_value).collect(),
             _ => Vec::new(),
         };
+        for item in &mut items {
+            crate::tool_input::enrich_item(&cwd, item);
+        }
         let config_options = match map.remove("configOptions") {
             Some(Value::Array(arr)) => arr
                 .into_iter()
@@ -1009,6 +1012,58 @@ mod tests {
         let saved = s.to_saved_value();
         for live in LIVE_SESSION_KEYS {
             assert!(saved.get(*live).is_none(), "{live} leaked into saved JSON");
+        }
+    }
+
+    #[test]
+    fn saved_dsh_tools_are_enriched_on_load() {
+        let raw = json!({
+            "key": "dsh:old",
+            "agentId": "dsh",
+            "sessionId": "old",
+            "cwd": "/work/app",
+            "items": [
+                {
+                    "kind": "tool",
+                    "id": "1",
+                    "toolCallId": "c1",
+                    "title": "bash",
+                    "toolKind": "other",
+                    "status": "completed",
+                    "content": [{ "type": "content", "content": { "type": "text", "text": "ok" } }],
+                    "locations": [],
+                    "rawInput": { "command": "git status", "description": "Check repo status" }
+                },
+                {
+                    "kind": "tool",
+                    "id": "2",
+                    "toolCallId": "c2",
+                    "title": "write",
+                    "toolKind": "other",
+                    "status": "completed",
+                    "content": [{ "type": "content", "content": { "type": "text", "text": "Wrote file" } }],
+                    "locations": [],
+                    "rawInput": { "file_path": "/work/app/src/new.rs", "content": "pub fn hi() {}\n" }
+                }
+            ]
+        });
+        let s = Session::from_saved_value(raw).unwrap();
+        match &s.items[0] {
+            ChatItem::Tool { title, tool_kind, .. } => {
+                assert_eq!(title, "git status");
+                assert_eq!(tool_kind, "execute");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        match &s.items[1] {
+            ChatItem::Tool { title, tool_kind, locations, content, .. } => {
+                assert_eq!(title, "Write src/new.rs");
+                assert_eq!(tool_kind, "edit");
+                assert_eq!(locations, &[ToolLocation { path: "/work/app/src/new.rs".into(), line: None }]);
+                assert_eq!(content[0], ToolCallContent::diff("/work/app/src/new.rs", None, "pub fn hi() {}\n"));
+                assert_eq!(content[1].as_text(), Some("Wrote file"));
+            }
+            other => panic!("unexpected {other:?}"),
         }
     }
 }

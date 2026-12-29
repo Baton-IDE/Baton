@@ -333,6 +333,7 @@ fn agent_name(id: &str, support: &[McpAgentSupport]) -> String {
         "codex" => "Codex",
         "antigravity" => "Antigravity",
         "dsh" => "DeepSeek",
+        "opencode" => "OpenCode",
         other => other,
     })
     .to_owned()

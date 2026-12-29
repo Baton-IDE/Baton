@@ -1703,6 +1703,21 @@ impl Frame {
         let folder = tab.read(cx).cwd.clone();
         if self.terminals.update(cx, |terminals, cx| terminals.close_tab(tab, cx)) {
             self.select_folder(folder, cx);
+            // OpenCode reads its provider keys once at startup, so restart a running process after `opencode auth login`,
+            // unless that would end an answer.
+            let working = self.store.read(cx).state.sessions.iter().any(|s| s.busy && s.agent_id == login.agent_id);
+            if login.agent_id == "opencode"
+                && !working
+                && let Some(admin) = self.admin.clone()
+            {
+                let stop = admin.stop_agent(login.agent_id.clone());
+                cx.spawn(async move |this, cx| {
+                    let _ = stop.await;
+                    let _ = this.update(cx, |this, cx| this.retry(login.agent_id, login.profile_id, cx));
+                })
+                .detach();
+                return;
+            }
             self.retry(login.agent_id, login.profile_id, cx);
         }
     }

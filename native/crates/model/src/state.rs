@@ -402,8 +402,18 @@ pub struct AppState {
     parked: BTreeMap<WindowId, Place>,
     /// Updates held for sessions not yet registered (ordered oldest-first for FIFO eviction).
     early: Vec<(String, Vec<Value>)>,
+    /// Un-enriched fields of in-flight raw tool calls (e.g. `dsh`) so later updates re-derive cleanly.
+    raw_tools: BTreeMap<(String, String), RawTool>,
     run_prefix: String,
     id_counter: u64,
+}
+
+#[derive(Debug, Clone)]
+struct RawTool {
+    title: String,
+    tool_kind: String,
+    locations: Vec<ToolLocation>,
+    content: Vec<ToolCallContent>,
 }
 
 impl Default for AppState {
@@ -446,6 +456,7 @@ impl AppState {
             focused: WindowId::default(),
             parked: BTreeMap::new(),
             early: Vec::new(),
+            raw_tools: BTreeMap::new(),
             run_prefix: make_run_prefix(),
             id_counter: 0,
         }
@@ -596,6 +607,9 @@ impl AppState {
                 status,
                 message,
             }),
+            BackendEvent::AgentNotice { key, text, tone } => {
+                self.apply(Action::Notice { key, text, tone })
+            }
             BackendEvent::AgentLog { agent_id, line } => {
                 self.apply(Action::Log { agent_id, line })
             }
@@ -908,6 +922,7 @@ impl AppState {
             Action::CloseSession { key } => {
                 let prev_len = self.sessions.len();
                 self.sessions.retain(|s| s.key != key);
+                self.raw_tools.retain(|(k, _), _| k != &key);
                 if self.sessions.len() != prev_len {
                     changes.session_list_changed = true;
                 }
@@ -1327,7 +1342,13 @@ impl AppState {
                 changes.session_item(&s.key, item_change);
             }
             "tool_call" | "tool_call_update" => {
-                if let Some(item_change) = upsert_tool(s, obj, || self.next_id()) {
+                let run_prefix = &self.run_prefix;
+                let id_counter = &mut self.id_counter;
+                let next_id = || {
+                    *id_counter += 1;
+                    format!("{run_prefix}-{}", *id_counter)
+                };
+                if let Some(item_change) = upsert_tool(s, obj, &mut self.raw_tools, next_id) {
                     changes.session_item(&s.key, item_change);
                 }
             }
@@ -1503,6 +1524,8 @@ fn content_chunk_text(content: Option<&Value>) -> String {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned()
+    } else if let Some(img) = content.and_then(crate::tool_input::value_image) {
+        format!("\n[{}]\n", crate::tool_input::image_label(img.mime_type, img.data))
     } else {
         format!("\n[{}]\n", kind.unwrap_or("content"))
     }
@@ -1551,9 +1574,11 @@ fn append_text(
 fn upsert_tool(
     s: &mut Session,
     obj: &Map<String, Value>,
+    raw_tools: &mut BTreeMap<(String, String), RawTool>,
     next_id: impl FnOnce() -> String,
 ) -> Option<ItemChange> {
     let tool_call_id = obj.get("toolCallId").and_then(Value::as_str)?;
+    let raw_key = (s.key.clone(), tool_call_id.to_owned());
     let existing_idx = s
         .items
         .iter()
@@ -1571,7 +1596,60 @@ fn upsert_tool(
             ..
         } = &mut s.items[idx]
         {
-            apply_tool_patch(obj, title, tool_kind, status, content, locations, raw_input, extra);
+            if let Some(mut raw) = raw_tools.remove(&raw_key) {
+                apply_tool_patch(
+                    obj,
+                    &mut raw.title,
+                    &mut raw.tool_kind,
+                    status,
+                    &mut raw.content,
+                    &mut raw.locations,
+                    raw_input,
+                    extra,
+                );
+                let track = status != "completed"
+                    && status != "failed"
+                    && crate::tool_input::needs_enrichment(&raw.tool_kind, &raw.title);
+                *title = raw.title.clone();
+                *tool_kind = raw.tool_kind.clone();
+                *content = raw.content.clone();
+                *locations = raw.locations.clone();
+                if track {
+                    raw_tools.insert(raw_key, raw);
+                }
+                crate::tool_input::enrich_tool(
+                    &s.cwd,
+                    title,
+                    tool_kind,
+                    content,
+                    locations,
+                    raw_input.as_ref(),
+                );
+            } else {
+                apply_tool_patch(obj, title, tool_kind, status, content, locations, raw_input, extra);
+                if crate::tool_input::needs_enrichment(tool_kind, title) {
+                    if status != "completed" && status != "failed" {
+                        raw_tools.insert(
+                            raw_key,
+                            RawTool {
+                                title: title.clone(),
+                                tool_kind: tool_kind.clone(),
+                                locations: locations.clone(),
+                                content: content.clone(),
+                            },
+                        );
+                    }
+                    crate::tool_input::enrich_tool(
+                        &s.cwd,
+                        title,
+                        tool_kind,
+                        content,
+                        locations,
+                        raw_input.as_ref(),
+                    );
+                }
+            }
+            crate::tool_input::shorten_path_title(&s.cwd, title, locations);
         }
         return Some(ItemChange::One(idx));
     }
@@ -1594,6 +1672,28 @@ fn upsert_tool(
         &mut raw_input,
         &mut extra,
     );
+    if crate::tool_input::needs_enrichment(&tool_kind, &title) {
+        if status != "completed" && status != "failed" {
+            raw_tools.insert(
+                raw_key,
+                RawTool {
+                    title: title.clone(),
+                    tool_kind: tool_kind.clone(),
+                    locations: locations.clone(),
+                    content: content.clone(),
+                },
+            );
+        }
+        crate::tool_input::enrich_tool(
+            &s.cwd,
+            &mut title,
+            &mut tool_kind,
+            &mut content,
+            &mut locations,
+            raw_input.as_ref(),
+        );
+    }
+    crate::tool_input::shorten_path_title(&s.cwd, &mut title, &locations);
     let idx = s.items.len();
     s.items.push(ChatItem::Tool {
         id,
@@ -3060,5 +3160,108 @@ mod tests {
         let sessions = vec![Session { cwd: "/a".into(), ..saved("a", "x", 1) }];
         state.apply(Action::Restore { sessions, active_key: Some("claude:a".into()) });
         assert_eq!(places(&state), [BOTH[0], (None, None)], "the empty window stays empty");
+    }
+
+    #[test]
+    fn agent_notice_splits_streamed_text_and_thought_items() {
+        let mut state = AppState::new();
+        state.apply(Action::SessionCreated {
+            agent_id: "dsh".into(),
+            session_id: "s1".into(),
+            cwd: "/w".into(),
+            title: String::new(),
+            launch: Launch::new(),
+            config_options: vec![],
+            modes: None,
+            lead: None,
+        });
+        let chunk = |kind: &str, text: &str| {
+            BackendEvent::AcpUpdate(AgentUpdate {
+                agent_id: "dsh".into(),
+                profile_id: "default".into(),
+                session_id: "s1".into(),
+                update: json!({ "sessionUpdate": kind, "content": { "type": "text", "text": text } }),
+            })
+        };
+
+        state.apply_event(chunk("agent_thought_chunk", "first try"));
+        let notice = BackendEvent::parse(
+            "agent-notice",
+            json!({ "agentId": "dsh", "sessionId": "s1", "text": "Trying again (1/5)…", "tone": "info" }),
+        )
+        .unwrap();
+        state.apply_event(notice);
+        state.apply_event(chunk("agent_thought_chunk", "second try"));
+        state.apply_event(chunk("agent_message_chunk", "part 1"));
+        state.apply_event(BackendEvent::AgentNotice {
+            key: "dsh:s1".into(),
+            text: "Another notice".into(),
+            tone: NoticeTone::Error,
+        });
+        state.apply_event(chunk("agent_message_chunk", "part 2"));
+
+        let items = &state.session("dsh:s1").unwrap().items;
+        assert_eq!(items.len(), 6);
+        assert!(matches!(&items[0], ChatItem::Thought { text, .. } if text == "first try"));
+        assert!(matches!(&items[1], ChatItem::Notice { text, tone: NoticeTone::Info, .. } if text == "Trying again (1/5)…"));
+        assert!(matches!(&items[2], ChatItem::Thought { text, .. } if text == "second try"));
+        assert!(matches!(&items[3], ChatItem::Assistant { text, .. } if text == "part 1"));
+        assert!(matches!(&items[4], ChatItem::Notice { text, tone: NoticeTone::Error, .. } if text == "Another notice"));
+        assert!(matches!(&items[5], ChatItem::Assistant { text, .. } if text == "part 2"));
+    }
+
+    #[test]
+    fn dsh_tool_updates_derive_kind_title_locations_and_preserve_diff_after_output() {
+        let mut state = AppState::new();
+        state.apply(Action::SessionCreated {
+            agent_id: "dsh".into(),
+            session_id: "s1".into(),
+            cwd: "/work".into(),
+            title: "t".into(),
+            launch: Launch::new(),
+            config_options: vec![],
+            modes: None,
+            lead: None,
+        });
+        let upd = |u: Value| Action::Update(AgentUpdate {
+            agent_id: "dsh".into(),
+            profile_id: "default".into(),
+            session_id: "s1".into(),
+            update: u,
+        });
+
+        // Partial tool_call without rawInput yet, then full rawInput, then completed with text output.
+        state.apply(upd(json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "edit", "kind": "other", "status": "in_progress"
+        })));
+        state.apply(upd(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "c1",
+            "rawInput": { "file_path": "/work/src/a.rs", "old_string": "old", "new_string": "new" }
+        })));
+        state.apply(upd(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "Edited /work/src/a.rs" } }]
+        })));
+
+        let items = &state.session("dsh:s1").unwrap().items;
+        match &items[0] {
+            ChatItem::Tool { title, tool_kind, status, locations, content, .. } => {
+                assert_eq!(title, "Edit src/a.rs");
+                assert_eq!(tool_kind, "edit");
+                assert_eq!(status, "completed");
+                assert_eq!(locations, &[ToolLocation { path: "/work/src/a.rs".into(), line: None }]);
+                assert_eq!(content.len(), 2);
+                assert_eq!(content[0], ToolCallContent::diff("/work/src/a.rs", Some("old".into()), "new"));
+                assert_eq!(content[1].as_text(), Some("Edited /work/src/a.rs"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        // Assistant image chunks format as a short label instead of "[image]" or base64.
+        state.apply(upd(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "image", "mimeType": "image/png", "data": "SGVsbG8=" }
+        })));
+        assert_eq!(state.session("dsh:s1").unwrap().items[1].text(), Some("\n[Image (PNG, 5 B)]\n"));
     }
 }

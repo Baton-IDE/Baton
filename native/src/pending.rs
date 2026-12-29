@@ -2,7 +2,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use baton_model::{AppState, ElicitationRequest, PermissionRequest, session_key};
+use baton_model::{
+    AppState, ElicitationRequest, ItemChange, PermissionRequest, Session, ToolCallContent,
+    session_key, tool_input,
+};
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon,
@@ -17,6 +20,7 @@ use gpui_component::{
 use serde_json::Value;
 
 use crate::{
+    chat_tool,
     question_form::{
         self, Answers, OTHER_LABEL, Question, QuestionKind, build_content, can_submit,
         initial_answers, late_questions, parse_questions, shown_message,
@@ -63,10 +67,16 @@ impl PendingCards {
     pub fn new(store: Entity<Store>, key: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store_sub = cx.subscribe_in(&store, window, |this, _, event: &StoreEvent, window, cx| {
             let StoreEvent::Changed(changes) = event;
+            let tool_changed = changes
+                .sessions
+                .get(&this.key)
+                .is_some_and(|c| c.items != ItemChange::None)
+                && !this.matching_permissions(&this.store.read(cx).state).is_empty();
             if changes.permissions_changed
                 || changes.elicitations_changed
                 || changes.agents_changed
                 || changes.session_list_changed
+                || tool_changed
             {
                 this.sync_forms(window, cx);
                 cx.notify();
@@ -326,20 +336,41 @@ impl PendingCards {
     fn render_permission(
         &self,
         req: &PermissionRequest,
+        session: Option<&Session>,
         agent_name: String,
         tab_index: &mut isize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         let t = tokens(cx);
-        let title = req
-            .tool_call
-            .as_ref()
-            .and_then(|t| t.title.as_deref())
+        let resolved = tool_input::resolve_permission_tool(req, session);
+        let kind = resolved.kind.as_deref().unwrap_or("other");
+        let title = resolved
+            .title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
             .unwrap_or(t!("Run a tool"))
             .to_owned();
+        let shell_desc = (kind == "execute")
+            .then(|| tool_input::shell_input(resolved.raw_input.as_ref()))
+            .flatten()
+            .and_then(|s| s.description)
+            .filter(|desc| desc != &title);
+        let diffs: Vec<(&str, Option<&str>, &str)> = resolved
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|part| match part {
+                ToolCallContent::Diff { path, old_text, new_text, .. } => {
+                    Some((path.as_str(), old_text.as_deref(), new_text.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
         let req_key = req.key.clone();
         let scroll_id = SharedString::from(format!("perm-title-{}", req.key));
+        let diff_scroll_id = SharedString::from(format!("perm-diff-{}", req.key));
 
         let mut actions = h_flex().flex_wrap().gap(px(6.));
         for (i, opt) in req.options.iter().enumerate() {
@@ -361,7 +392,7 @@ impl PendingCards {
             actions = actions.child(btn);
         }
 
-        Self::card_shell(cx)
+        let mut card = Self::card_shell(cx)
             .child(
                 h_flex()
                     .items_center()
@@ -375,22 +406,76 @@ impl PendingCards {
                             .child(div().font_weight(FontWeight::BOLD).child(agent_name))
                             .child(t!("Permission request")),
                     ),
-            )
-            .child(
+            );
+
+        if let Some(desc) = shell_desc {
+            card = card.child(
                 div()
-                    .id(scroll_id)
                     .w_full()
                     .min_w_0()
                     .mt(px(6.))
+                    .text_size(text(12.5))
+                    .text_color(t.text_2)
+                    .child(desc),
+            );
+        }
+
+        card = card.child(
+            div()
+                .id(scroll_id)
+                .w_full()
+                .min_w_0()
+                .mt(px(6.))
+                .mb(px(if diffs.is_empty() { 10. } else { 6. }))
+                .max_h(px(160.))
+                .overflow_y_scrollbar()
+                .font_family(theme.mono_font_family.clone())
+                .text_size(text(13.))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_start()
+                        .gap(px(6.))
+                        .child(
+                            Icon::new(chat_tool::tool_icon(kind, &title))
+                                .size(px(14.))
+                                .flex_none()
+                                .mt(px(2.))
+                                .text_color(t.text_2),
+                        )
+                        .child(div().flex_1().min_w_0().child(title)),
+                ),
+        );
+
+        if !diffs.is_empty() {
+            let mut diff_list = v_flex().w_full().min_w_0().gap(px(6.));
+            let show_paths = diffs.len() > 1;
+            for (path, old, new) in diffs {
+                if show_paths {
+                    diff_list = diff_list.child(
+                        div()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(text(11.5))
+                            .text_color(t.muted)
+                            .child(path.to_owned()),
+                    );
+                }
+                diff_list = diff_list.child(chat_tool::render_diff_preview(old, new, cx));
+            }
+            card = card.child(
+                div()
+                    .id(diff_scroll_id)
+                    .w_full()
+                    .min_w_0()
                     .mb(px(10.))
-                    .max_h(px(160.))
+                    .max_h(px(180.))
                     .overflow_y_scrollbar()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(text(13.))
-                    .child(div().w_full().min_w_0().child(title)),
-            )
-            .child(actions)
-            .into_any_element()
+                    .child(diff_list),
+            );
+        }
+
+        card.child(actions).into_any_element()
     }
 
     fn render_question(
@@ -654,6 +739,7 @@ impl Render for PendingCards {
             .into_iter()
             .map(|p| (p.clone(), Self::agent_name(state, &p.agent_id)))
             .collect();
+        let session = (!perms.is_empty()).then(|| state.session(&self.key).cloned()).flatten();
         let questions: Vec<(ElicitationRequest, String)> = self
             .matching_elicitations(state)
             .into_iter()
@@ -667,7 +753,13 @@ impl Render for PendingCards {
         let mut tab_index = 0;
         let mut container = v_flex().w_full().min_w_0().gap(px(14.)).tab_group();
         for (perm, agent_name) in &perms {
-            container = container.child(self.render_permission(perm, agent_name.clone(), &mut tab_index, cx));
+            container = container.child(self.render_permission(
+                perm,
+                session.as_ref(),
+                agent_name.clone(),
+                &mut tab_index,
+                cx,
+            ));
         }
         for (req, agent_name) in &questions {
             container = container.child(self.render_question(req, agent_name.clone(), &mut tab_index, cx));
@@ -1010,5 +1102,76 @@ mod tests {
                 content: Some(json!({ "name": "한글" })),
             }]
         );
+    }
+
+    #[gpui::test]
+    fn permission_without_title_takes_command_and_diff_from_session_tool_call(cx: &mut TestAppContext) {
+        let mut state = make_state();
+        state.apply(Action::Update(baton_model::AgentUpdate {
+            agent_id: "claude".into(),
+            profile_id: "default".into(),
+            session_id: "s1".into(),
+            update: json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call-bash",
+                "title": "bash",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": { "command": "rm -rf dist", "description": "Clean build output" }
+            }),
+        }));
+        state.apply(Action::Update(baton_model::AgentUpdate {
+            agent_id: "claude".into(),
+            profile_id: "default".into(),
+            session_id: "s1".into(),
+            update: json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call-edit",
+                "title": "edit",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": { "file_path": "/work/src/a.rs", "old_string": "a", "new_string": "b" }
+            }),
+        }));
+        let bare_perm = |key: &str, call_id: &str| PermissionRequest {
+            key: key.to_owned(),
+            agent_id: "claude".to_owned(),
+            session_id: "s1".to_owned(),
+            tool_call: Some(PermissionToolCall {
+                tool_call_id: Some(call_id.to_owned()),
+                ..Default::default()
+            }),
+            options: vec![PermissionOption {
+                option_id: "allow-once".to_owned(),
+                name: "Allow once".to_owned(),
+                kind: "allow_once".to_owned(),
+            }],
+        };
+        state.permissions.push(bare_perm("p-bash", "call-bash"));
+        state.permissions.push(bare_perm("p-edit", "call-edit"));
+
+        let session = state.session("claude:s1").unwrap();
+        let resolved_bash = tool_input::resolve_permission_tool(&state.permissions[0], Some(session));
+        assert_eq!(resolved_bash.title.as_deref(), Some("rm -rf dist"));
+        assert_eq!(resolved_bash.kind.as_deref(), Some("execute"));
+        assert_eq!(
+            tool_input::shell_input(resolved_bash.raw_input.as_ref()).and_then(|s| s.description).as_deref(),
+            Some("Clean build output")
+        );
+
+        let resolved_edit = tool_input::resolve_permission_tool(&state.permissions[1], Some(session));
+        assert_eq!(resolved_edit.title.as_deref(), Some("Edit src/a.rs"));
+        assert_eq!(resolved_edit.kind.as_deref(), Some("edit"));
+        assert_eq!(
+            resolved_edit.content,
+            Some(vec![ToolCallContent::diff("/work/src/a.rs", Some("a".into()), "b")])
+        );
+
+        // Rendering both cards succeeds in GPUI without panicking.
+        let (_, view, _, cx) = open(state, "claude:s1", cx);
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| {
+            assert_eq!(v.matching_permissions(&v.store.read(cx).state).len(), 2);
+        });
     }
 }

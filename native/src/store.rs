@@ -363,11 +363,17 @@ impl Store {
     fn collect_notice(&self, event: &BackendEvent, notices: &mut Vec<StoreNotice>) {
         match event {
             BackendEvent::Permission(request) => {
+                let key = session_key(&request.agent_id, &request.session_id);
+                let mut resolved = request.clone();
+                resolved.tool_call = Some(baton_model::tool_input::resolve_permission_tool(
+                    request,
+                    self.state.session(&key),
+                ));
                 notices.push(StoreNotice {
                     kind: NoticeKind::Permission,
-                    key: session_key(&request.agent_id, &request.session_id),
+                    key,
                     agent_id: request.agent_id.clone(),
-                    body: notify::permission_notice(request),
+                    body: notify::permission_notice(&resolved),
                 });
             }
             BackendEvent::Elicitation(request) => {

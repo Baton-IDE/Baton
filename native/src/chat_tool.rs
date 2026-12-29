@@ -1,8 +1,8 @@
 //! A tool call: what it shows expanded, small labels, and its row in the chat and the panel's Activity tab.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
-use baton_model::{ChatItem, ToolCallContent};
+use baton_model::{ChatItem, PlanEntry, ToolCallContent, tool_input};
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme as _, Icon, Sizable as _,
@@ -27,15 +27,34 @@ pub enum Mark {
     Added,
 }
 
+/// Decoded inline image from a tool result (`Arc<gpui::Image>`).
+#[derive(Clone, Debug)]
+pub struct ToolImage(pub Arc<Image>);
+
+impl PartialEq for ToolImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.format() == other.0.format() && self.0.bytes() == other.0.bytes()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
     /// The file a diff is of.
     Path(SharedString),
-    /// What can't be shown.
+    /// What can't be shown, or a short description.
     Note(SharedString),
+    /// A shell command shown above its output.
+    Command(SharedString),
     Text(SharedString),
     /// Neighbouring lines of one kind, each with its sign. Runs of one diff follow each other.
     Lines(Mark, SharedString),
+    /// A todo / plan list from `rawInput`.
+    Plan(Vec<PlanEntry>),
+    /// An inline image from tool output, or its short text fallback when it cannot be decoded.
+    Image {
+        image: Option<ToolImage>,
+        label: SharedString,
+    },
 }
 
 /// A file the call touched.
@@ -131,11 +150,24 @@ pub fn has_details(item: &ChatItem) -> bool {
     matches!(item, ChatItem::Tool { content, raw_input, .. } if !content.is_empty() || raw_input.is_some())
 }
 
+fn decode_tool_image(mime_type: Option<&str>, data: Option<&str>) -> Option<ToolImage> {
+    let mime = mime_type?.split(';').next()?.trim().to_ascii_lowercase();
+    let format = match mime.as_str() {
+        "image/png" => ImageFormat::Png,
+        "image/jpeg" | "image/jpg" => ImageFormat::Jpeg,
+        "image/webp" => ImageFormat::Webp,
+        "image/gif" => ImageFormat::Gif,
+        _ => return None,
+    };
+    let bytes = tool_input::decode_base64(data?)?;
+    Some(ToolImage(Arc::new(Image::from_bytes(format, bytes))))
+}
+
 /// `level`: how often "Show more" was pressed. `root`: the folder the chat works in.
 pub fn details(item: &ChatItem, level: usize, root: &str) -> Details {
     let limit = LIMITS[level.min(LIMITS.len() - 1)];
     let mut out = Details { locations: Vec::new(), edit: false, blocks: Vec::new(), cut: false };
-    let ChatItem::Tool { tool_kind, content, locations, raw_input, .. } = item else { return out };
+    let ChatItem::Tool { tool_kind, status, content, locations, raw_input, .. } = item else { return out };
     out.edit = tool_kind == "edit" || content.iter().any(|part| matches!(part, ToolCallContent::Diff { .. }));
     out.locations = locations
         .iter()
@@ -153,6 +185,28 @@ pub fn details(item: &ChatItem, level: usize, root: &str) -> Details {
         SharedString::from(text.to_owned())
     };
     let json = |value: &serde_json::Value| serde_json::to_string_pretty(value).unwrap_or_default();
+
+    let mut handled_input = false;
+    let todos = tool_input::todo_entries(raw_input.as_ref());
+    if let Some(entries) = todos {
+        out.blocks.push(Block::Plan(entries));
+        handled_input = true;
+        // On success the plan card already shows the full list and counts; keep error output on failure.
+        if status != "failed" {
+            return out;
+        }
+    } else if tool_kind == "execute"
+        && let Some(shell) = tool_input::shell_input(raw_input.as_ref())
+    {
+        if let Some(desc) = shell.description {
+            out.blocks.push(Block::Note(desc.into()));
+        }
+        if !shell.command.is_empty() {
+            out.blocks.push(Block::Command(capped(&format!("$ {}", shell.command))));
+        }
+        handled_input = true;
+    }
+
     for part in content {
         match part {
             ToolCallContent::Diff { path, old_text, new_text, .. } => {
@@ -163,17 +217,87 @@ pub fn details(item: &ChatItem, level: usize, root: &str) -> Details {
             ToolCallContent::Terminal { terminal_id, .. } => {
                 out.blocks.push(Block::Note(t!("Terminal output ({terminal_id})", terminal_id).into()));
             }
+            other if tool_input::tool_content_image(other).is_some() => {
+                let info = tool_input::tool_content_image(other).unwrap();
+                let label: SharedString = tool_input::image_label(info.mime_type, info.data).into();
+                let image = decode_tool_image(info.mime_type, info.data);
+                out.blocks.push(Block::Image { image, label });
+            }
             other => {
-                let text = other.as_text().map(str::to_owned);
+                let text = other.as_text().map(str::to_owned).or_else(|| match other {
+                    ToolCallContent::Content { content: Some(block), .. }
+                        if block.block_type == "resource_link" =>
+                    {
+                        let name = block.extra.get("name").and_then(serde_json::Value::as_str);
+                        let uri = block.extra.get("uri").and_then(serde_json::Value::as_str);
+                        match (name, uri) {
+                            (Some(n), Some(u)) => Some(format!("{n} ({u})")),
+                            (Some(n), None) => Some(n.to_owned()),
+                            (None, Some(u)) => Some(u.to_owned()),
+                            (None, None) => None,
+                        }
+                    }
+                    _ => None,
+                });
                 let text = text.unwrap_or_else(|| json(&serde_json::to_value(other).unwrap_or_default()));
                 out.blocks.push(Block::Text(capped(&text)));
             }
         }
     }
-    if let (true, Some(input)) = (content.is_empty(), raw_input) {
+    if let (true, false, Some(input)) = (content.is_empty(), handled_input, raw_input) {
         out.blocks.push(Block::Text(capped(&json(input))));
     }
     out
+}
+
+/// Renders a plan/todo entry list matching `ChatItem::Plan`.
+pub fn render_plan_entries(entries: &[PlanEntry], cx: &App) -> Div {
+    let t = tokens(cx);
+    let entry = |e: &PlanEntry| {
+        let checkbox = div().flex_none().size(px(12.)).rounded(px(4.)).border(px(1.5));
+        let checkbox = match e.status.as_str() {
+            "completed" => checkbox.border_color(t.ok).bg(t.ok),
+            "in_progress" => checkbox.border_color(t.accent).bg(t.accent_soft),
+            _ => checkbox.border_color(t.muted),
+        };
+        let label = div()
+            .flex_1()
+            .min_w_0()
+            .when(e.status == "completed", |d| d.line_through())
+            .child(e.content.clone());
+        h_flex().items_center().gap(px(8.)).py(px(2.)).text_size(text(14.)).text_color(t.muted).child(checkbox).child(label)
+    };
+    v_flex().mt(px(8.)).children(entries.iter().map(entry))
+}
+
+/// Renders a capped diff box for a single file (reused by permission cards).
+pub fn render_diff_preview(old: Option<&str>, new: &str, cx: &App) -> Div {
+    let t = tokens(cx);
+    let mono = cx.theme().mono_font_family.clone();
+    let changes = diff(old.unwrap_or_default(), new);
+    let mut box_el = v_flex()
+        .w_full()
+        .px(px(12.))
+        .py(px(10.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.code_bg)
+        .font_family(mono)
+        .text_size(text(12.))
+        .line_height(relative(1.5))
+        .text_color(t.muted);
+    for (mark, lines) in changes {
+        let (shown, _) = cap(&lines, LIMITS[0]);
+        let line = div().px(px(4.)).w_full().child(shown.to_owned());
+        let line = match mark {
+            Mark::Same => line,
+            Mark::Removed => line.bg(t.del_bg),
+            Mark::Added => line.bg(t.add_bg),
+        };
+        box_el = box_el.child(line);
+    }
+    box_el
 }
 
 /// A running call shows a spinner instead of the word.
@@ -212,9 +336,14 @@ pub fn tool_row<V: ToolHost>(
     opened: Option<(usize, Rc<Details>)>,
     cx: &Context<V>,
 ) -> AnyElement {
-    let ChatItem::Tool { title, tool_kind, status, .. } = item else { return Empty.into_any_element() };
+    let ChatItem::Tool { title, tool_kind, status, raw_input, .. } = item else { return Empty.into_any_element() };
     let t = tokens(cx);
     let mono = cx.theme().mono_font_family.clone();
+    let icon_name = if tool_input::todo_entries(raw_input.as_ref()).is_some() {
+        IconName::ListChecks
+    } else {
+        tool_icon(tool_kind, title)
+    };
     let status_el = if status == "in_progress" {
         Spinner::new().xsmall().color(t.accent.into()).into_any_element()
     } else {
@@ -234,7 +363,7 @@ pub fn tool_row<V: ToolHost>(
         .gap(px(8.))
         .py(px(2.))
         .text_color(t.muted)
-        .child(Icon::new(tool_icon(tool_kind, title)).size(px(15.)).flex_none())
+        .child(Icon::new(icon_name).size(px(15.)).flex_none())
         .child(div().flex_1().min_w_0().truncate().font_family(mono).text_size(text(13.)).child(first_line(title)))
         .child(status_el);
     if !has_details(item) {
@@ -312,6 +441,104 @@ fn render_details<V: ToolHost>(row: usize, ix: usize, level: usize, shown: &Deta
             }
             Block::Note(note) => {
                 body = body.child(div().text_size(text(12.)).text_color(t.muted).child(note.clone()));
+                i += 1;
+            }
+            Block::Command(cmd) => {
+                body = body.child(
+                    div()
+                        .w_full()
+                        .my(px(6.))
+                        .px(px(14.))
+                        .py(px(9.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(t.border)
+                        .bg(t.code_bg)
+                        .font_family(mono.clone())
+                        .text_size(text(12.5))
+                        .line_height(relative(1.5))
+                        .text_color(t.text_2)
+                        .child(cmd.clone()),
+                );
+                i += 1;
+            }
+            Block::Plan(entries) => {
+                let done = entries.iter().filter(|e| e.status == "completed").count();
+                body = body.child(
+                    v_flex()
+                        .w_full()
+                        .my(px(6.))
+                        .px(px(12.))
+                        .py(px(10.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(t.border)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_size(text(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.muted)
+                                .child(Icon::new(IconName::ListChecks).size(px(15.)))
+                                .child(t!("Plan"))
+                                .child(format!("{done}/{}", entries.len())),
+                        )
+                        .child(render_plan_entries(entries, cx)),
+                );
+                i += 1;
+            }
+            Block::Image { image, label } => {
+                if let Some(ToolImage(img_arc)) = image {
+                    let muted = t.muted;
+                    let fallback_label = label.clone();
+                    let fallback = move || {
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(8.))
+                            .py(px(6.))
+                            .text_size(text(12.))
+                            .text_color(muted)
+                            .child(Icon::new(IconName::Image).size(px(14.)).flex_none())
+                            .child(fallback_label.clone())
+                            .into_any_element()
+                    };
+                    body = body.child(
+                        v_flex()
+                            .my(px(6.))
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .max_w_full()
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .bg(t.code_bg)
+                                    .p(px(4.))
+                                    .overflow_hidden()
+                                    .child(
+                                        img(img_arc.clone())
+                                            .max_w(px(360.))
+                                            .max_h(px(260.))
+                                            .object_fit(ObjectFit::Contain)
+                                            .with_fallback(fallback),
+                                    ),
+                            )
+                            .child(div().text_size(text(11.5)).text_color(t.muted).child(label.clone())),
+                    );
+                } else {
+                    body = body.child(
+                        h_flex()
+                            .my(px(4.))
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(text(12.))
+                            .text_color(t.muted)
+                            .child(Icon::new(IconName::Image).size(px(13.)).flex_none())
+                            .child(label.clone()),
+                    );
+                }
                 i += 1;
             }
             Block::Text(text) => {
@@ -477,5 +704,84 @@ mod tests {
         assert_eq!(duration_label(12_345), "12.3s");
         assert_eq!(duration_label(59_700), "59.7s");
         assert_eq!(duration_label(125_000), "2m 5s");
+    }
+
+    #[test]
+    fn shell_command_and_description_stay_visible_after_output() {
+        let item: ChatItem = serde_json::from_value(json!({
+            "kind": "tool", "id": "1", "toolCallId": "c", "title": "ls -la", "toolKind": "execute", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "Cargo.toml\nsrc" } }],
+            "locations": [],
+            "rawInput": { "command": "ls -la", "description": "List workspace files" }
+        }))
+        .unwrap();
+        assert_eq!(
+            details(&item, 0, "/w").blocks,
+            [
+                Block::Note("List workspace files".into()),
+                Block::Command("$ ls -la".into()),
+                Block::Text("Cargo.toml\nsrc".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn todos_render_as_plan_blocks_not_json() {
+        let item: ChatItem = serde_json::from_value(json!({
+            "kind": "tool", "id": "1", "toolCallId": "c", "title": "Update todos (1/2)", "toolKind": "think", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "Updated todo list" } }],
+            "locations": [],
+            "rawInput": { "todos": [
+                { "content": "Read files", "status": "completed" },
+                { "content": "Run tests", "status": "in_progress" }
+            ] }
+        }))
+        .unwrap();
+        let blocks = details(&item, 0, "/w").blocks;
+        assert_eq!(blocks.len(), 1);
+        match &blocks[0] {
+            Block::Plan(entries) => {
+                assert_eq!(entries.len(), 2);
+                assert_eq!(entries[0].content, "Read files");
+                assert_eq!(entries[0].status, "completed");
+                assert_eq!(entries[1].status, "in_progress");
+            }
+            other => panic!("expected Block::Plan, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn image_tool_output_decodes_or_falls_back_without_base64() {
+        // Valid base64 PNG bytes -> decoded gpui::Image + short label.
+        let png_b64 = "iVBORw0KGgo=";
+        let item: ChatItem = serde_json::from_value(json!({
+            "kind": "tool", "id": "1", "toolCallId": "c", "title": "Read a.png", "toolKind": "read", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": png_b64 } }],
+            "locations": []
+        }))
+        .unwrap();
+        let blocks = details(&item, 0, "/w").blocks;
+        match &blocks[0] {
+            Block::Image { image, label } => {
+                assert!(image.is_some());
+                assert_eq!(label.as_ref(), "Image (PNG, 8 B)");
+            }
+            other => panic!("expected Block::Image, got {other:?}"),
+        }
+
+        // Unsupported format or corrupt base64 -> text fallback, never raw base64.
+        let bad: ChatItem = serde_json::from_value(json!({
+            "kind": "tool", "id": "2", "toolCallId": "c2", "title": "Read x.tiff", "toolKind": "read", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "image", "mimeType": "image/tiff", "data": "AAAA" } }],
+            "locations": []
+        }))
+        .unwrap();
+        match &details(&bad, 0, "/w").blocks[0] {
+            Block::Image { image, label } => {
+                assert!(image.is_none());
+                assert_eq!(label.as_ref(), "Image (TIFF, 3 B)");
+            }
+            other => panic!("expected Block::Image fallback, got {other:?}"),
+        }
     }
 }

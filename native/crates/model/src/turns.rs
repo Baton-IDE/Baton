@@ -162,15 +162,25 @@ pub fn regroup_from(items: &[ChatItem], turns: &mut Vec<Turn>, changed_from: usi
 
 /// Whether `title` names Baton's `wait` MCP tool across agent title formats:
 /// `mcp__baton__wait` (Claude), `mcp_baton_wait` / `Run mcp_baton_wait` (Antigravity),
-/// `baton.wait`, `baton/wait`, `Baton: wait`, `baton::wait`, `baton wait`,
-/// and parenthesised server forms such as `wait (baton MCP Server)` or `wait (baton)`.
+/// `baton_wait` (OpenCode), `baton.wait`, `baton/wait`, `Baton: wait`, `baton::wait`,
+/// `baton wait`, and parenthesised server forms such as `wait (baton MCP Server)` or `wait (baton)`.
 fn is_baton_wait(title: &str) -> bool {
     const SERVER: &str = "baton";
     const TOOL: &str = "wait";
     let lower = title.to_ascii_lowercase();
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let prefixed = lower.match_indices(SERVER).any(|(i, _)| {
-        if lower[..i].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric()) {
+        let before = &lower[..i];
+        let valid_before = match before.chars().next_back() {
+            None => true,
+            Some(c) if !word(c) => true,
+            Some('_') => {
+                let stripped = before.strip_suffix("__").or_else(|| before.strip_suffix('_'));
+                stripped.and_then(|s| s.strip_suffix("mcp")).is_some_and(|s| !s.chars().next_back().is_some_and(word))
+            }
+            _ => false,
+        };
+        if !valid_before {
             return false;
         }
         let after = &lower[i + SERVER.len()..];
@@ -502,6 +512,8 @@ mod tests {
         for yes in [
             "mcp__baton__wait",
             "Run mcp_baton_wait",
+            "baton_wait",
+            "Run baton_wait",
             "baton.wait",
             "baton/wait",
             "Baton: wait",
@@ -515,9 +527,13 @@ mod tests {
         }
         for no in [
             "mcp__baton__delegate",
+            "baton_delegate",
+            "baton_other",
             "mcp_other_wait",
             "rm -rf baton_wait_x",
             "mybaton_wait",
+            "my_baton_wait",
+            "notmcp_baton_wait",
             "baton_waits",
             "baton",
             "wait",

@@ -9,6 +9,7 @@ pub mod saved;
 pub mod state;
 pub mod task_labels;
 pub mod team;
+pub mod tool_input;
 pub mod turns;
 pub mod types;
 pub mod usage;

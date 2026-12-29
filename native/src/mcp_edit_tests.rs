@@ -247,10 +247,19 @@ fn the_agents_own_servers_are_grouped_and_compared() {
         own("claude", "~/.claude.json", "sentry"),
         own("codex", "~/.codex/config.toml", "github"),
         own("dsh", "", "other"),
+        own("opencode", "", "linear"),
     ];
     let groups = own_groups(&own, &support);
     let seen: Vec<_> = groups.iter().map(|group| (group.agent.as_str(), &group.sources[..], group.servers.len())).collect();
-    assert_eq!(seen, [("Claude", &["~/.claude.json"][..], 2), ("Codex", &["~/.codex/config.toml"], 1), ("DeepSeek", &[], 1)]);
+    assert_eq!(
+        seen,
+        [
+            ("Claude", &["~/.claude.json"][..], 2),
+            ("Codex", &["~/.codex/config.toml"], 1),
+            ("DeepSeek", &[], 1),
+            ("OpenCode", &[], 1),
+        ]
+    );
 
     let warning = |name| conflict_warning(name, &own, &support);
     assert_eq!(warning("sentry").unwrap(), "Also in the Claude settings · it may be attached twice");

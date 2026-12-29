@@ -1524,4 +1524,90 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(count(&first, &b, cx), 1);
     }
+
+    #[gpui::test]
+    fn dsh_completed_edits_record_history_and_failed_ones_do_not(cx: &mut TestAppContext) {
+        let folder = TempFolder::new("history-dsh", &[("a.rs", "old\n")]);
+        let root = folder.path().to_owned();
+        let mut state = AppState::new();
+        state.apply(Action::WorkspaceAdd { path: root.clone() });
+        state.apply(Action::SessionCreated {
+            agent_id: "dsh".into(),
+            session_id: "s1".into(),
+            cwd: root.clone(),
+            title: "dsh".into(),
+            launch: baton_model::Launch::new(),
+            config_options: Vec::new(),
+            modes: None,
+            lead: None,
+        });
+        let store = cx.new(|_| Store::offline(state));
+        let code = cx.new(|_| Code::new(Work::inline()));
+        let history = cx.new(|cx| {
+            let mut h = History::new(store.clone(), code, false, cx);
+            h.set_folder(Some(root.clone()), cx);
+            h
+        });
+        cx.run_until_parked();
+
+        let send = |u: serde_json::Value, store: &Entity<Store>, cx: &mut TestAppContext| {
+            store.update(cx, |s, cx| {
+                s.apply(
+                    Action::Update(AgentUpdate {
+                        agent_id: "dsh".into(),
+                        profile_id: "default".into(),
+                        session_id: "s1".into(),
+                        update: u,
+                    }),
+                    cx,
+                );
+            });
+        };
+        store.update(cx, |s, cx| s.apply(Action::Busy { key: "dsh:s1".into(), busy: true }, cx));
+
+        // 1. Successful dsh edit (no diff in wire event, only rawInput).
+        let abs_a = folder.0.join("a.rs").to_string_lossy().into_owned();
+        send(json!({
+            "sessionUpdate": "tool_call", "toolCallId": "e1", "title": "edit", "kind": "other", "status": "in_progress",
+            "rawInput": { "file_path": abs_a, "old_string": "old\n", "new_string": "new\nline2\n" }
+        }), &store, cx);
+        send(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "e1", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "Edited a.rs" } }]
+        }), &store, cx);
+
+        // 2. Successful dsh write (new file).
+        let abs_b = folder.0.join("b.rs").to_string_lossy().into_owned();
+        send(json!({
+            "sessionUpdate": "tool_call", "toolCallId": "w1", "title": "write", "kind": "other", "status": "in_progress",
+            "rawInput": { "file_path": abs_b, "content": "pub fn b() {}\n" }
+        }), &store, cx);
+        send(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "w1", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "Wrote b.rs" } }]
+        }), &store, cx);
+
+        // 3. Failed / rejected dsh edit must NOT be recorded.
+        let abs_c = folder.0.join("c.rs").to_string_lossy().into_owned();
+        send(json!({
+            "sessionUpdate": "tool_call", "toolCallId": "e2", "title": "edit", "kind": "other", "status": "in_progress",
+            "rawInput": { "file_path": abs_c, "old_string": "x", "new_string": "y" }
+        }), &store, cx);
+        send(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "e2", "status": "failed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "Rejected by user" } }]
+        }), &store, cx);
+
+        cx.run_until_parked();
+        history.read_with(cx, |h, _| {
+            let by_path: HashMap<&str, &EditEntry> = h.entries().iter().map(|e| (e.path.as_str(), e)).collect();
+            assert_eq!(by_path.len(), 2, "only completed edits should be recorded: {:?}", h.entries());
+            assert_eq!(by_path["a.rs"].kind, EditKind::Modified);
+            assert_eq!(by_path["a.rs"].added, Some(2));
+            assert_eq!(by_path["a.rs"].removed, Some(1));
+            assert_eq!(by_path["b.rs"].kind, EditKind::Added);
+            assert_eq!(by_path["b.rs"].added, Some(1));
+            assert!(!by_path.contains_key("c.rs"));
+        });
+    }
 }

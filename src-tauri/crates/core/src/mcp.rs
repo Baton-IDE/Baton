@@ -7,6 +7,7 @@
 //! - `own_servers` lists, read-only, what agents have in their own config files.
 
 use std::collections::{HashSet, VecDeque};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, RwLock};
@@ -195,9 +196,69 @@ fn env_list(vars: &[McpEnvVar]) -> Vec<Value> {
     vars.iter().map(|v| json!({ "name": v.name, "value": v.value })).collect()
 }
 
+/// Resolve a bare command name against `path_var` into an absolute path.
+/// Leaves absolute paths, relative paths with separators, and missing commands
+/// unresolved (`None`).
+pub fn resolve_command_in_path(command: &str, path_var: &OsStr) -> Option<PathBuf> {
+    let p = Path::new(command);
+    if command.is_empty() || p.is_absolute() || p.components().count() > 1 {
+        return None;
+    }
+    #[cfg(windows)]
+    let exts: Vec<String> = std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+        .split(';')
+        .filter(|e| !e.is_empty())
+        .map(|e| e.to_ascii_lowercase())
+        .collect();
+    for dir in std::env::split_paths(path_var) {
+        if !dir.is_absolute() {
+            continue;
+        }
+        let candidate = dir.join(command);
+        #[cfg(windows)]
+        {
+            let lower = command.to_ascii_lowercase();
+            let has_ext = exts.iter().any(|ext| lower.ends_with(ext));
+            if has_ext && candidate.is_file() {
+                return Some(candidate);
+            }
+            for ext in &exts {
+                let with_ext = dir.join(format!("{command}{ext}"));
+                if with_ext.is_file() {
+                    return Some(with_ext);
+                }
+            }
+            if !has_ext && candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if candidate.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
 /// Add the enabled shared servers to an ACP `McpServer[]`. http servers only
 /// when the agent supports them; names already in `base` (e.g. "baton") win.
 pub fn merge_shared(base: Value, shared: &[McpServerConfig], http_ok: bool) -> Value {
+    merge_shared_with_path(base, shared, http_ok, None)
+}
+
+/// Like [`merge_shared`], and when `resolve_path` is `Some`, resolves bare
+/// stdio commands against that PATH into absolute paths (leaving them as-is
+/// if not found). Needed by agents like `dsh` that require absolute commands.
+pub fn merge_shared_with_path(
+    base: Value,
+    shared: &[McpServerConfig],
+    http_ok: bool,
+    resolve_path: Option<&OsStr>,
+) -> Value {
     let mut list = match base {
         Value::Array(a) => a,
         _ => Vec::new(),
@@ -210,7 +271,11 @@ pub fn merge_shared(base: Value, shared: &[McpServerConfig], http_ok: bool) -> V
         }
         let entry = match &s.transport {
             McpTransport::Stdio { command, args, env } => {
-                json!({ "name": s.name, "command": command, "args": args, "env": env_list(env) })
+                let resolved = resolve_path
+                    .and_then(|p| resolve_command_in_path(command, p))
+                    .map(|p| p.to_string_lossy().into_owned());
+                let cmd = resolved.as_deref().unwrap_or(command);
+                json!({ "name": s.name, "command": cmd, "args": args, "env": env_list(env) })
             }
             McpTransport::Http { url, headers } => {
                 if !http_ok {
@@ -824,6 +889,57 @@ mod tests {
         assert_eq!(no_http.as_array().unwrap().len(), 2);
         assert_eq!(merge_shared(json!([]), &[], true), json!([]));
         assert_eq!(merge_shared(Value::Null, &[stdio("a")], false).as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn merge_resolves_stdio_commands_against_path_when_requested() {
+        let dir = std::env::temp_dir().join(format!("baton-mcp-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(windows)]
+        let bin = dir.join("my-mcp.cmd");
+        #[cfg(not(windows))]
+        let bin = dir.join("my-mcp");
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let found = McpServerConfig {
+            name: "found".into(),
+            enabled: true,
+            transport: McpTransport::Stdio { command: "my-mcp".into(), args: vec![], env: vec![] },
+        };
+        let missing = McpServerConfig {
+            name: "missing".into(),
+            enabled: true,
+            transport: McpTransport::Stdio { command: "no-such-mcp-xyz".into(), args: vec![], env: vec![] },
+        };
+        let abs = McpServerConfig {
+            name: "abs".into(),
+            enabled: true,
+            transport: McpTransport::Stdio {
+                command: bin.to_string_lossy().into_owned(),
+                args: vec![],
+                env: vec![],
+            },
+        };
+        let shared = vec![found, missing, abs];
+        let path_var = std::env::join_paths([&dir]).unwrap();
+
+        let resolved = merge_shared_with_path(json!([]), &shared, true, Some(&path_var));
+        let list = resolved.as_array().unwrap();
+        assert_eq!(list[0]["command"], bin.to_string_lossy().as_ref());
+        assert_eq!(list[1]["command"], "no-such-mcp-xyz");
+        assert_eq!(list[2]["command"], bin.to_string_lossy().as_ref());
+
+        // Without resolve_path, commands stay untouched.
+        let untouched = merge_shared(json!([]), &shared, true);
+        assert_eq!(untouched[0]["command"], "my-mcp");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
