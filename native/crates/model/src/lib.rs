@@ -15,7 +15,7 @@ pub mod usage;
 
 pub use event::{AgentUpdate, BackendEvent};
 pub use state::{
-    Action, AppState, Changes, ItemChange, SessionChange, has_late_questions, is_async_question,
+    Action, AppState, Changes, ItemChange, SessionChange, WindowId, has_late_questions, is_async_question,
     path_from_file_uri,
 };
 pub use team::{

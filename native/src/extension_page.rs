@@ -145,8 +145,7 @@ impl ExtensionPage {
     fn dev_folder(&self, one: &Extension, cx: &App) -> Option<Div> {
         let folder = one.dev_folder.clone()?;
         let t = tokens(cx);
-        let store = self.frame.read(cx).store.clone();
-        let is_open = store.read(cx).state.workspace.as_deref().is_some_and(|open| same_folder(open, &folder));
+        let is_open = self.frame.read(cx).open_folder(cx).is_some_and(|open| same_folder(open, &folder));
         let (frame, target) = (self.frame.clone(), folder.clone());
         let open = Button::new("page-open-folder")
             .debug_selector(|| "page-open-folder".into())

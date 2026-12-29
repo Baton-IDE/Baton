@@ -220,3 +220,30 @@ fn web_requests_and_sockets_are_allowed_apart() {
     assert!(unlisted_origin_error(web).contains("http permission"));
     assert!(unlisted_origin_error(socket).starts_with("To connect to db.example.com:5432, list it in the socket permission"));
 }
+
+/// Only the copy from where the run's came from: what it was always allowed counts, and answers are saved for it.
+#[tokio::test]
+async fn saved_origins_are_those_of_the_installed_copy() {
+    let (core, root) = test_core("saved");
+    install_dummy_ext(&root, "demo");
+    let saved = async || baton_core::extensions::ext_list_installed(&core).await.unwrap()[0].origins.clone();
+    let (first, second) = ("https://a.example", "https://b.example");
+    let run = |source: &str| Origins::new(vec![ASK.into()], BTreeMap::new()).saved_for(source);
+    let (same, other) = (run("test"), run("elsewhere"));
+    ext_set_origin(&core, "demo".into(), first.into(), Some(false)).await.unwrap();
+
+    let deny = Asker::fake(|_| Answer::Deny);
+    assert_eq!(authorize_origin(&core, &same, &deny, first, false).await, Ok(()));
+    assert!(authorize_origin(&core, &other, &deny, first, false).await.is_err());
+
+    let always = Asker::fake(|_| Answer::Always);
+    assert_eq!(authorize_origin(&core, &other, &always, second, false).await, Ok(()));
+    assert_eq!(saved().await, BTreeMap::from([(first.to_owned(), false)]));
+    assert_eq!(authorize_origin(&core, &same, &always, second, false).await, Ok(()));
+    assert_eq!(saved().await.len(), 2);
+
+    ext_set_origin(&core, "demo".into(), first.into(), None).await.unwrap();
+    same.forget(first);
+    assert!(authorize_origin(&core, &same, &deny, first, false).await.is_err());
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -276,24 +276,34 @@ impl Notifier {
     }
 }
 
-/// Starts listening to [`StoreNotice`] events and routes notification clicks to `frame`.
+/// Starts listening to [`StoreNotice`] events and routes notification clicks to the window
+/// showing the chat's folder, or else the current one.
 pub fn install(frame: &Entity<Frame>, cx: &mut App) {
     let store = frame.read(cx).store.clone();
     let notifier = cx.new(|cx| Notifier::new(&store, cx));
+    let weak_store = store.downgrade();
     let weak_frame = frame.downgrade();
     cx.on_system_notification_response(move |response, cx| {
         cx.activate(true);
-        if let Some(window) = cx.windows().into_iter().next() {
-            let _ = window.update(cx, |_, window, _| window.activate_window());
-        }
-        let Some(frame) = weak_frame.upgrade() else { return };
-        let key = {
-            let store = frame.read(cx).store.read(cx);
+        let Some(store) = weak_store.upgrade() else { return };
+        let (key, target_window) = {
+            let store = store.read(cx);
             let key = store.current_key(&response.tag).to_owned();
-            store.state.session(&key).is_some().then_some(key)
+            let exists = store.state.session(&key).is_some();
+            let target = exists.then(|| store.state.window_of_chat(&key));
+            (exists.then_some(key), target)
         };
-        if let Some(key) = key {
-            frame.update(cx, |frame, cx| frame.open(&key, cx));
+        let resolved = target_window
+            .and_then(|id| crate::windows::frame_and_handle(id, cx))
+            .or_else(|| crate::windows::current(cx).map(|(handle, frame, _)| (handle, frame)))
+            .or_else(|| Some((cx.windows().into_iter().next(), weak_frame.upgrade()?)));
+        if let Some((handle, frame)) = resolved {
+            if let Some(handle) = handle {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
+            if let Some(key) = key {
+                frame.update(cx, |frame, cx| frame.open(&key, cx));
+            }
         }
     });
     cx.set_global(InstalledNotifier(notifier));

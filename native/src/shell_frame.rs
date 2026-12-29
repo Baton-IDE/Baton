@@ -8,12 +8,11 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
     rc::Rc,
-    time::Duration,
 };
 
 use baton_bridge::{Admin, FolderWatch, LoginRequest, TermKind, Work};
 use baton_ext::manifest::Place as ExtPlace;
-use baton_model::{AppState, Changes, Launch, MergeState};
+use baton_model::{AppState, Changes, Launch, MergeState, WindowId};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, PathPromptOptions, Pixels, Size, Subscription, Task,
     WindowBounds, px, size,
@@ -25,20 +24,29 @@ use crate::{
     ext_host::{ExtHost, ExtHostEvent, valid_ext_id, valid_view_id},
     extension_dev::MAIN,
     extensions_store::ExtensionsStore,
-    history::History,
+    history::{FolderHistory, History},
     import_offer::ImportOffer,
     language_offer::LanguageOffer,
     panes::{DragLimits, GroupId, Item, Kind, Layout, Node, Sizes, SplitPath, Zone},
     recent_folders,
-    shell_saved::{Saved, SavedExtTab, Writer},
+    shell_saved::{FrameSnapshot, Saved, SavedExtTab, SavedWindow, Writer},
     shell_tabs::{Tabs, home, parent_key},
     store::{Store, StoreEvent},
     terminal_panel::{Close, DEFAULT_HEIGHT, GAP, closing},
     terminals::{Terminal, Terminals},
     update::Updates,
+    windows,
 };
 
-const SAVE_DELAY: Duration = Duration::from_millis(500);
+/// State that moves with a folder when another window takes over a dormant folder or a window closes.
+pub(crate) struct FolderState {
+    pub tabs: Option<Vec<String>>,
+    pub last_shown: Option<String>,
+    pub docs: Vec<String>,
+    pub ext_tabs: Vec<SavedExtTab>,
+    pub layout: Option<Layout>,
+    pub history: Option<FolderHistory>,
+}
 
 pub const SIDE_WIDTH: Pixels = px(260.);
 pub const SIDE_MIN: Pixels = px(180.);
@@ -167,7 +175,7 @@ impl PanelTab {
 /// Something went wrong that the user should read.
 pub struct Problem(pub String);
 
-/// The agents' work in the selected folder. When some of it ends, files may have changed.
+/// The agents' work in a window's folder. When some of it ends, files may have changed.
 #[derive(Default)]
 struct Working {
     busy: HashSet<String>,
@@ -175,8 +183,8 @@ struct Working {
 }
 
 impl Working {
-    fn of(state: &AppState) -> Self {
-        let Some(folder) = state.workspace.as_deref() else { return Self::default() };
+    fn of(state: &AppState, folder: Option<&str>) -> Self {
+        let Some(folder) = folder else { return Self::default() };
         let mut this = Self::default();
         for session in state.sessions.iter().filter(|session| home(session, state) == folder) {
             if session.busy {
@@ -192,7 +200,11 @@ impl Working {
     }
 }
 
+/// The state of one window. The store, `terminals`, `extensions`, `updates` and `language_offer` are the
+/// app's; everything else is the window's own.
 pub struct Frame {
+    /// Which window this is. It follows the folder and the active chat the store has for it.
+    pub window: WindowId,
     pub store: Entity<Store>,
     pub tabs: Tabs,
     pub terminals: Entity<Terminals>,
@@ -262,14 +274,13 @@ pub struct Frame {
     /// Watches the selected folder for outside file and Git changes.
     watch: Option<(FolderWatch, Task<()>)>,
     working: Working,
+    /// The agent a new chat in the folder is being opened with.
     connecting: Option<String>,
-    window: Option<WindowBounds>,
+    bounds: Option<WindowBounds>,
     /// `None` in tests and in the demo: nothing is saved.
     writer: Option<Writer>,
-    /// The content `shell.json` should have, and how many times that has changed.
+    /// The content `shell.json` should have (for single-window/offline tests).
     to_save: Value,
-    version: u64,
-    saving: bool,
     _subscriptions: [Subscription; 5],
 }
 
@@ -301,10 +312,52 @@ fn matters(changes: &Changes) -> bool {
 }
 
 impl Frame {
+    /// The first window's.
     pub fn new(store: Entity<Store>, saved: Saved, writer: Option<Writer>, cx: &mut Context<Self>) -> Self {
+        Self::build(WindowId::default(), store, None, saved, writer, cx)
+    }
+
+    /// Another window's, made by [`Store::open_window`]. Takes over what is the app's, `admin` and the
+    /// folder commands from the frame of an open window.
+    pub fn for_window(
+        window: WindowId,
+        shared: &Entity<Frame>,
+        saved: Saved,
+        writer: Option<Writer>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let store = shared.read(cx).store.clone();
+        let mut this = Self::build(window, store, Some(shared), saved, writer, cx);
+        this.admin = shared.read(cx).admin.clone();
+        let work = shared.read(cx).code.read(cx).work.clone();
+        this.set_work(work, cx);
+        this
+    }
+
+    fn build(
+        window: WindowId,
+        store: Entity<Store>,
+        shared: Option<&Entity<Frame>>,
+        saved: Saved,
+        writer: Option<Writer>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let shared = shared.map(|frame| {
+            let frame = frame.read(cx);
+            let (terminals, updates) = (frame.terminals.clone(), frame.updates.clone());
+            (frame.extensions.clone(), terminals, updates, frame.language_offer.clone())
+        });
+        let (extensions, terminals, updates, language_offer) = shared.unwrap_or_else(|| {
+            let extensions = cx.new(|_| ExtensionsStore::default());
+            let offer = cx.new(|cx| LanguageOffer::new(extensions.clone(), cx));
+            (extensions, cx.new(|_| Terminals::default()), cx.new(|_| Updates::default()), offer)
+        });
         let code = cx.new(|_| Code::default());
-        let history = cx.new(|cx| History::new(store.clone(), code.clone(), writer.is_some(), cx));
-        let extensions = cx.new(|_| ExtensionsStore::default());
+        let history = cx.new(|cx| {
+            let mut history = History::new(store.clone(), code.clone(), writer.is_some(), cx);
+            history.window = window;
+            history
+        });
         let ext_host = cx.new(|cx| ExtHost::new(&extensions, cx));
         let subscriptions = [
             cx.observe(&code, |this, _, cx| this.on_code_changed(cx)),
@@ -338,9 +391,9 @@ impl Frame {
                     this.sync(cx);
                 }
             }),
-            // `connecting` isn't part of `Changes`.
+            // `connecting_in` isn't part of `Changes`.
             cx.observe(&store, |this, store, cx| {
-                if store.read(cx).connecting != this.connecting {
+                if store.read(cx).connecting_in(this.open_folder(cx)) != this.connecting.as_deref() {
                     this.sync(cx);
                 }
             }),
@@ -368,16 +421,17 @@ impl Frame {
             }
         }
         let mut this = Self {
-            import_offer: cx.new(|cx| ImportOffer::new(store.clone(), cx)),
-            language_offer: cx.new(|cx| LanguageOffer::new(extensions.clone(), cx)),
+            window,
+            import_offer: cx.new(|cx| ImportOffer::new(store.clone(), window, cx)),
+            language_offer,
             store,
-            tabs: Tabs::new(saved.tabs, saved.last_shown),
-            terminals: cx.new(|_| Terminals::default()),
+            tabs: Tabs::for_window(window, saved.tabs, saved.last_shown),
+            terminals,
             code,
             history,
             extensions,
             ext_host,
-            updates: cx.new(|_| Updates::default()),
+            updates,
             admin: None,
             panel_open: saved.panel_open,
             panel_tab: saved.panel_tab,
@@ -405,15 +459,27 @@ impl Frame {
             watch: None,
             working: Working::default(),
             connecting: None,
-            window: saved.window,
+            bounds: saved.window,
             writer,
             to_save,
-            version: 0,
-            saving: false,
             _subscriptions: subscriptions,
         };
+        if let Some(writer) = this.writer.clone() {
+            let snap = this.snapshot(cx);
+            writer.seed(this.window, snap);
+        }
         this.sync(cx);
         this
+    }
+
+    /// The folder this window shows.
+    pub fn open_folder<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        self.store.read(cx).state.workspace_of(self.window)
+    }
+
+    /// The active chat of this window.
+    pub fn active_chat<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        self.store.read(cx).state.active_of(self.window)
     }
 
     fn on_code_changed(&mut self, cx: &mut Context<Self>) {
@@ -594,14 +660,14 @@ impl Frame {
         let prev_active = self.seen_active.clone();
         let prev_connecting = self.connecting.clone();
         let store = self.store.read(cx);
-        self.connecting.clone_from(&store.connecting);
+        self.connecting = store.connecting_in(self.open_folder(cx)).map(str::to_owned);
         let next = self.tabs.sync(&store.state, self.connecting.is_some());
         if let Some(key) = next {
             self.store.update(cx, |store, cx| store.activate(key, cx));
         }
         let state = &self.store.read(cx).state;
-        let (folder, workspaces, working, now_active) =
-            (state.workspace.clone(), state.workspaces.clone(), Working::of(state), state.active_key.clone());
+        let (folder, now_active) = (self.open_folder(cx).map(str::to_owned), self.active_chat(cx).map(str::to_owned));
+        let (workspaces, working) = (state.workspaces.clone(), Working::of(state, folder.as_deref()));
         let now_is_draft = now_active.as_deref().and_then(|k| state.session(k)).is_some_and(|s| s.draft);
         let before = std::mem::replace(&mut self.working, working);
         let folder_changed = folder != self.folder;
@@ -679,7 +745,7 @@ impl Frame {
     }
 
     /// Reconciles the active folder's [`Layout`] with `Tabs` and `Code`, and derives `Code::front()`
-    /// and `Store::active_key` from the layout.
+    /// and the window's active chat from the layout.
     fn sync_layout(&mut self, folder_changed: bool, active_changed: bool, cx: &mut Context<Self>) {
         if self.syncing {
             return;
@@ -774,7 +840,7 @@ impl Frame {
         let focus_doc_req = self.code.update(cx, |code, _| code.take_focus());
 
         let collapsed = self.collapsed();
-        let active_chat = self.store.read(cx).state.active_key.clone();
+        let active_chat = self.active_chat(cx).map(str::to_owned);
         if let Some(layout) = self.layouts.get_mut(&folder) {
             layout.sync(&chat_keys, &doc_list);
             if let Some(doc) = opened_doc {
@@ -818,7 +884,7 @@ impl Frame {
         self.syncing = false;
     }
 
-    /// Updates `Code::front()` and `Store::active_key` from the active folder's layout.
+    /// Updates `Code::front()` and the window's active chat from the active folder's layout.
     fn sync_derived_fronts(&mut self, cx: &mut Context<Self>) {
         let collapsed = self.collapsed();
         let (derived_doc, derived_chat) = match self.layout() {
@@ -846,11 +912,11 @@ impl Frame {
         };
         let prev_syncing = std::mem::replace(&mut self.syncing, true);
         self.code.update(cx, |code, cx| code.set_front(derived_doc, cx));
-        if let Some(chat) = derived_chat
-            && self.store.read(cx).state.active_key.as_deref() != Some(chat.as_str())
-        {
-            self.store.update(cx, |store, cx| store.activate(chat, cx));
-            self.seen_active = self.store.read(cx).state.active_key.clone();
+        // Behind the store, an unfocused window must not send the focused one to its old folder.
+        let focused = self.store.read(cx).state.focused() == self.window;
+        let follows = focused || self.open_folder(cx) == self.folder.as_deref();
+        if let Some(chat) = derived_chat.filter(|chat| follows && self.active_chat(cx) != Some(chat)) {
+            self.activate(chat, cx);
         }
         self.syncing = prev_syncing;
     }
@@ -1291,14 +1357,57 @@ impl Frame {
         self.save(cx);
     }
 
-    /// Shows the conversation in its folder's tabs.
+    /// Makes one of the folder's conversations the active one of this window.
+    fn activate(&mut self, key: String, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| store.activate(key, cx));
+        self.seen_active = self.active_chat(cx).map(str::to_owned);
+    }
+
+    /// Shows the conversation in its folder's tabs. If another window shows the folder, brings that
+    /// window forward and shows it there.
     pub fn open(&mut self, key: &str, cx: &mut Context<Self>) {
         let key = self.store.read(cx).current_key(key).to_owned();
+        let folder = {
+            let state = &self.store.read(cx).state;
+            state.session(&key).map(|session| home(session, state).to_owned())
+        };
+        if let Some(folder) = folder {
+            if let Some(other) = windows::other_window_showing(self.window, &folder, cx)
+                .or_else(|| self.store.read(cx).state.window_of(&folder).filter(|w| *w != self.window))
+            {
+                let item = self.reveal.take().filter(|(k, _)| *k == key).map(|(_, id)| id);
+                if windows::has_window(other, cx) {
+                    cx.defer(move |cx| windows::open_chat_in(other, key, item, cx));
+                } else {
+                    self.store.update(cx, |store, cx| store.activate(key, cx));
+                }
+                return;
+            }
+            if self.open_folder(cx) != Some(folder.as_str()) {
+                if let Some((holder, unsaved)) = windows::dormant_holder(self.window, &folder, cx) {
+                    if !unsaved.is_empty() {
+                        let item = self.reveal.take().filter(|(k, _)| *k == key).map(|(_, id)| id);
+                        let target = cx.entity();
+                        cx.defer(move |cx| {
+                            windows::confirm_folder_transfer(target, holder, folder, unsaved, cx, move |frame, cx| {
+                                frame.update(cx, |frame, cx| frame.open_at(&key, item.clone(), cx));
+                            });
+                        });
+                        return;
+                    }
+                    if let Some(state) = holder.update(cx, |f, cx| f.take_folder_state(&folder, cx)) {
+                        self.adopt_folder_state(folder.clone(), state, cx);
+                    }
+                }
+                if self.store.read(cx).state.focused() != self.window {
+                    self.store.update(cx, |store, cx| store.select_workspace(self.window, folder, cx));
+                }
+            }
+        }
         self.tabs.open(&key, &self.store.read(cx).state);
         self.focus_request = true;
         self.syncing = true;
-        self.store.update(cx, |store, cx| store.activate(key.clone(), cx));
-        self.seen_active = self.store.read(cx).state.active_key.clone();
+        self.activate(key.clone(), cx);
         self.syncing = false;
         self.sync_layout(false, false, cx);
         if let Some(layout) = self.layout_mut() {
@@ -1344,8 +1453,7 @@ impl Frame {
                 let Some(next) = self.tabs.close_many(&key, what, &self.store.read(cx).state) else { return };
                 if let Some(next) = next {
                     self.syncing = true;
-                    self.store.update(cx, |store, cx| store.activate(next, cx));
-                    self.seen_active = self.store.read(cx).state.active_key.clone();
+                    self.activate(next, cx);
                     self.syncing = false;
                 }
                 self.sync_layout(false, false, cx);
@@ -1373,8 +1481,7 @@ impl Frame {
             && self.layout().and_then(|l| l.last_used(Kind::Chat)).is_none()
         {
             self.syncing = true;
-            self.store.update(cx, |store, cx| store.activate(next, cx));
-            self.seen_active = self.store.read(cx).state.active_key.clone();
+            self.activate(next, cx);
             self.syncing = false;
         }
         self.sync_derived_fronts(cx);
@@ -1440,13 +1547,11 @@ impl Frame {
     /// Closes the tabs of the selected folder's task conversations that are over (not working, not
     /// waiting for the user). The conversations stay.
     pub fn close_finished_tasks(&mut self, cx: &mut Context<Self>) {
-        let state = &self.store.read(cx).state;
-        let Some(folder) = state.workspace.clone() else { return };
-        let Some(next) = self.tabs.close_finished_tasks(&folder, state) else { return };
+        let Some(folder) = self.open_folder(cx) else { return };
+        let Some(next) = self.tabs.close_finished_tasks(folder, &self.store.read(cx).state) else { return };
         if let Some(next) = next {
             self.syncing = true;
-            self.store.update(cx, |store, cx| store.activate(next, cx));
-            self.seen_active = self.store.read(cx).state.active_key.clone();
+            self.activate(next, cx);
             self.syncing = false;
         }
         self.sync_layout(false, false, cx);
@@ -1472,7 +1577,7 @@ impl Frame {
 
     /// Shows or hides the bottom panel with the tab it had last.
     pub fn toggle_panel(&mut self, cx: &mut Context<Self>) {
-        if self.store.read(cx).state.workspace.is_none() {
+        if self.open_folder(cx).is_none() {
             return;
         }
         self.panel_open = !self.panel_open;
@@ -1482,7 +1587,7 @@ impl Frame {
 
     /// Shows the panel with this tab.
     pub fn open_panel(&mut self, tab: PanelTab, cx: &mut Context<Self>) {
-        if self.store.read(cx).state.workspace.is_none() || (self.panel_open, self.panel_tab) == (true, tab) {
+        if self.open_folder(cx).is_none() || (self.panel_open, self.panel_tab) == (true, tab) {
             return;
         }
         (self.panel_open, self.panel_tab) = (true, tab);
@@ -1492,7 +1597,7 @@ impl Frame {
 
     /// Opens a shell if the terminals are shown and the folder has none.
     fn fill_panel(&mut self, cx: &mut Context<Self>) {
-        let folder = self.store.read(cx).state.workspace.clone();
+        let folder = self.open_folder(cx).map(str::to_owned);
         let shown = self.panel_open && self.panel_tab == PanelTab::Terminal;
         if let Some(folder) = folder.filter(|folder| shown && self.terminals.read(cx).tabs(folder).is_empty()) {
             self.terminals.update(cx, |terminals, cx| {
@@ -1502,7 +1607,7 @@ impl Frame {
     }
 
     pub fn new_terminal(&mut self, cx: &mut Context<Self>) {
-        let Some(folder) = self.store.read(cx).state.workspace.clone() else { return };
+        let Some(folder) = self.open_folder(cx).map(str::to_owned) else { return };
         self.terminals.update(cx, |terminals, cx| {
             terminals.add(&folder, TermKind::Shell, cx);
         });
@@ -1584,7 +1689,7 @@ impl Frame {
 
     /// Shows the panel with a new tab that runs the login.
     pub fn login(&mut self, login: LoginRequest, title: String, cx: &mut Context<Self>) {
-        let Some(folder) = self.store.read(cx).state.workspace.clone() else { return };
+        let Some(folder) = self.open_folder(cx).map(str::to_owned) else { return };
         (self.panel_open, self.panel_tab) = (true, PanelTab::Terminal);
         self.terminals.update(cx, |terminals, cx| {
             terminals.add(&folder, TermKind::Login(login), cx).update(cx, |tab, _| tab.title = Some(title));
@@ -1597,9 +1702,7 @@ impl Frame {
         let Some(login) = tab.read(cx).login().cloned() else { return };
         let folder = tab.read(cx).cwd.clone();
         if self.terminals.update(cx, |terminals, cx| terminals.close_tab(tab, cx)) {
-            if self.store.read(cx).state.workspace.as_ref() != Some(&folder) {
-                self.select_folder(folder, cx);
-            }
+            self.select_folder(folder, cx);
             self.retry(login.agent_id, login.profile_id, cx);
         }
     }
@@ -1607,19 +1710,21 @@ impl Frame {
     /// Starts a new conversation with the agent and account whose login was asked for.
     pub fn retry(&mut self, agent_id: String, profile_id: String, cx: &mut Context<Self>) {
         self.show_chat(cx);
+        let folder = self.open_folder(cx).map(str::to_owned);
         self.store.update(cx, |store, cx| {
             store.dismiss_auth(cx);
-            store.new_chat_with(Some(agent_id), Launch::from([("profile".to_owned(), profile_id)]), cx);
+            if let Some(folder) = folder {
+                let launch = Launch::from([("profile".to_owned(), profile_id)]);
+                store.new_chat_with(&folder, Some(agent_id), launch, cx);
+            }
         });
     }
 
     /// Without a folder there is nowhere to start a conversation, so that is asked first.
     pub fn new_chat(&mut self, agent_id: Option<String>, cx: &mut Context<Self>) {
-        if self.store.read(cx).state.workspace.is_none() {
-            return self.pick_folder(cx);
-        }
+        let Some(folder) = self.open_folder(cx).map(str::to_owned) else { return self.pick_folder(cx) };
         self.show_chat(cx);
-        self.store.update(cx, |store, cx| store.new_chat(agent_id, cx));
+        self.store.update(cx, |store, cx| store.new_chat(&folder, agent_id, cx));
     }
 
     /// Deletes the conversation and, for a lead, its task conversations. The user has already agreed.
@@ -1633,11 +1738,75 @@ impl Frame {
         });
     }
 
+    /// Selects `path` in this window; if another window shows it, brings that window forward.
+    /// If another frame holds dormant state for `path`, hands it over (asking first if unsaved).
     pub fn select_folder(&mut self, path: String, cx: &mut Context<Self>) {
-        self.store.update(cx, |store, cx| store.select_workspace(path, cx));
+        if let Some(other) = windows::other_window_showing(self.window, &path, cx) {
+            cx.defer(move |cx| {
+                windows::activate_window(other, cx);
+            });
+            return;
+        }
+        if self.open_folder(cx).is_some_and(|cur| recent_folders::same_folder(cur, &path)) {
+            return;
+        }
+        if let Some((holder, unsaved)) = windows::dormant_holder(self.window, &path, cx) {
+            if !unsaved.is_empty() {
+                let target = cx.entity();
+                let select_path = path.clone();
+                cx.defer(move |cx| {
+                    windows::confirm_folder_transfer(target, holder, path, unsaved, cx, move |frame, cx| {
+                        frame.update(cx, |frame, cx| {
+                            frame.store.update(cx, |store, cx| store.select_workspace(frame.window, select_path.clone(), cx));
+                        });
+                    });
+                });
+                return;
+            }
+            if let Some(state) = holder.update(cx, |f, cx| f.take_folder_state(&path, cx)) {
+                self.adopt_folder_state(path.clone(), state, cx);
+            }
+        }
+        self.store.update(cx, |store, cx| store.select_workspace(self.window, path, cx));
+    }
+
+    fn open_or_select_folder(&mut self, path: String, cx: &mut Context<Self>) {
+        if let Some(other) = windows::other_window_showing(self.window, &path, cx) {
+            cx.defer(move |cx| {
+                windows::activate_window(other, cx);
+            });
+            return;
+        }
+        if self.open_folder(cx).is_some_and(|cur| recent_folders::same_folder(cur, &path)) {
+            return;
+        }
+        if let Some((holder, unsaved)) = windows::dormant_holder(self.window, &path, cx) {
+            if !unsaved.is_empty() {
+                let target = cx.entity();
+                let open_path = path.clone();
+                cx.defer(move |cx| {
+                    windows::confirm_folder_transfer(target, holder, path, unsaved, cx, move |frame, cx| {
+                        frame.update(cx, |frame, cx| {
+                            frame.store.update(cx, |store, cx| store.open_workspace(frame.window, open_path.clone(), cx));
+                        });
+                    });
+                });
+                return;
+            }
+            if let Some(state) = holder.update(cx, |f, cx| f.take_folder_state(&path, cx)) {
+                self.adopt_folder_state(path.clone(), state, cx);
+            }
+        }
+        self.store.update(cx, |store, cx| store.open_workspace(self.window, path, cx));
     }
 
     pub fn open_recent_folder(&mut self, path: String, cx: &mut Context<Self>) {
+        if let Some(other) = windows::other_window_showing(self.window, &path, cx) {
+            cx.defer(move |cx| {
+                windows::activate_window(other, cx);
+            });
+            return;
+        }
         let existing =
             self.store.read(cx).state.workspaces.iter().find(|workspace| recent_folders::same_folder(workspace, &path)).cloned();
         if let Some(existing) = existing {
@@ -1662,7 +1831,7 @@ impl Frame {
                     .cloned();
                 match existing {
                     Some(existing) => this.select_folder(existing, cx),
-                    None => this.store.update(cx, |store, cx| store.open_workspace(path, cx)),
+                    None => this.open_or_select_folder(path, cx),
                 }
             });
         })
@@ -1676,6 +1845,10 @@ impl Frame {
     pub fn remove_folder(&mut self, path: String, cx: &mut Context<Self>) {
         self.terminals.update(cx, |terminals, cx| terminals.close_folder(&path, cx));
         self.code.update(cx, |code, cx| code.forget(&path, cx));
+        self.history.update(cx, |history, _| history.forget(&path));
+        let forget_path = path.clone();
+        let this_window = self.window;
+        cx.defer(move |cx| windows::forget_folder_except(this_window, &forget_path, cx));
         self.store.update(cx, |store, cx| store.remove_workspace(path, cx));
     }
 
@@ -1699,7 +1872,7 @@ impl Frame {
             let _ = this.update(cx, |this, cx| {
                 for path in paths {
                     match path.into_os_string().into_string() {
-                        Ok(path) => this.store.update(cx, |store, cx| store.open_workspace(path, cx)),
+                        Ok(path) => this.open_or_select_folder(path, cx),
                         Err(_) => cx.emit(Problem(t!("Couldn't open the folder: its name has characters that can't be read.").into())),
                     }
                 }
@@ -1708,10 +1881,103 @@ impl Frame {
         .detach();
     }
 
+    /// Whether this frame holds any saved/open state for `folder`.
+    pub(crate) fn has_folder_state(&self, folder: &str, cx: &App) -> bool {
+        self.tabs.has_folder(folder)
+            || self.code.read(cx).has_folder(folder)
+            || self.pending_docs.contains_key(folder)
+            || self.pending_ext_tabs.contains_key(folder)
+            || self.layouts.contains_key(folder)
+            || self.history.read(cx).has_folder(folder)
+    }
+
+    /// Gives up all state this frame holds for `folder`, so another frame can take it over.
+    pub(crate) fn take_folder_state(&mut self, folder: &str, cx: &mut Context<Self>) -> Option<FolderState> {
+        let (tabs, last_shown) = self.tabs.take_folder(folder);
+        let docs = self
+            .pending_docs
+            .remove(folder)
+            .unwrap_or_else(|| self.code.read(cx).folder_files(folder));
+        let ext_tabs = self.pending_ext_tabs.remove(folder).unwrap_or_else(|| {
+            let code = self.code.read(cx);
+            let ext_host = self.ext_host.read(cx);
+            code.folder_ext_views(folder)
+                .into_iter()
+                .filter_map(|(ext, view, key)| {
+                    let (title, params) = ext_host.tab_saved_meta(&ext, &view, &key)?;
+                    Some(SavedExtTab { ext, view, key, title, params })
+                })
+                .collect()
+        });
+        let layout = self.layouts.remove(folder);
+        let history = self.history.update(cx, |history, _| history.take_folder(folder));
+        self.restoring_docs.remove(folder);
+        self.pending_beside_share.remove(folder);
+        self.syncing = true;
+        self.code.update(cx, |code, cx| code.forget(folder, cx));
+        self.syncing = false;
+        let has_any = tabs.is_some()
+            || last_shown.is_some()
+            || !docs.is_empty()
+            || !ext_tabs.is_empty()
+            || layout.is_some()
+            || history.is_some();
+        if has_any {
+            self.save(cx);
+            Some(FolderState { tabs, last_shown, docs, ext_tabs, layout, history })
+        } else {
+            None
+        }
+    }
+
+    /// Gives up all folder states held by this frame (used when closing a non-last window).
+    pub(crate) fn take_all_folder_states(&mut self, cx: &mut Context<Self>) -> Vec<(String, FolderState)> {
+        let mut folders: Vec<String> = self.tabs.folder_keys();
+        let mut add = |list: Vec<String>| {
+            for folder in list {
+                if !folders.contains(&folder) {
+                    folders.push(folder);
+                }
+            }
+        };
+        add(self.code.read(cx).folder_keys());
+        add(self.pending_docs.keys().cloned().collect());
+        add(self.pending_ext_tabs.keys().cloned().collect());
+        add(self.layouts.keys().cloned().collect());
+        add(self.history.read(cx).folder_keys());
+        folders
+            .into_iter()
+            .filter_map(|folder| self.take_folder_state(&folder, cx).map(|state| (folder, state)))
+            .collect()
+    }
+
+    /// Takes over `state` for `folder` from another frame (restoring docs/ext tabs lazily).
+    pub(crate) fn adopt_folder_state(&mut self, folder: String, state: FolderState, cx: &mut Context<Self>) {
+        self.tabs.adopt_folder(folder.clone(), state.tabs, state.last_shown);
+        if !state.docs.is_empty() {
+            self.pending_docs.insert(folder.clone(), state.docs);
+        }
+        if !state.ext_tabs.is_empty() {
+            self.pending_ext_tabs.insert(folder.clone(), state.ext_tabs);
+        }
+        if let Some(layout) = state.layout {
+            self.layouts.insert(folder.clone(), layout);
+        }
+        if let Some(history) = state.history {
+            self.history.update(cx, |h, cx| h.adopt_folder(folder.clone(), history, cx));
+        }
+        if self.folder.as_deref() == Some(folder.as_str()) {
+            self.restore_folder_docs(folder.clone(), cx);
+            self.restore_folder_ext_tabs(&folder, cx);
+            self.sync_layout(false, false, cx);
+        }
+        self.changed(cx);
+    }
+
     /// Opens the folder of an extension that was just made: its script, and in front of it the page of
     /// the extension if it could be loaded.
     pub fn open_new_extension(&mut self, folder: String, id: Option<&str>, cx: &mut Context<Self>) {
-        self.store.update(cx, |store, cx| store.open_workspace(folder, cx));
+        self.store.update(cx, |store, cx| store.open_workspace(self.window, folder, cx));
         // The store's event comes only later, and the documents belong to the new folder.
         self.sync(cx);
         self.code.update(cx, |code, cx| code.open(Doc::file(MAIN), None, cx));
@@ -1730,8 +1996,12 @@ impl Frame {
     }
 
     pub fn window_moved(&mut self, bounds: WindowBounds, cx: &mut Context<Self>) {
-        self.window = Some(bounds);
+        self.bounds = Some(bounds);
         self.save(cx);
+    }
+
+    pub fn bounds(&self) -> Option<WindowBounds> {
+        self.bounds
     }
 
     fn is_default_layout(&self, layout: &Layout) -> bool {
@@ -1751,7 +2021,7 @@ impl Frame {
             && (children[1].0 - self.beside_share()).abs() < 0.01
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn snapshot(&self, cx: &App) -> FrameSnapshot {
         let state = &self.store.read(cx).state;
         let (tabs, last_shown) = self.tabs.to_save(state);
         let code = self.code.read(cx);
@@ -1790,47 +2060,36 @@ impl Frame {
             .map(|(folder, layout)| (folder.clone(), layout.clone()))
             .collect();
         let panel_height = Some(self.panel_height).filter(|height| *height != DEFAULT_HEIGHT);
-        let saved = Saved {
+        FrameSnapshot {
             tabs,
             last_shown,
             docs,
             ext_tabs,
             layouts,
-            window: self.window,
-            panel_open: self.panel_open,
-            panel_tab: self.panel_tab,
-            panel_height,
-            side: self.side.clone(),
-            last_side: self.last_side.clone(),
-            side_width: Some(self.side_width).filter(|width| *width != SIDE_WIDTH),
-            side_order: self.side_order.clone(),
-            chat_beside: self.default_beside,
-            dock_width: None,
-        };
-        let value = saved.to_json();
-        if value == self.to_save {
-            return;
+            chrome: SavedWindow {
+                folder: self.open_folder(cx).map(str::to_owned),
+                active: false,
+                window: self.bounds,
+                panel_open: self.panel_open,
+                panel_tab: self.panel_tab,
+                panel_height,
+                side: self.side.clone(),
+                last_side: self.last_side.clone(),
+                side_width: Some(self.side_width).filter(|width| *width != SIDE_WIDTH),
+                side_order: self.side_order.clone(),
+                chat_beside: self.default_beside,
+                dock_width: None,
+            },
         }
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let snapshot = self.snapshot(cx);
+        let value = Saved::combine(&BTreeMap::from([(self.window, snapshot.clone())]), None).to_json();
         self.to_save = value;
-        self.version += 1;
-        let Some(writer) = self.writer.clone().filter(|_| !self.saving) else { return };
-        self.saving = true;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(SAVE_DELAY).await;
-                let Ok((version, value)) = this.update(cx, |this, _| (this.version, this.to_save.clone())) else { return };
-                let writer = writer.clone();
-                cx.background_spawn(async move { writer.write(version, &value) }).await;
-                let done = this.update(cx, |this, _| {
-                    this.saving = this.version != version;
-                    !this.saving
-                });
-                if done.unwrap_or(true) {
-                    return;
-                }
-            }
-        })
-        .detach();
+        if let Some(writer) = self.writer.clone() {
+            writer.update(self.window, snapshot, cx);
+        }
     }
 
     /// What `shell.json` should say.
@@ -1839,26 +2098,29 @@ impl Frame {
         &self.to_save
     }
 
+    /// Stops this window's own watchers, extension helper and flushes its edit history.
+    /// Does not touch shared app state (`Store`, `Terminals`, `shell.json`).
+    pub fn shutdown_window(&mut self, cx: &mut Context<Self>) -> impl Future<Output = ()> + use<> {
+        self.watch = None;
+        self.ext_host.update(cx, |host, cx| host.close(cx));
+        self.history.update(cx, |history, cx| history.flush(cx))
+    }
+
     /// Saves everything and stops the agents and terminals: when the app quits, or before an
     /// installer replaces it. `shell.json` is written once the future has ended.
     pub fn shutdown(&mut self, cx: &mut Context<Self>) -> impl Future<Output = ()> + use<> {
-        self.watch = None;
-        self.ext_host.update(cx, |host, cx| host.stop_all(cx));
+        let window_saved = self.shutdown_window(cx);
         let saved = self.flush(cx);
-        let history_saved = self.history.update(cx, |history, cx| history.flush(cx));
         self.store.update(cx, |store, _| store.shutdown());
         async move {
             saved.await;
-            history_saved.await;
+            window_saved.await;
         }
     }
 
     /// Writes changes that are still waiting.
-    fn flush(&mut self, cx: &mut Context<Self>) -> impl Future<Output = ()> + use<> {
-        let pending = self.writer.clone().filter(|_| self.saving).map(|writer| {
-            let (version, value) = (self.version, self.to_save.clone());
-            cx.background_spawn(async move { writer.write(version, &value) })
-        });
+    pub(crate) fn flush(&mut self, cx: &mut Context<Self>) -> impl Future<Output = ()> + use<> {
+        let pending = self.writer.clone().map(|writer| writer.flush(cx));
         async move {
             if let Some(pending) = pending {
                 pending.await;
@@ -1949,5 +2211,158 @@ mod tests {
         // Shutdown drops the watch task.
         drop(frame.update(cx, Frame::shutdown));
         assert!(tx_b.is_closed(), "shutdown must drop the active watch");
+    }
+
+    /// What must not change in a window while another one is used.
+    fn look(frame: &Entity<Frame>, cx: &TestAppContext) -> (Option<String>, Option<String>, Vec<String>, Option<Doc>, Layout) {
+        frame.read_with(cx, |frame, cx| {
+            let state = &frame.store.read(cx).state;
+            assert_eq!(frame.folder.as_deref(), frame.open_folder(cx));
+            (
+                frame.folder.clone(),
+                frame.active_chat(cx).map(str::to_owned),
+                frame.tabs.list(state).iter().map(|s| s.key.clone()).collect(),
+                frame.code.read(cx).front().cloned(),
+                frame.layout().unwrap().clone(),
+            )
+        })
+    }
+
+    /// Frames of two windows on `/a` and `/b`, each folder with two chats. The second one is focused.
+    fn two_frames(cx: &mut TestAppContext) -> (Entity<Store>, Entity<Frame>, Entity<Frame>) {
+        let mut state = AppState::default();
+        state.workspaces = vec!["/a".into(), "/b".into()];
+        state.workspace = Some("/a".into());
+        let chats = [("c:a1", "/a", 1), ("c:a2", "/a", 2), ("c:b1", "/b", 3), ("c:b2", "/b", 4)];
+        state.sessions = chats.map(|(key, folder, at)| crate::shell_demo::session(key, folder, at)).into();
+        let store = cx.new(|_| Store::offline(state));
+        let first = cx.new(|cx| Frame::new(store.clone(), Saved::default(), None, cx));
+        let window = store.update(cx, |store, cx| store.open_window(Some("/b".into()), cx));
+        let second = cx.new(|cx| Frame::for_window(window, &first, Saved::default(), None, cx));
+        store.update(cx, |store, cx| store.focus_window(window, cx));
+        cx.run_until_parked();
+        (store, first, second)
+    }
+
+    #[gpui::test]
+    fn two_windows_keep_out_of_each_others_way(cx: &mut TestAppContext) {
+        let (store, a, b) = two_frames(cx);
+        let open_doc = |frame: &Entity<Frame>, path: &str, cx: &mut TestAppContext| {
+            let code = frame.read_with(cx, |frame, _| frame.code.clone());
+            code.update(cx, |code, cx| code.open(Doc::file(path), None, cx));
+            cx.run_until_parked();
+        };
+        open_doc(&a, "a.rs", cx);
+        let before = look(&a, cx);
+        let (folder, active, tabs, front, _) = &before;
+        assert_eq!((folder.as_deref(), active.as_deref(), &tabs[..]), (Some("/a"), Some("c:a2"), &["c:a2".to_owned()][..]));
+        assert_eq!(front, &Some(Doc::file("a.rs")));
+        assert_eq!(look(&b, cx).1.as_deref(), Some("c:b2"));
+
+        // What the user does in the focused window.
+        b.update(cx, |frame, cx| frame.open("c:b1", cx));
+        cx.run_until_parked();
+        open_doc(&b, "b.rs", cx);
+        b.update(cx, |frame, cx| frame.toggle_chat_beside(cx));
+        b.update(cx, |frame, cx| frame.select_folder("/a".into(), cx));
+        cx.run_until_parked();
+        assert_eq!(look(&a, cx), before);
+        let after = look(&b, cx);
+        assert_eq!((after.0.as_deref(), after.1.as_deref(), after.2.len()), (Some("/b"), Some("c:b1"), 2));
+
+        // And in the other one, which stays unfocused. A chat of /b opened there is shown by its own window.
+        a.update(cx, |frame, cx| frame.open("c:a1", cx));
+        cx.run_until_parked();
+        assert_eq!((look(&a, cx).1.as_deref(), look(&b, cx)), (Some("c:a1"), after.clone()));
+        a.update(cx, |frame, cx| frame.close("c:a1", cx));
+        cx.run_until_parked();
+        assert_eq!((look(&a, cx).1.as_deref(), look(&b, cx)), (Some("c:a2"), after));
+        let left = look(&a, cx);
+        a.update(cx, |frame, cx| frame.open("c:b2", cx));
+        cx.run_until_parked();
+        assert_eq!((look(&b, cx).1.as_deref(), look(&a, cx)), (Some("c:b2"), left));
+
+        // A third folder: only the window that asked goes there, also without the focus.
+        store.update(cx, |store, cx| store.apply(Action::WindowSelect { window: WindowId(0), path: "/c".into() }, cx));
+        cx.run_until_parked();
+        assert_eq!((look(&a, cx).0.as_deref(), look(&b, cx).0.as_deref()), (Some("/c"), Some("/b")));
+        a.update(cx, |frame, cx| frame.open("c:a1", cx));
+        cx.run_until_parked();
+        assert_eq!((look(&a, cx).0.as_deref(), look(&b, cx).0.as_deref()), (Some("/a"), Some("/b")));
+        assert_eq!(store.read_with(cx, |store, _| store.state.focused()), b.read_with(cx, |frame, _| frame.window));
+    }
+
+    #[gpui::test]
+    fn an_unfocused_window_follows_its_chats(cx: &mut TestAppContext) {
+        let (store, a, b) = two_frames(cx);
+        let disk = Rc::new(RefCell::new(Vec::new()));
+        let _subs = [&a, &b].map(|frame| {
+            let (code, disk) = (frame.read_with(cx, |frame, _| frame.code.clone()), disk.clone());
+            let window = frame.read_with(cx, |frame, _| frame.window);
+            cx.update(|cx| {
+                cx.subscribe(&code, move |_, event: &CodeEvent, _| {
+                    if let CodeEvent::DiskChanged { folder } = event {
+                        disk.borrow_mut().push((window, folder.clone()));
+                    }
+                })
+            })
+        });
+        for busy in [true, false] {
+            store.update(cx, |store, cx| store.apply(Action::Busy { key: "c:a1".into(), busy }, cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(*disk.borrow(), [(WindowId(0), "/a".to_owned())]);
+
+        let before = look(&b, cx);
+        let created = Action::SessionCreated {
+            agent_id: "c".into(),
+            session_id: "new".into(),
+            cwd: "/a".into(),
+            title: "New chat".into(),
+            launch: Launch::new(),
+            config_options: vec![],
+            modes: None,
+            lead: None,
+        };
+        store.update(cx, |store, cx| store.apply(created, cx));
+        cx.run_until_parked();
+        let (_, active, tabs, ..) = look(&a, cx);
+        assert_eq!((active.as_deref(), tabs.last().map(String::as_str)), (Some("c:new"), Some("c:new")));
+        assert_eq!(a.read_with(cx, |frame, _| frame.visible_chats()), ["c:new"]);
+        assert_eq!(look(&b, cx), before);
+
+        // It waits for its own folder's chats only.
+        store.update(cx, |store, cx| {
+            store.pretend_connecting("/a".into(), "claude".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!([&a, &b].map(|frame| frame.read_with(cx, |frame, _| frame.connecting.is_some())), [true, false]);
+    }
+
+    #[gpui::test]
+    fn what_is_the_apps_is_shared(cx: &mut TestAppContext) {
+        let (_, a, b) = two_frames(cx);
+        let ids = |frame: &Entity<Frame>, cx: &TestAppContext| {
+            frame.read_with(cx, |frame, _| {
+                let shared = [frame.terminals.entity_id(), frame.extensions.entity_id(), frame.updates.entity_id()];
+                let own = [frame.code.entity_id(), frame.history.entity_id(), frame.ext_host.entity_id()];
+                (shared, frame.language_offer.entity_id(), own)
+            })
+        };
+        let (first, second) = (ids(&a, cx), ids(&b, cx));
+        assert_eq!((first.0, first.1), (second.0, second.1));
+        assert!(first.2.iter().zip(&second.2).all(|(one, other)| one != other));
+
+        // Each has the front terminal of its own folder.
+        for frame in [&a, &b] {
+            frame.update(cx, |frame, cx| frame.new_terminal(cx));
+        }
+        a.update(cx, |frame, cx| frame.new_terminal(cx));
+        a.read_with(cx, |frame, cx| {
+            let terminals = frame.terminals.read(cx);
+            assert_eq!(["/a", "/b"].map(|folder| terminals.tabs(folder).len()), [2, 1]);
+            assert!(["/a", "/b"].iter().all(|folder| terminals.active(folder) == terminals.tabs(folder).last()));
+        });
     }
 }

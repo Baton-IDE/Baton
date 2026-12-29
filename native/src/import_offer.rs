@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use baton_bridge::Imported;
+use baton_model::WindowId;
 use gpui::{prelude::*, *};
 use gpui_component::{Disableable as _, button::ButtonVariants as _, h_flex};
 use serde_json::Value;
@@ -47,8 +48,9 @@ pub fn mark_imported(done: &Imported, cx: &mut App) {
 
 pub struct ImportOffer {
     store: Entity<Store>,
+    window: WindowId,
     started: bool,
-    /// The open folder.
+    /// The folder the window shows.
     folder: Option<String>,
     /// How many chats were never imported, by folder. Has an entry once a folder was looked at.
     counts: HashMap<String, usize>,
@@ -61,10 +63,11 @@ pub struct ImportOffer {
 
 impl ImportOffer {
     /// Does nothing until [`start`].
-    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, window: WindowId, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe(&store, |this, _, cx| this.follow(cx));
         Self {
             store,
+            window,
             started: false,
             folder: None,
             counts: HashMap::new(),
@@ -80,9 +83,10 @@ impl ImportOffer {
             return;
         }
         let store = self.store.read(cx);
-        let (importing, moved) = (store.is_importing(), store.state.workspace != self.folder);
+        let folder = store.state.workspace_of(self.window);
+        let (importing, moved) = (store.is_importing(), folder != self.folder.as_deref());
         if moved {
-            self.folder.clone_from(&store.state.workspace);
+            self.folder = folder.map(str::to_owned);
         }
         if moved || importing != self.importing {
             self.importing = importing;
@@ -115,6 +119,14 @@ impl ImportOffer {
 
 /// Call it when the move-in is over.
 pub fn start(frame: &Entity<Frame>, cx: &mut App) {
+    if cx.has_global::<crate::windows::Windows>() {
+        crate::windows::start_import_offers(cx);
+    } else {
+        start_one(frame, cx);
+    }
+}
+
+pub(crate) fn start_one(frame: &Entity<Frame>, cx: &mut App) {
     frame.read(cx).import_offer.clone().update(cx, |offer, cx| {
         offer.started = true;
         offer.follow(cx);
@@ -122,9 +134,9 @@ pub fn start(frame: &Entity<Frame>, cx: &mut App) {
 }
 
 fn import(frame: &Entity<Frame>, folder: String, window: &mut Window, cx: &mut App) {
+    let shown = crate::windows::all_open_keys(frame, cx);
     let frame = frame.read(cx);
     let (offer, store) = (frame.import_offer.clone(), frame.store.clone());
-    let shown = frame.tabs.open_keys().cloned().collect();
     offer.update(cx, |offer, cx| {
         offer.running = Some(folder.clone());
         cx.notify();

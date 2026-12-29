@@ -110,12 +110,11 @@ fn recent(cx: &App) -> Vec<String> {
 }
 
 fn active<'a>(frame: &Frame, cx: &'a App) -> Option<&'a Session> {
-    let state = &frame.store.read(cx).state;
-    state.session(state.active_key.as_ref()?)
+    frame.store.read(cx).state.session(frame.active_chat(cx)?)
 }
 
 fn has_folder(frame: &Frame, cx: &App) -> bool {
-    frame.store.read(cx).state.workspace.is_some()
+    frame.open_folder(cx).is_some()
 }
 
 /// A conversation is open that something was said in.
@@ -139,7 +138,7 @@ fn can_run(frame: &Frame, cx: &App) -> bool {
     if has_file(frame, cx) {
         return true;
     }
-    let Some(folder) = frame.store.read(cx).state.workspace.as_deref() else { return false };
+    let Some(folder) = frame.open_folder(cx) else { return false };
     run_commands::load_folder(folder, cx).selected_command().is_some()
 }
 
@@ -181,10 +180,10 @@ fn all(frame: &Frame, cx: &App) -> Vec<Command> {
             .keys("⌘⇧H", "Ctrl+Shift+H"),
         on_frame("mode.agent", t!("Mode"), mark!("Switch to agent mode"), |frame, cx| switch_mode(frame, true, cx))
             .words("agent lead orchestra")
-            .when(|frame, cx| frame.store.read(cx).other_mode() == Some(true)),
+            .when(|frame, cx| frame.store.read(cx).other_mode(frame.window) == Some(true)),
         on_frame("mode.chat", t!("Mode"), mark!("Switch to chat mode"), |frame, cx| switch_mode(frame, false, cx))
             .words("chat normal")
-            .when(|frame, cx| frame.store.read(cx).other_mode() == Some(false)),
+            .when(|frame, cx| frame.store.read(cx).other_mode(frame.window) == Some(false)),
         setting("settings.open", mark!("Open settings"), SettingsTab::Accounts).words("settings preferences").keys("⌘,", "Ctrl+,"),
         setting("settings.accounts", mark!("Account settings"), SettingsTab::Accounts).words("accounts login profile"),
         setting("settings.teams", mark!("Team settings"), SettingsTab::Teams).words("teams roster"),
@@ -201,7 +200,7 @@ fn all(frame: &Frame, cx: &App) -> Vec<Command> {
             .words(mark!("close finished task subchat tabs"))
             .when(|frame, cx| {
                 let state = &frame.store.read(cx).state;
-                state.workspace.as_deref().is_some_and(|folder| frame.tabs.has_finished_tasks(folder, state))
+                frame.open_folder(cx).is_some_and(|folder| frame.tabs.has_finished_tasks(folder, state))
             }),
         on_frame("tab.chat", t!("Tabs"), mark!("Go to chat tab"), Frame::show_chat).words("chat tab").when(has_folder),
         on_frame("tab.code", t!("Tabs"), mark!("Go to code tab"), Frame::focus_doc)
@@ -288,7 +287,7 @@ fn all(frame: &Frame, cx: &App) -> Vec<Command> {
             .keys("⌘O", "Ctrl+O"),
     ];
     let state = &frame.store.read(cx).state;
-    let folders = state.workspaces.iter().filter(|path| state.workspace.as_ref() != Some(path));
+    let folders = state.workspaces.iter().filter(|path| frame.open_folder(cx) != Some(path));
     commands.extend(folders.map(|path| {
         let title = t!("Switch folder: {name}", name = base_name(path));
         let folder = path.clone();
@@ -379,6 +378,11 @@ fn all(frame: &Frame, cx: &App) -> Vec<Command> {
         appearance("appearance.light", mark!("Appearance: light"), Mode::Light),
         appearance("appearance.dark", mark!("Appearance: dark"), Mode::Dark),
         appearance("appearance.system", mark!("Appearance: system"), Mode::System),
+        Command::new("window.new", tc!("command category", "Window"), mark!("New window"), |_, _, cx| {
+            crate::windows::open(None, cx);
+        })
+        .words(mark!("new window"))
+        .keys("⌘⇧N", "Ctrl+Shift+N"),
         Command::new("window.close", tc!("command category", "Window"), mark!("Close window"), |_, _, cx| cx.dispatch_action(&Quit))
             .words("close window quit")
             .keys("", "Alt+F4")
@@ -410,8 +414,8 @@ fn all(frame: &Frame, cx: &App) -> Vec<Command> {
 }
 
 fn switch_mode(frame: &mut Frame, lead: bool, cx: &mut Context<Frame>) {
+    let key = frame.active_chat(cx).map(str::to_owned);
     frame.store.update(cx, |store, cx| {
-        let key = store.state.active_key.clone();
         store.change_mode(key.as_deref(), Some(lead), None, cx);
     });
 }

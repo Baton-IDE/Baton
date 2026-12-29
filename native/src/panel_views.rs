@@ -31,8 +31,7 @@ const OVERDRAW: Pixels = px(200.);
 
 /// The conversation the panel is about; a draft has nothing to show yet.
 fn started<'a>(frame: &Frame, cx: &'a App) -> Option<&'a Session> {
-    let state = &frame.store.read(cx).state;
-    state.session(state.active_key.as_deref()?).filter(|session| !session.draft)
+    frame.store.read(cx).state.session(frame.active_chat(cx)?).filter(|session| !session.draft)
 }
 
 // ---- the tabs ----

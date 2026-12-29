@@ -16,11 +16,12 @@ use gpui_component::{
 use crate::{
     edition::RELEASES_URL,
     shell_frame::Frame,
-    shell_menu::unsaved_note,
+    shell_menu::unsaved_note_all,
     shell_tabs::parent_key,
     store_api::Reply,
     theme::{text, tokens},
     toast,
+    windows,
 };
 
 const FIRST_CHECK: Duration = Duration::from_secs(5);
@@ -225,7 +226,7 @@ impl Updates {
         self.set_step(Step::Installing, cx);
         // The installer replaces files in use and ends this process, without the usual way to quit.
         let exits = api.exits_to_install();
-        let saved = exits.then(|| frame.update(cx, Frame::shutdown));
+        let saved = exits.then(|| windows::shutdown_or(frame, cx));
         cx.spawn(async move |this, cx| {
             if let Some(saved) = saved {
                 saved.await;
@@ -249,6 +250,7 @@ impl Updates {
 impl Updates {
     /// Quits and opens the app again, without a question: see [`at_stake`].
     pub fn relaunch(&self, cx: &mut App) {
+        windows::begin_quit(cx);
         // An AppImage runs from a folder that is gone by then.
         if let Some(path) = self.api.as_ref().and_then(|api| api.restart_path()) {
             cx.set_restart_path(path);
@@ -265,7 +267,7 @@ pub fn at_stake(frame: &Entity<Frame>, cx: &App) -> Option<String> {
     let chats: HashSet<_> = working.map(|session| parent_key(session).unwrap_or(&session.key)).collect();
     let working = (!chats.is_empty())
         .then(|| tn!(chats.len(), "Agents are working in {n} chat. Restarting stops their work.", "Agents are working in {n} chats. Restarting stops their work."));
-    let notes: Vec<_> = working.into_iter().chain(unsaved_note(frame, None, cx)).collect();
+    let notes: Vec<_> = working.into_iter().chain(unsaved_note_all(frame, cx)).collect();
     (!notes.is_empty()).then(|| notes.join(" "))
 }
 
@@ -275,7 +277,7 @@ pub fn restart(frame: &Entity<Frame>, window: &mut Window, cx: &mut App) {
         frame.read(cx).updates.clone().update(cx, |updates, cx| updates.install(frame, cx));
     };
     let Some(message) = at_stake(frame, cx) else { return install(frame, cx) };
-    if frame.read(cx).asking {
+    if frame.read(cx).asking || windows::is_asking(cx) {
         // The card stays, with a button for later.
         return;
     }

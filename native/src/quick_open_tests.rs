@@ -64,11 +64,11 @@ impl Opened<'_> {
     }
 
     fn view(&mut self) -> Entity<QuickOpen> {
-        self.cx.update(|_, cx| cx.global::<Current>().1.upgrade().expect("the dialog is open"))
+        self.cx.update(|window, cx| Current::get(window.window_handle(), cx).expect("the dialog is open"))
     }
 
     fn view_if_open(&mut self) -> Option<Entity<QuickOpen>> {
-        self.cx.update(|_, cx| cx.global::<Current>().1.upgrade())
+        self.cx.update(|window, cx| Current::get(window.window_handle(), cx))
     }
 
     fn shown(&mut self) -> bool {

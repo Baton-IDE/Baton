@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use baton_model::{AppState, Session, session_key};
+use baton_model::{AppState, Session, WindowId, session_key};
 
 use crate::terminal_panel::{Close, closing};
 
@@ -44,8 +44,10 @@ struct Identity {
     created_at: u64,
 }
 
+/// The tabs of one window.
 #[derive(Default)]
 pub struct Tabs {
+    window: WindowId,
     /// Open tabs per folder. A folder without an entry hasn't been shown yet; an empty entry means
     /// that the user closed them all. May hold conversations that aren't loaded yet.
     open: BTreeMap<String, Vec<String>>,
@@ -66,15 +68,25 @@ pub struct Tabs {
 }
 
 impl Tabs {
+    #[cfg(test)]
     pub fn new(open: BTreeMap<String, Vec<String>>, last_shown: BTreeMap<String, String>) -> Self {
-        Self { open, last_shown, ..Default::default() }
+        Self::for_window(WindowId::default(), open, last_shown)
+    }
+
+    /// The window's folder and active chat in the state are the ones it follows.
+    pub fn for_window(
+        window: WindowId,
+        open: BTreeMap<String, Vec<String>>,
+        last_shown: BTreeMap<String, String>,
+    ) -> Self {
+        Self { window, open, last_shown, ..Default::default() }
     }
 
     /// Follows a change of the state. Returns a conversation to activate, if any.
     pub fn sync(&mut self, state: &AppState, connecting: bool) -> Option<String> {
         self.forget_deleted(state);
-        let folder = state.workspace.clone();
-        let active = state.active_key.as_deref().and_then(|key| state.session(key));
+        let folder = state.workspace_of(self.window).map(str::to_owned);
+        let active = state.active_of(self.window).and_then(|key| state.session(key));
         let folder_changed = self.seen_folder != folder;
         let active_changed = self.seen_active.as_deref() != active.map(|s| s.key.as_str());
         // Not a switch the user made here: those open the tab first.
@@ -164,7 +176,7 @@ impl Tabs {
         if !present.iter().any(|s| doomed.contains(&s.key)) {
             return None;
         }
-        let shown = self.shown(state).filter(|_| state.workspace.as_deref() == Some(folder));
+        let shown = self.shown(state).filter(|_| state.workspace_of(self.window) == Some(folder));
         let shown_at = shown.and_then(|s| present.iter().position(|t| t.key == s));
         let closed_shown = shown.is_some_and(|s| doomed.contains(s));
         let removed_before = shown_at.map_or(0, |i| present[..i].iter().filter(|s| doomed.contains(&s.key)).count());
@@ -217,7 +229,7 @@ impl Tabs {
             return None;
         }
         let present = self.present(folder, state);
-        let shown = self.shown(state).filter(|_| state.workspace.as_deref() == Some(folder));
+        let shown = self.shown(state).filter(|_| state.workspace_of(self.window) == Some(folder));
         let shown_at = shown.and_then(|s| present.iter().position(|t| t.key == s));
         let closed_shown = shown.is_some_and(|s| doomed.contains(s));
         let removed_before = shown_at.map_or(0, |i| present[..i].iter().filter(|s| doomed.contains(&s.key)).count());
@@ -246,13 +258,13 @@ impl Tabs {
 
     /// The selected folder's tabs.
     pub fn list<'a>(&self, state: &'a AppState) -> Vec<&'a Session> {
-        state.workspace.as_deref().map(|folder| self.present(folder, state)).unwrap_or_default()
+        state.workspace_of(self.window).map(|folder| self.present(folder, state)).unwrap_or_default()
     }
 
     /// The conversation on screen: the active one, unless its tab was closed.
     pub fn shown<'a>(&self, state: &'a AppState) -> Option<&'a str> {
-        let folder = state.workspace.as_deref()?;
-        let session = state.session(state.active_key.as_deref()?)?;
+        let folder = state.workspace_of(self.window)?;
+        let session = state.session(state.active_of(self.window)?)?;
         (home(session, state) == folder && self.is_open(folder, &session.key)).then_some(session.key.as_str())
     }
 
@@ -282,6 +294,33 @@ impl Tabs {
         let open = self.open.iter().map(|(f, keys)| (f.clone(), keys.iter().filter(|k| keep(k)).cloned().collect()));
         let shown = self.last_shown.iter().filter(|(_, key)| keep(key)).map(|(f, key)| (f.clone(), key.clone()));
         (open.collect(), shown.collect())
+    }
+
+    pub fn has_folder(&self, folder: &str) -> bool {
+        self.open.contains_key(folder) || self.last_shown.contains_key(folder)
+    }
+
+    pub fn folder_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.open.keys().cloned().collect();
+        for folder in self.last_shown.keys() {
+            if !keys.contains(folder) {
+                keys.push(folder.clone());
+            }
+        }
+        keys
+    }
+
+    pub fn take_folder(&mut self, folder: &str) -> (Option<Vec<String>>, Option<String>) {
+        (self.open.remove(folder), self.last_shown.remove(folder))
+    }
+
+    pub fn adopt_folder(&mut self, folder: String, open: Option<Vec<String>>, last_shown: Option<String>) {
+        if let Some(keys) = open {
+            self.open.insert(folder.clone(), keys);
+        }
+        if let Some(last) = last_shown {
+            self.last_shown.insert(folder, last);
+        }
     }
 
     fn step_target(&self, back: bool, state: &AppState) -> Option<usize> {
@@ -573,7 +612,7 @@ mod tests {
         let mut tabs = Tabs::default();
         open(&mut tabs, &mut state, "c:1");
         for id in ["d1", "d2"] {
-            state.apply(Action::DropDrafts);
+            state.apply(Action::DropDrafts { window: WindowId::default() });
             assert_eq!(tabs.sync(&state, true), None, "stays put while connecting");
             state.apply(Action::SessionCreated {
                 lead: None,

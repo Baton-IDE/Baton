@@ -224,7 +224,7 @@ impl TabStrip {
         let frame = self.frame.read(cx);
         let state = &frame.store.read(cx).state;
         let code = frame.code.read(cx);
-        let folder = state.workspace.clone();
+        let folder = frame.open_folder(cx).map(str::to_owned);
         let collapsed = frame.collapsed();
 
         let (items, front, group_active, show_close_beside, single_strip) = match (frame.layout(), self.group) {
@@ -447,7 +447,7 @@ impl TabStrip {
                 if drag.item.kind() == drop_item.kind() && drag.item != drop_item {
                     cx.stop_propagation();
                     drop_frame.update(cx, |frame, cx| {
-                        if frame.store.read(cx).state.workspace.as_deref() == Some(drag.folder.as_str()) {
+                        if frame.open_folder(cx) == Some(drag.folder.as_str()) {
                             frame.reorder_tab(&drag.item, &drop_item, cx);
                         }
                     });
@@ -549,7 +549,7 @@ fn tab_menu(menu: PopupMenu, frame: &Entity<Frame>, group: Option<GroupId>, item
         };
         let finished = matches!(item, Item::Chat(_)) && {
             let state = &frame.store.read(cx).state;
-            state.workspace.as_deref().is_some_and(|f| frame.tabs.has_finished_tasks(f, state))
+            frame.open_folder(cx).is_some_and(|f| frame.tabs.has_finished_tasks(f, state))
         };
         let can_right = group.is_some_and(|gid| frame.can_split_item(gid, item, Zone::Right));
         let can_down = group.is_some_and(|gid| frame.can_split_item(gid, item, Zone::Bottom));
@@ -645,7 +645,7 @@ impl Render for TabStrip {
                     {
                         cx.stop_propagation();
                         frame.update(cx, |frame, cx| {
-                            if frame.store.read(cx).state.workspace.as_deref() == Some(drag.folder.as_str()) {
+                            if frame.open_folder(cx) == Some(drag.folder.as_str()) {
                                 frame.drop_tab(&drag.item, gid, Zone::Center, cx);
                             }
                         });
@@ -655,7 +655,7 @@ impl Render for TabStrip {
                     {
                         cx.stop_propagation();
                         frame.update(cx, |frame, cx| {
-                            if frame.store.read(cx).state.workspace.as_deref() == Some(drag.folder.as_str()) {
+                            if frame.open_folder(cx) == Some(drag.folder.as_str()) {
                                 frame.reorder_tab(&drag.item, last, cx);
                             }
                         });

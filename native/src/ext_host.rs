@@ -119,6 +119,8 @@ pub trait ExtHostApi {
     fn settings(&self, ext: &str) -> Reply<Result<Map<String, Value>, String>>;
     /// `None`: back to the default. [`ExtEvent::Settings`] follows.
     fn set_setting(&self, ext: &str, id: &str, value: Option<Value>) -> Reply<Result<(), String>>;
+    /// Stops this window's helper process and ends its event stream.
+    fn close(&self) {}
 }
 
 impl ExtHostApi for ExtBackend {
@@ -160,6 +162,10 @@ impl ExtHostApi for ExtBackend {
 
     fn set_setting(&self, ext: &str, id: &str, value: Option<Value>) -> Reply<Result<(), String>> {
         Box::pin(ExtBackend::set_setting(self, ext.to_owned(), id.to_owned(), value))
+    }
+
+    fn close(&self) {
+        ExtBackend::close(self);
     }
 }
 
@@ -522,6 +528,8 @@ pub struct ExtHost {
     /// UI buttons currently executing a command (prevents concurrent double-runs of the same button).
     running_buttons: HashSet<String>,
     clock: Clock,
+    /// Whether this window owns automatic starting of `background` extensions (only the lowest open window).
+    background_allowed: bool,
     /// Whether extensions with the permission `background` may start by themselves.
     background: bool,
     background_timer: Option<Task<()>>,
@@ -558,6 +566,7 @@ impl Default for ExtHost {
             key_lookup: false,
             running_buttons: HashSet::new(),
             clock: Rc::new(Instant::now),
+            background_allowed: true,
             background: false,
             background_timer: None,
             _events: None,
@@ -580,7 +589,7 @@ impl ExtHost {
         this
     }
 
-    pub fn connect(&mut self, api: Rc<dyn ExtHostApi>, work: Work, events: ExtReceiver, cx: &mut Context<Self>) {
+    pub fn connect(&mut self, api: Rc<dyn ExtHostApi>, work: Work, events: Option<ExtReceiver>, cx: &mut Context<Self>) {
         self.api = Some(api);
         self.work = work;
         if self.folder.is_some()
@@ -588,22 +597,59 @@ impl ExtHost {
         {
             api.set_folder(self.folder.clone());
         }
-        self._events = Some(cx.spawn(async move |this, cx| {
-            while let Some(event) = events.recv().await {
-                if this.update(cx, |this, cx| this.on_event(event, cx)).is_err() {
-                    break;
+        self._events = events.map(|events| {
+            cx.spawn(async move |this, cx| {
+                while let Some(event) = events.recv().await {
+                    if this.update(cx, |this, cx| this.on_event(event, cx)).is_err() {
+                        break;
+                    }
                 }
+            })
+        });
+        if self.background_allowed {
+            self.start_background_later(cx);
+        }
+    }
+
+    /// Sets whether this window owns auto-starting extensions with the `background` permission.
+    /// When `immediate` is true (e.g. taking over after the lowest window closes), starts them right away.
+    pub fn set_background_owner(&mut self, allowed: bool, immediate: bool, cx: &mut Context<Self>) {
+        if allowed == self.background_allowed {
+            if allowed && immediate && !self.background && self.api.is_some() {
+                self.background_timer = None;
+                self.background = true;
+                self.start_background(cx);
             }
-        }));
-        self.start_background_later(cx);
+            return;
+        }
+        self.background_allowed = allowed;
+        if !allowed {
+            self.background = false;
+            self.background_timer = None;
+            for entry in self.exts.values_mut() {
+                entry.retry = None;
+            }
+            return;
+        }
+        if self.api.is_some() {
+            if immediate {
+                self.background_timer = None;
+                self.background = true;
+                self.start_background(cx);
+            } else if !self.background && self.background_timer.is_none() {
+                self.start_background_later(cx);
+            }
+        }
     }
 
     fn start_background_later(&mut self, cx: &mut Context<Self>) {
         self.background_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(BACKGROUND_DELAY).await;
             let _ = this.update(cx, |this, cx| {
-                this.background = true;
-                this.start_background(cx);
+                if this.background_allowed {
+                    this.background = true;
+                    this.start_background(cx);
+                }
             });
         }));
     }
@@ -1852,7 +1898,7 @@ impl ExtHost {
                 if entry.stops.len() >= MAX_CRASHES {
                     entry.auto_start_blocked = true;
                 }
-                entry.retry = (entry.sig.allowed.background && !entry.auto_start_blocked).then(|| {
+                entry.retry = (self.background_allowed && entry.sig.allowed.background && !entry.auto_start_blocked).then(|| {
                     let ext = ext.clone();
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(BACKGROUND_RETRY).await;
@@ -2346,6 +2392,15 @@ impl ExtHost {
         let ids: Vec<String> = self.exts.keys().cloned().collect();
         for id in ids {
             self.stop_and_drop(&id, t!("The app has quit."), cx);
+        }
+    }
+
+    /// Stops all running extensions and shuts down this window's helper process.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.stop_all(cx);
+        self._events = None;
+        if let Some(api) = self.api.take() {
+            api.close();
         }
     }
 }

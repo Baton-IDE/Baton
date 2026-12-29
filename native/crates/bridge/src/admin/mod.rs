@@ -20,6 +20,8 @@ pub mod teams;
 pub struct Admin {
     pub(crate) core: Core,
     pub(crate) handle: Handle,
+    /// What the extensions of all windows share.
+    pub(crate) extensions: std::sync::Arc<crate::ext::Shared>,
 }
 
 impl Admin {

@@ -138,6 +138,17 @@ impl Changes {
     }
 }
 
+/// One of the app's windows. The default is the first one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct WindowId(pub u32);
+
+/// What a window that isn't focused shows.
+#[derive(Debug, Clone, Default)]
+struct Place {
+    workspace: Option<String>,
+    active_key: Option<String>,
+}
+
 /// Actions accepted by [`AppState::apply`] (mirrors single-chat variants in `src/store.ts`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -153,14 +164,33 @@ pub enum Action {
         agent_id: String,
         line: String,
     },
+    /// Adds a folder and selects it in the focused window, unless another window shows it.
     WorkspaceAdd {
         path: String,
     },
+    /// Selects a folder in the focused window, unless another window shows it.
     WorkspaceSelect {
+        path: String,
+    },
+    /// Like `WorkspaceAdd`, in this window.
+    WindowSelect {
+        window: WindowId,
         path: String,
     },
     WorkspaceRemove {
         path: String,
+    },
+    /// Adds a window. It shows no folder if another window shows this one already.
+    WindowOpen {
+        window: WindowId,
+        folder: Option<String>,
+    },
+    WindowFocus {
+        window: WindowId,
+    },
+    /// The last window can't be closed. After the focused one, the lowest that is left is focused.
+    WindowClose {
+        window: WindowId,
     },
     TurnDone {
         key: String,
@@ -203,7 +233,10 @@ pub enum Action {
         config_options: Vec<ConfigOption>,
         modes: Option<SessionModes>,
     },
-    DropDrafts,
+    /// This window is about to get another draft. The ones other windows show stay.
+    DropDrafts {
+        window: WindowId,
+    },
     CloseSession {
         key: String,
     },
@@ -345,9 +378,11 @@ pub struct AppState {
     pub logs: BTreeMap<String, Vec<String>>,
     /// Folders the user has opened, in sidebar order.
     pub workspaces: Vec<String>,
-    /// Workspace new chats start in.
+    /// The folder of the focused window; see [`Self::workspace_of`]. A folder is selected in one window
+    /// at most.
     pub workspace: Option<String>,
     pub sessions: Vec<Session>,
+    /// The active chat of the focused window; see [`Self::active_of`].
     pub active_key: Option<String>,
     pub permissions: Vec<PermissionRequest>,
     /// Questions waiting for the user, including late ones the agent withdrew.
@@ -362,6 +397,9 @@ pub struct AppState {
     pub teams: Vec<Team>,
     /// Workspace / chat folders that no longer exist on disk.
     pub missing: Vec<String>,
+    focused: WindowId,
+    /// Every window but the focused one.
+    parked: BTreeMap<WindowId, Place>,
     /// Updates held for sessions not yet registered (ordered oldest-first for FIFO eviction).
     early: Vec<(String, Vec<Value>)>,
     run_prefix: String,
@@ -405,6 +443,8 @@ impl AppState {
             profiles: Vec::new(),
             teams: Vec::new(),
             missing: Vec::new(),
+            focused: WindowId::default(),
+            parked: BTreeMap::new(),
             early: Vec::new(),
             run_prefix: make_run_prefix(),
             id_counter: 0,
@@ -414,6 +454,104 @@ impl AppState {
     /// Look up a session by key.
     pub fn session(&self, key: &str) -> Option<&Session> {
         self.sessions.iter().find(|s| s.key == key)
+    }
+
+    /// The window the user works in, or worked in last.
+    pub fn focused(&self) -> WindowId {
+        self.focused
+    }
+
+    /// All windows, the focused one first.
+    pub fn windows(&self) -> impl Iterator<Item = WindowId> + '_ {
+        std::iter::once(self.focused).chain(self.parked.keys().copied())
+    }
+
+    /// The folder this window shows.
+    pub fn workspace_of(&self, window: WindowId) -> Option<&str> {
+        if window == self.focused {
+            return self.workspace.as_deref();
+        }
+        self.parked.get(&window)?.workspace.as_deref()
+    }
+
+    /// The active chat of this window.
+    pub fn active_of(&self, window: WindowId) -> Option<&str> {
+        if window == self.focused {
+            return self.active_key.as_deref();
+        }
+        self.parked.get(&window)?.active_key.as_deref()
+    }
+
+    /// The window that shows this folder.
+    pub fn window_of(&self, folder: &str) -> Option<WindowId> {
+        self.windows().find(|window| self.workspace_of(*window) == Some(folder))
+    }
+
+    /// The window for what happens in this folder: the one that shows it, or else the focused one.
+    pub fn window_for(&self, folder: &str) -> WindowId {
+        self.window_of(folder).unwrap_or(self.focused)
+    }
+
+    /// Like [`Self::window_for`], for the folder a chat is listed under: a task's is its lead's.
+    pub fn window_of_chat(&self, key: &str) -> WindowId {
+        let Some(session) = self.session(key) else { return self.focused };
+        let lead = session.parent.as_ref().and_then(|parent| self.session(&parent.key));
+        self.window_for(&lead.unwrap_or(session).cwd)
+    }
+
+    fn set_workspace(&mut self, window: WindowId, folder: Option<String>, changes: &mut Changes) {
+        if self.workspace_of(window) == folder.as_deref() {
+            return;
+        }
+        if window == self.focused {
+            self.workspace = folder;
+        } else if let Some(place) = self.parked.get_mut(&window) {
+            place.workspace = folder;
+        }
+        changes.workspaces_changed = true;
+    }
+
+    fn set_active(&mut self, window: WindowId, key: Option<String>, changes: &mut Changes) {
+        if self.active_of(window) == key.as_deref() {
+            return;
+        }
+        if window == self.focused {
+            self.active_key = key;
+        } else if let Some(place) = self.parked.get_mut(&window) {
+            place.active_key = key;
+        }
+        changes.active_changed = true;
+    }
+
+    /// Selects the folder in this window, unless another one shows it.
+    fn select(&mut self, window: WindowId, folder: String, changes: &mut Changes) {
+        if self.window_of(&folder).is_none() {
+            self.set_workspace(window, Some(folder), changes);
+        }
+    }
+
+    /// The first folder no window shows, leaving out some.
+    fn free_folder(&self, but: &[String]) -> Option<String> {
+        self.workspaces.iter().find(|path| !but.contains(path) && self.window_of(path).is_none()).cloned()
+    }
+
+    /// Drops the unused drafts except `keep` and the active chats of the other windows.
+    fn drop_drafts(&mut self, window: WindowId, keep: Option<&str>, changes: &mut Changes) {
+        let others = self.windows().filter(|other| *other != window).filter_map(|other| self.active_of(other));
+        let kept: HashSet<String> = others.chain(keep).map(str::to_owned).collect();
+        let before = self.sessions.len();
+        self.sessions.retain(|s| !s.draft || kept.contains(&s.key));
+        changes.session_list_changed |= self.sessions.len() != before;
+    }
+
+    /// Makes windows whose active chat is gone, or as `gone` says, have none.
+    fn clear_active(&mut self, gone: impl Fn(&Session) -> bool, changes: &mut Changes) {
+        for window in self.windows().collect::<Vec<_>>() {
+            let lost = self.active_of(window).is_some_and(|key| self.session(key).is_none_or(&gone));
+            if lost {
+                self.set_active(window, None, changes);
+            }
+        }
     }
 
     /// Return buffered early updates for a session key that has not been registered yet.
@@ -515,42 +653,51 @@ impl AppState {
                 }
             }
             Action::WorkspaceAdd { path } => {
-                if !self.workspaces.contains(&path) {
-                    self.workspaces.push(path.clone());
-                }
-                self.workspace = Some(path);
+                self.add_folder(&path);
+                self.select(self.focused, path, &mut changes);
                 changes.workspaces_changed = true;
             }
-            Action::WorkspaceSelect { path } => {
-                if self.workspace.as_deref() != Some(path.as_str()) {
-                    self.workspace = Some(path);
-                    changes.workspaces_changed = true;
-                }
+            Action::WorkspaceSelect { path } => self.select(self.focused, path, &mut changes),
+            Action::WindowSelect { window, path } => {
+                self.add_folder(&path);
+                self.select(window, path, &mut changes);
+                changes.workspaces_changed = true;
             }
             Action::WorkspaceRemove { path } => {
                 let prev_ws_len = self.workspaces.len();
                 self.workspaces.retain(|w| w != &path);
+                changes.workspaces_changed |= self.workspaces.len() != prev_ws_len;
                 let prev_sess_len = self.sessions.len();
                 self.sessions.retain(|s| s.cwd != path || !s.draft);
-                let new_workspace = if self.workspace.as_deref() == Some(path.as_str()) {
-                    self.workspaces.first().cloned()
-                } else {
-                    self.workspace.clone()
-                };
-                let new_active = self.active_key.as_ref().and_then(|ak| {
-                    let active = self.sessions.iter().find(|s| &s.key == ak)?;
-                    (active.cwd != path).then(|| ak.clone())
-                });
-                if new_workspace != self.workspace || self.workspaces.len() != prev_ws_len {
-                    self.workspace = new_workspace;
-                    changes.workspaces_changed = true;
+                changes.session_list_changed |= self.sessions.len() != prev_sess_len;
+                if let Some(window) = self.window_of(&path) {
+                    self.set_workspace(window, self.free_folder(&[]), &mut changes);
                 }
-                if self.sessions.len() != prev_sess_len {
-                    changes.session_list_changed = true;
+                self.clear_active(|s| s.cwd == path, &mut changes);
+            }
+            Action::WindowOpen { window, folder } => {
+                if self.windows().any(|open| open == window) {
+                    return changes;
                 }
-                if new_active != self.active_key {
-                    self.active_key = new_active;
-                    changes.active_changed = true;
+                self.parked.insert(window, Place::default());
+                if let Some(folder) = folder {
+                    self.add_folder(&folder);
+                    self.select(window, folder, &mut changes);
+                }
+                changes.workspaces_changed = true;
+            }
+            Action::WindowFocus { window } => {
+                if let Some(place) = self.parked.remove(&window) {
+                    let before = Place { workspace: self.workspace.take(), active_key: self.active_key.take() };
+                    self.parked.insert(self.focused, before);
+                    self.focus(window, place, &mut changes);
+                }
+            }
+            Action::WindowClose { window } => {
+                if window != self.focused {
+                    changes.workspaces_changed = self.parked.remove(&window).is_some();
+                } else if let Some((next, place)) = self.parked.pop_first() {
+                    self.focus(next, place, &mut changes);
                 }
             }
             Action::TurnDone { key, stats } => {
@@ -591,11 +738,9 @@ impl AppState {
                     ..Session::default()
                 };
                 self.adopt(session);
-                self.active_key = Some(key.clone());
-                if self.workspace.as_deref() != Some(cwd.as_str()) {
-                    self.workspace = Some(cwd);
-                    changes.workspaces_changed = true;
-                }
+                let window = self.window_for(&cwd);
+                self.set_active(window, Some(key.clone()), &mut changes);
+                self.set_workspace(window, Some(cwd), &mut changes);
                 if self.auth_prompt.take().is_some() {
                     changes.auth_prompt_changed = true;
                 }
@@ -611,21 +756,11 @@ impl AppState {
                         None => Some(target.cwd.clone()),
                     }
                 });
-                let prev_len = self.sessions.len();
-                self.sessions
-                    .retain(|s| !s.draft || key.as_deref() == Some(s.key.as_str()));
-                if self.sessions.len() != prev_len {
-                    changes.session_list_changed = true;
-                }
-                if self.active_key != key {
-                    self.active_key = key;
-                    changes.active_changed = true;
-                }
-                if let Some(cwd) = home
-                    && self.workspace.as_deref() != Some(cwd.as_str())
-                {
-                    self.workspace = Some(cwd);
-                    changes.workspaces_changed = true;
+                let window = key.as_deref().map_or(self.focused, |key| self.window_of_chat(key));
+                self.drop_drafts(window, key.as_deref(), &mut changes);
+                self.set_active(window, key, &mut changes);
+                if home.is_some() {
+                    self.set_workspace(window, home, &mut changes);
                 }
             }
             Action::Restore {
@@ -660,20 +795,17 @@ impl AppState {
                         .iter()
                         .find(|s| s.key == ak && self.workspaces.contains(&s.cwd))
                 });
-                let active_cwd = active.map(|s| s.cwd.clone());
-                let active_found_key = active.map(|s| s.key.clone());
-                if self.active_key.is_none() {
-                    if let Some(found_key) = active_found_key {
-                        self.active_key = Some(found_key);
-                        changes.active_changed = true;
-                    }
-                    let next_ws = active_cwd
-                        .or_else(|| self.workspace.clone())
-                        .or_else(|| self.workspaces.first().cloned());
-                    if next_ws != self.workspace {
-                        self.workspace = next_ws;
-                        changes.workspaces_changed = true;
-                    }
+                let active = active.map(|s| (s.key.clone(), s.cwd.clone()));
+                if let Some((key, cwd)) = active
+                    && let window = self.window_for(&cwd)
+                    && self.active_of(window).is_none()
+                {
+                    self.set_active(window, Some(key), &mut changes);
+                    self.set_workspace(window, Some(cwd), &mut changes);
+                }
+                // An empty window next to others was opened that way.
+                if self.workspace.is_none() && self.active_key.is_none() && self.parked.is_empty() {
+                    self.set_workspace(self.focused, self.free_folder(&[]), &mut changes);
                 }
             }
             Action::ReloadSessions { sessions } => {
@@ -762,24 +894,16 @@ impl AppState {
                     s.modes = modes;
                     changes.session_list_changed = true;
                     changes.session_meta(&new_key);
-                    if self.active_key.as_deref() == Some(key.as_str()) {
-                        self.active_key = Some(new_key);
-                        changes.active_changed = true;
+                    for window in self.windows().collect::<Vec<_>>() {
+                        if self.active_of(window) == Some(key.as_str()) {
+                            self.set_active(window, Some(new_key.clone()), &mut changes);
+                        }
                     }
                 }
             }
-            Action::DropDrafts => {
-                let prev_len = self.sessions.len();
-                self.sessions.retain(|s| !s.draft);
-                if self.sessions.len() != prev_len {
-                    changes.session_list_changed = true;
-                }
-                if let Some(ak) = &self.active_key
-                    && !self.sessions.iter().any(|s| &s.key == ak)
-                {
-                    self.active_key = None;
-                    changes.active_changed = true;
-                }
+            Action::DropDrafts { window } => {
+                self.drop_drafts(window, None, &mut changes);
+                self.clear_active(|_| false, &mut changes);
             }
             Action::CloseSession { key } => {
                 let prev_len = self.sessions.len();
@@ -787,9 +911,10 @@ impl AppState {
                 if self.sessions.len() != prev_len {
                     changes.session_list_changed = true;
                 }
-                if self.active_key.as_deref() == Some(key.as_str()) {
-                    self.active_key = None;
-                    changes.active_changed = true;
+                for window in self.windows().collect::<Vec<_>>() {
+                    if self.active_of(window) == Some(key.as_str()) {
+                        self.set_active(window, None, &mut changes);
+                    }
                 }
                 let prev_el = self.elicitations.len();
                 self.elicitations
@@ -973,13 +1098,11 @@ impl AppState {
                 changes.agents_changed = true;
             }
             Action::Missing { paths } => {
-                if let Some(ws) = &self.workspace
-                    && paths.contains(ws)
-                    && let Some(usable) = self.workspaces.iter().find(|w| !paths.contains(w))
-                    && self.workspace.as_deref() != Some(usable.as_str())
-                {
-                    self.workspace = Some(usable.clone());
-                    changes.workspaces_changed = true;
+                for window in self.windows().collect::<Vec<_>>() {
+                    let gone = self.workspace_of(window).is_some_and(|ws| paths.iter().any(|path| path == ws));
+                    if gone && let Some(usable) = self.free_folder(&paths) {
+                        self.set_workspace(window, Some(usable), &mut changes);
+                    }
                 }
                 if self.missing != paths {
                     self.missing = paths;
@@ -1110,6 +1233,18 @@ impl AppState {
             }
         }
         changes
+    }
+
+    fn add_folder(&mut self, path: &str) {
+        if !self.workspaces.iter().any(|known| known == path) {
+            self.workspaces.push(path.to_owned());
+        }
+    }
+
+    fn focus(&mut self, window: WindowId, place: Place, changes: &mut Changes) {
+        self.focused = window;
+        (self.workspace, self.active_key) = (place.workspace, place.active_key);
+        (changes.workspaces_changed, changes.active_changed) = (true, true);
     }
 
     fn session_index(&self, key: &str) -> Option<usize> {
@@ -2762,5 +2897,168 @@ mod tests {
         );
         assert_eq!(path_from_file_uri("https://example.com/a.png"), None);
         assert_eq!(path_from_file_uri("file:///%ZZ"), None);
+    }
+
+    const A: WindowId = WindowId(0);
+    const B: WindowId = WindowId(1);
+
+    fn chat_in(id: &str, cwd: &str) -> Action {
+        Action::SessionCreated {
+            agent_id: "claude".into(),
+            session_id: id.into(),
+            cwd: cwd.into(),
+            title: "t".into(),
+            launch: Launch::new(),
+            config_options: vec![],
+            modes: None,
+            lead: None,
+        }
+    }
+
+    fn say_in(state: &mut AppState, key: &str) {
+        let key = key.to_owned();
+        state.apply(Action::UserMessage { key, text: "hi".into(), attachments: vec![], brief_label: None });
+    }
+
+    /// Window A shows `/a` with chat `claude:a`; B, focused, shows `/b` with `claude:b`. `/c` is open too.
+    fn two_windows() -> AppState {
+        let mut state = AppState::new();
+        for path in ["/c", "/a"] {
+            state.apply(Action::WorkspaceAdd { path: path.into() });
+        }
+        state.apply(chat_in("a", "/a"));
+        say_in(&mut state, "claude:a");
+        state.apply(Action::WindowOpen { window: B, folder: Some("/b".into()) });
+        state.apply(Action::WindowFocus { window: B });
+        state.apply(chat_in("b", "/b"));
+        say_in(&mut state, "claude:b");
+        state
+    }
+
+    fn places(state: &AppState) -> [(Option<&str>, Option<&str>); 2] {
+        [A, B].map(|window| (state.workspace_of(window), state.active_of(window)))
+    }
+
+    const BOTH: [(Option<&str>, Option<&str>); 2] = [(Some("/a"), Some("claude:a")), (Some("/b"), Some("claude:b"))];
+
+    #[test]
+    fn focus_moves_between_windows_and_each_keeps_its_place() {
+        let mut state = two_windows();
+        assert_eq!((state.focused(), places(&state)), (B, BOTH));
+        assert_eq!(state.workspaces, ["/c", "/a", "/b"]);
+        assert_eq!(["/a", "/b", "/c"].map(|folder| state.window_of(folder)), [Some(A), Some(B), None]);
+        assert_eq!((state.window_for("/a"), state.window_for("/c")), (A, B));
+
+        let changes = state.apply(Action::WindowFocus { window: A });
+        assert!(changes.active_changed && changes.workspaces_changed);
+        assert_eq!((state.focused(), places(&state)), (A, BOTH));
+        assert_eq!((state.workspace.as_deref(), state.active_key.as_deref()), BOTH[0]);
+        assert_eq!(state.windows().collect::<Vec<_>>(), [A, B]);
+        // Focused already, or not there.
+        assert!(state.apply(Action::WindowFocus { window: A }).is_empty());
+        assert!(state.apply(Action::WindowFocus { window: WindowId(7) }).is_empty());
+        assert_eq!((state.workspace_of(WindowId(7)), state.active_of(WindowId(7))), (None, None));
+    }
+
+    #[test]
+    fn closing_a_window_focuses_the_lowest_one_left() {
+        let mut state = two_windows();
+        state.apply(Action::WindowOpen { window: WindowId(5), folder: Some("/c".into()) });
+        state.apply(Action::WindowClose { window: B });
+        assert_eq!((state.focused(), state.window_of("/b")), (A, None));
+        assert_eq!((state.workspace.as_deref(), state.active_key.as_deref()), BOTH[0]);
+        state.apply(Action::WindowClose { window: WindowId(5) });
+        assert_eq!(state.windows().collect::<Vec<_>>(), [A]);
+        assert!(state.apply(Action::WindowClose { window: A }).is_empty(), "the last one stays");
+        assert_eq!(state.workspace.as_deref(), Some("/a"));
+    }
+
+    #[test]
+    fn a_folder_is_selected_in_one_window_only() {
+        let mut state = two_windows();
+        state.apply(Action::WorkspaceSelect { path: "/a".into() });
+        state.apply(Action::WorkspaceAdd { path: "/a".into() });
+        state.apply(Action::WindowSelect { window: A, path: "/b".into() });
+        state.apply(Action::WindowOpen { window: WindowId(2), folder: Some("/a".into()) });
+        assert_eq!((places(&state), state.workspace_of(WindowId(2))), (BOTH, None));
+
+        // Any other one goes to the window that asked.
+        state.apply(Action::WindowSelect { window: A, path: "/d".into() });
+        state.apply(Action::WorkspaceSelect { path: "/a".into() });
+        assert_eq!((state.workspace_of(A), state.workspace_of(B)), (Some("/d"), Some("/a")));
+        assert!(state.workspaces.contains(&"/d".to_owned()));
+    }
+
+    #[test]
+    fn a_new_chat_goes_to_the_window_of_its_folder() {
+        let mut state = two_windows();
+        state.apply(chat_in("a2", "/a"));
+        assert_eq!(places(&state), [(Some("/a"), Some("claude:a2")), BOTH[1]]);
+        // Nobody shows this one.
+        state.apply(chat_in("c", "/c"));
+        assert_eq!(places(&state), [(Some("/a"), Some("claude:a2")), (Some("/c"), Some("claude:c"))]);
+    }
+
+    #[test]
+    fn activating_a_chat_goes_to_the_window_of_its_folder_and_keeps_other_drafts() {
+        let mut state = two_windows();
+        state.apply(chat_in("b2", "/b"));
+        for (id, folder, parent) in [("a3", "/a", None), ("task", "/tmp/w", Some("claude:a")), ("lone", "/a", Some("claude:gone"))] {
+            state.apply(Action::Restore { sessions: vec![Session { cwd: folder.into(), ..saved(id, "x", 1) }], active_key: None });
+            let parent = parent.map(|key| crate::TaskParent { key: key.into(), task_id: "t".into() });
+            state.session_mut(&format!("claude:{id}")).unwrap().parent = parent;
+        }
+        for key in ["claude:a3", "claude:task", "claude:lone"] {
+            state.apply(Action::Activate { key: Some(key.into()) });
+            assert_eq!(places(&state), [(Some("/a"), Some(key)), (Some("/b"), Some("claude:b2"))]);
+        }
+        assert!(state.session("claude:b2").unwrap().draft, "B still shows it");
+
+        state.apply(chat_in("a4", "/a"));
+        state.apply(Action::Activate { key: Some("claude:b".into()) });
+        assert_eq!(places(&state), [(Some("/a"), Some("claude:a4")), BOTH[1]]);
+        assert!(state.session("claude:b2").is_none() && state.session("claude:a4").is_some());
+        // Another draft for A replaces the one it has.
+        state.apply(Action::DropDrafts { window: B });
+        assert!(state.session("claude:a4").is_some());
+        state.apply(Action::DropDrafts { window: A });
+        assert_eq!((state.session("claude:a4").is_none(), places(&state)), (true, [(Some("/a"), None), BOTH[1]]));
+    }
+
+    #[test]
+    fn a_new_key_and_a_deletion_reach_the_window_that_shows_the_chat() {
+        let mut state = two_windows();
+        let rekey = Action::Rekey { key: "claude:a".into(), session_id: "a9".into(), config_options: vec![], modes: None };
+        assert!(state.apply(rekey).active_changed);
+        assert_eq!(places(&state), [(Some("/a"), Some("claude:a9")), BOTH[1]]);
+        assert!(state.apply(Action::CloseSession { key: "claude:a9".into() }).active_changed);
+        assert_eq!(places(&state), [(Some("/a"), None), BOTH[1]]);
+    }
+
+    #[test]
+    fn a_window_that_loses_its_folder_gets_a_free_one() {
+        let mut state = two_windows();
+        state.apply(Action::WorkspaceRemove { path: "/a".into() });
+        assert_eq!(places(&state), [(Some("/c"), None), BOTH[1]]);
+        state.apply(Action::WorkspaceRemove { path: "/c".into() });
+        assert_eq!(places(&state), [(None, None), BOTH[1]], "/b is taken");
+    }
+
+    #[test]
+    fn missing_folders_are_left_for_free_ones() {
+        let mut state = two_windows();
+        state.apply(Action::Missing { paths: vec!["/a".into(), "/b".into()] });
+        assert_eq!((state.workspace_of(A), state.workspace_of(B)), (Some("/a"), Some("/c")), "there is only one");
+    }
+
+    #[test]
+    fn restored_chats_go_to_the_window_of_their_folder() {
+        let mut state = AppState::new();
+        state.apply(Action::WorkspaceAdd { path: "/a".into() });
+        state.apply(Action::WindowOpen { window: B, folder: None });
+        state.apply(Action::WindowFocus { window: B });
+        let sessions = vec![Session { cwd: "/a".into(), ..saved("a", "x", 1) }];
+        state.apply(Action::Restore { sessions, active_key: Some("claude:a".into()) });
+        assert_eq!(places(&state), [BOTH[0], (None, None)], "the empty window stays empty");
     }
 }

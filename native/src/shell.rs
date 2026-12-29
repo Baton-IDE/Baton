@@ -10,7 +10,7 @@ use baton_ext::page::Tone;
 use baton_model::{AgentInfo, AuthPrompt, DEFAULT_PROFILE, installed_agents};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Root, TitleBar, WindowExt as _,
+    Icon, Root, TitleBar, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::DialogId,
     input::{Input, InputState},
@@ -41,6 +41,7 @@ use crate::{
     panes::{Axis, DragLimits, GroupId, Kind, Rect, SplitPath, Zone},
     prefs::Prefs,
     panel_views::{HEAD_HEIGHT, PanelHead, PanelPage},
+    recent_folders,
     search_panel::SearchPanel,
     shell_demo,
     shell_frame::{DOCK_WINDOW, ExtViewId, FocusSide, Frame, PanelTab, Problem, RunAction, SIDE_MAX, SIDE_MIN, SIDE_WIDTH, SideView},
@@ -55,6 +56,7 @@ use crate::{
     theme::{self, text, tokens},
     toast,
     update,
+    windows,
 };
 
 #[path = "shell_panes.rs"]
@@ -187,12 +189,14 @@ struct Shell {
     /// One per tab shown so far, so that going back to it is instant.
     panes: HashMap<String, Entity<ChatPane>>,
     mode: WindowMode,
+    window_title: String,
     auth: Option<(AuthPrompt, DialogId)>,
     ext_dialog: Option<(u64, DialogId)>,
-    _subscriptions: [Subscription; 16],
+    _subscriptions: [Subscription; 17],
 }
 
 impl Shell {
+    #[cfg(test)]
     fn new(frame: Entity<Frame>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::new_with(frame, crate::shell_menus::has_menu_bar(), window, cx)
     }
@@ -210,7 +214,7 @@ impl Shell {
         let language_offer = frame.read(cx).language_offer.clone();
         let closing = frame.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
-            closing.upgrade().is_none_or(|frame| shell_menu::may_discard(&frame, None, window, cx, |cx| cx.quit()))
+            closing.upgrade().is_none_or(|frame| windows::on_window_should_close(&frame, window, cx))
         });
         let subscriptions = [
             cx.subscribe_in(&code, window, Self::on_code),
@@ -223,16 +227,29 @@ impl Shell {
             cx.subscribe_in(&ext_host, window, Self::on_ext_host),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
+                    let (id, store) = {
+                        let frame = this.frame.read(cx);
+                        (frame.window, frame.store.clone())
+                    };
+                    windows::on_activate(id, &store, cx);
                     this.frame.update(cx, Frame::disk_changed);
                 }
             }),
             // An extension that is being made is not looked after while nobody can see it.
             cx.observe_window_visibility(window, |this, visibility, _, cx| {
-                let extensions = this.frame.read(cx).extensions.clone();
-                extensions.update(cx, |extensions, cx| extensions.set_window_visible(visibility.is_visible(), cx));
+                let (id, extensions) = {
+                    let frame = this.frame.read(cx);
+                    (frame.window, frame.extensions.clone())
+                };
+                windows::set_visible(id, visibility.is_visible(), &extensions, cx);
             }),
             cx.subscribe_in(&terminals, window, |this, _, event, window, cx| match event {
                 TerminalsEvent::LoginEnded { tab, code } => {
+                    // Every window hears of it; one goes on.
+                    let frame = this.frame.read(cx);
+                    if frame.store.read(cx).state.window_for(&tab.read(cx).cwd) != frame.window {
+                        return;
+                    }
                     if *code == 0 {
                         this.frame.update(cx, |frame, cx| frame.finish_login(tab, cx));
                     } else {
@@ -241,7 +258,7 @@ impl Shell {
                     }
                 }
                 TerminalsEvent::RunStarted { folder } => {
-                    if this.frame.read(cx).store.read(cx).state.workspace.as_deref() == Some(folder.as_str()) {
+                    if this.frame.read(cx).open_folder(cx) == Some(folder.as_str()) {
                         this.frame.update(cx, |frame, cx| frame.open_panel(PanelTab::Terminal, cx));
                     }
                 }
@@ -258,9 +275,15 @@ impl Shell {
             cx.observe(&import_offer, |_, _, cx| cx.notify()),
             cx.observe(&language_offer, |_, _, cx| cx.notify()),
             cx.subscribe_in(&extensions, window, |this, _, Installed(id), window, cx| {
-                language_offer::on_installed(&this.frame, id, window, cx);
+                if windows::is_current(this.frame.read(cx).window, cx) {
+                    language_offer::on_installed(&this.frame, id, window, cx);
+                }
             }),
-            cx.subscribe_in(&updates, window, |this, _, event, window, cx| update::on_event(&this.frame, event, window, cx)),
+            cx.subscribe_in(&updates, window, |this, _, event, window, cx| {
+                if windows::is_current(this.frame.read(cx).window, cx) {
+                    update::on_event(&this.frame, event, window, cx);
+                }
+            }),
             cx.observe_window_bounds(window, |this, window, cx| {
                 let bounds = window.window_bounds();
                 let wide = window.viewport_size().width >= DOCK_WINDOW;
@@ -268,6 +291,11 @@ impl Shell {
                     frame.window_moved(bounds, cx);
                     frame.set_wide(wide, cx);
                 });
+            }),
+            cx.observe_global::<Prefs>(|this, cx| {
+                if matches!(this.mode, WindowMode::NoFolder { .. }) {
+                    cx.notify();
+                }
             }),
         ];
         let mut this = Self {
@@ -309,6 +337,7 @@ impl Shell {
             frame,
             panes: HashMap::new(),
             mode: WindowMode::Starting,
+            window_title: String::new(),
             auth: None,
             ext_dialog: None,
             _subscriptions: subscriptions,
@@ -503,10 +532,11 @@ impl Shell {
             let frame = self.frame.read(cx);
             let store = frame.store.read(cx);
             let state = &store.state;
+            let folder = frame.open_folder(cx);
             let agent_name = |id: &str| state.agents.iter().find(|a| a.id == id).map_or(id, |a| &a.name).to_owned();
             let mode = if !state.agents.is_empty() && installed_agents(&state.agents).is_empty() {
                 WindowMode::NoAgent
-            } else if state.workspace.is_none() {
+            } else if folder.is_none() {
                 if state.agents.is_empty() {
                     WindowMode::Starting
                 } else {
@@ -515,7 +545,7 @@ impl Shell {
             } else {
                 WindowMode::Panes
             };
-            let auth = state.auth_prompt.clone().map(|prompt| {
+            let auth = store.auth_prompt_in(frame.window).cloned().map(|prompt| {
                 let agent = state.agents.iter().find(|a| a.id == prompt.agent_id).cloned();
                 let profile = state.profiles.iter().find(|p| p.id == prompt.profile_id && prompt.profile_id != DEFAULT_PROFILE);
                 let mut title = agent_name(&prompt.agent_id);
@@ -531,11 +561,17 @@ impl Shell {
                 frame.panel_open,
                 frame.panel_tab,
                 frame.side.clone(),
-                state.workspace.clone(),
+                folder.map(str::to_owned),
                 frame.visible_chats(),
                 frame.visible_docs(),
             )
         };
+
+        let title = windows::window_title(folder.as_deref());
+        if title != self.window_title {
+            self.window_title = title.clone();
+            window.set_window_title(&title);
+        }
 
         // Follow conversation renames in existing panes and `pane_bodies` so typed text and focus stay.
         for old in self.panes.keys().cloned().collect::<Vec<_>>() {
@@ -574,7 +610,8 @@ impl Shell {
                 }
             }
         }
-        store.update(cx, |store, cx| store.set_visible(visible_chats, cx));
+        let window_id = self.frame.read(cx).window;
+        store.update(cx, |store, cx| store.set_visible(window_id, visible_chats, cx));
         self.code.update(cx, |code, cx| code.set_visible(visible_docs, window, cx));
         let ext_host = self.frame.read(cx).ext_host.clone();
         ext_host.update(cx, |host, cx| host.set_visible(visible_ext_pages, cx));
@@ -645,6 +682,9 @@ impl Shell {
                     None => self.focus_active_group(window, cx),
                 }
             }
+            cx.notify();
+        }
+        if matches!(mode, WindowMode::NoFolder { .. }) {
             cx.notify();
         }
         if mode_changed || layout_changed {
@@ -1028,31 +1068,95 @@ impl Shell {
             )
             .child(div().text_color(muted).child(t!("Install one, then open Baton again.")))
             .into_any_element(),
-            &WindowMode::NoFolder { can_import } => welcome(
-                t!("Open a folder to work in"),
-                t!("Agents read and edit files inside the folder you choose."),
-            )
-            .child(
-                Button::new("open-folder")
-                    .primary()
-                    .mt(px(14.))
-                    .icon(IconName::FolderPlus)
-                    .label(t!("Open folder"))
-                    .on_click({
+            &WindowMode::NoFolder { can_import } => {
+                let t = tokens(cx);
+                let recent_paths: Vec<String> = {
+                    let state = &frame.read(cx).store.read(cx).state;
+                    let shown: Vec<&str> = state.windows().filter_map(|w| state.workspace_of(w)).collect();
+                    recent_folders::read(cx)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|path| !shown.iter().any(|open| recent_folders::same_folder(open, path)))
+                        .take(5)
+                        .collect()
+                };
+                let recent_labels = recent_folders::folder_labels(&recent_paths);
+                let recent_rows: Vec<_> = recent_paths
+                    .into_iter()
+                    .zip(recent_labels)
+                    .enumerate()
+                    .map(|(i, (path, label))| {
                         let frame = frame.clone();
-                        move |_, _, cx| frame.update(cx, Frame::pick_folder)
-                    }),
-            )
-            .when(can_import, |column| {
-                column.child(
-                    Button::new("open-import")
-                        .debug_selector(|| "open-import".into())
-                        .mt(px(4.))
-                        .label(t!("Import from the previous Baton"))
-                        .on_click(move |_, window, cx| import_dialog::open(&frame, window, cx)),
+                        div()
+                            .id(("no-folder-recent", i))
+                            .debug_selector(move || format!("no-folder-recent-{i}"))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .w_full()
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .text_size(text(13.))
+                            .text_color(t.text_2)
+                            .hover(move |s| s.bg(t.hover).text_color(t.text))
+                            .on_click(move |_, _, cx| {
+                                frame.update(cx, |frame, cx| frame.open_recent_folder(path.clone(), cx));
+                            })
+                            .child(Icon::new(IconName::Folder).size(px(14.)).text_color(t.muted).flex_none())
+                            .child(div().min_w_0().truncate().text_left().child(label))
+                    })
+                    .collect();
+                welcome(
+                    t!("Open a folder to work in"),
+                    t!("Agents read and edit files inside the folder you choose."),
                 )
-            })
-            .into_any_element(),
+                .child(
+                    Button::new("open-folder")
+                        .primary()
+                        .mt(px(14.))
+                        .icon(IconName::FolderPlus)
+                        .label(t!("Open folder"))
+                        .on_click({
+                            let frame = frame.clone();
+                            move |_, _, cx| frame.update(cx, Frame::pick_folder)
+                        }),
+                )
+                .when(can_import, |column| {
+                    column.child(
+                        Button::new("open-import")
+                            .debug_selector(|| "open-import".into())
+                            .mt(px(4.))
+                            .label(t!("Import from the previous Baton"))
+                            .on_click(move |_, window, cx| import_dialog::open(&frame, window, cx)),
+                    )
+                })
+                .when(!recent_rows.is_empty(), |column| {
+                    column.child(
+                        div()
+                            .debug_selector(|| "no-folder-recent".into())
+                            .flex()
+                            .flex_col()
+                            .w(px(300.))
+                            .max_w_full()
+                            .mt(px(20.))
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .px(px(10.))
+                                    .pb(px(4.))
+                                    .text_left()
+                                    .text_size(text(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(muted)
+                                    .child(t!("Recent")),
+                            )
+                            .children(recent_rows),
+                    )
+                })
+                .into_any_element()
+            }
         }
     }
 }
@@ -1233,12 +1337,17 @@ impl Render for Shell {
     }
 }
 
-fn window_options(saved: Option<WindowBounds>, cx: &App) -> WindowOptions {
+pub(crate) fn root(frame: Entity<Frame>, show_menu_bar: bool, window: &mut Window, cx: &mut App) -> Entity<Root> {
+    let shell = cx.new(|cx| Shell::new_with(frame, show_menu_bar, window, cx));
+    cx.new(|cx| Root::new(shell, window, cx))
+}
+
+pub(crate) fn window_options(bounds: WindowBounds, title: String, _cx: &App) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(shell_saved::window_bounds(saved, cx)),
+        window_bounds: Some(bounds),
         window_min_size: Some(shell_saved::MIN_SIZE),
         titlebar: Some(TitlebarOptions {
-            title: Some(edition::APP_NAME.into()),
+            title: Some(title.into()),
             appears_transparent: true,
             traffic_light_position: Some(TRAFFIC_LIGHTS),
         }),
@@ -1283,33 +1392,52 @@ pub fn run() {
         crate::component_texts::install();
         theme::register_fonts(cx);
         cx.set_app_identity(edition::APP_ID, edition::APP_NAME);
+        let backend = backend.map(|(b, events)| (Rc::new(b), events));
         let terminals = backend.as_ref().map(|(backend, _)| backend.terminals());
         let work = backend.as_ref().map(|(backend, _)| backend.work()).unwrap_or_default();
         let admin = backend.as_ref().map(|(backend, _)| backend.admin());
         let servers = backend.as_ref().map(|(backend, _)| backend.lsp());
-        let ext = backend.as_ref().map(|(backend, _)| backend.extensions());
+        let ext_maker: Option<windows::ExtMaker> = backend.as_ref().map(|(backend, _)| {
+            let backend = backend.clone();
+            let first = Cell::new(true);
+            Rc::new(move || {
+                let (api, rx) = if first.replace(false) {
+                    backend.extensions()
+                } else {
+                    backend.extensions_for_window()
+                };
+                if let Some(pack) = language::file() {
+                    api.set_language_pack(pack.to_owned());
+                }
+                (Rc::new(api) as Rc<dyn crate::ext_host::ExtHostApi>, Some(rx))
+            }) as windows::ExtMaker
+        });
         if let Some(path) = prefs {
             Prefs::load(path, cx);
         }
         theme::apply_font_size(cx);
+        let is_demo = demo.is_some();
         let store = cx.new(|cx| match backend {
             Some((backend, events)) => Store::new(backend, events, cx),
             None => shell_demo::store(demo.flatten().as_deref()),
         });
-        let saved = writer.as_ref().map(Writer::load).unwrap_or_default();
-        let options = window_options(saved.window, cx);
+        let mut saved = writer.as_ref().map(Writer::load).unwrap_or_default();
+        let saved_bounds = saved.window;
+        let restore_first = (!is_demo).then(|| saved.folder.clone()).flatten();
+        let restore_extra = if is_demo { Vec::new() } else { std::mem::take(&mut saved.windows) };
+        if !restore_extra.is_empty()
+            && let Some(ref writer) = writer
+        {
+            writer.set_paused(true, cx);
+        }
+        windows::install(store.clone(), ext_maker, writer.clone(), crate::shell_menus::has_menu_bar(), cx);
         let frame = cx.new(|cx| Frame::new(store.clone(), saved, writer, cx));
         // Before the views are made, which look for it, and before the extensions are read.
         if let Some(servers) = servers {
             crate::lsp::start(servers, work.clone(), &frame, cx);
         }
-        if let Some((ext_api, ext_rx)) = ext {
-            if let Some(pack) = language::file() {
-                ext_api.set_language_pack(pack.to_owned());
-            }
-            let ext_host = frame.read(cx).ext_host.clone();
-            ext_host.update(cx, |host, cx| host.connect(Rc::new(ext_api), work.clone(), ext_rx, cx));
-        }
+        frame.update(cx, |frame, cx| frame.set_work(work, cx));
+        windows::connect_ext_host(&frame, cx);
         if let Some(admin) = admin.clone() {
             // In the background; until it is done, the colours come from the cache.
             let extensions = frame.read(cx).extensions.clone();
@@ -1317,7 +1445,6 @@ pub fn run() {
         }
         frame.update(cx, |frame, _| frame.admin = admin);
         shell_menu::install(&frame, cx);
-        frame.update(cx, |frame, cx| frame.set_work(work, cx));
         if let Some(backend) = terminals {
             frame.read(cx).terminals.clone().update(cx, |terminals, cx| terminals.connect(backend, cx));
             let updater = Rc::new(Updater::new(env!("CARGO_PKG_VERSION"), edition::UPDATES));
@@ -1325,22 +1452,17 @@ pub fn run() {
             notify::install(&frame, cx);
         }
 
-        let quitting = frame.clone();
-        cx.on_app_quit(move |cx| quitting.update(cx, Frame::shutdown)).detach();
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        #[cfg(feature = "snapshot")]
-        let scripted = frame.clone();
-        cx.open_window(options, move |window, cx| {
+        cx.on_app_quit(windows::shutdown).detach();
+        cx.on_window_closed(|cx, _| windows::on_window_closed(cx)).detach();
+        windows::open_first(frame, saved_bounds, cx, move |frame, window, cx| {
             #[cfg(feature = "snapshot")]
-            crate::dev_script::run(scripted, window, cx);
-            theme::apply(window, cx);
-            window.observe_window_appearance(theme::apply).detach();
-            let moved = move_in::with_window(&frame, window, cx);
-            language_offer::start(&frame, moved, sys_locale::get_locale(), cx);
-            let shell = cx.new(|cx| Shell::new(frame, window, cx));
-            cx.new(|cx| Root::new(shell, window, cx))
-        })
-        .detach();
+            crate::dev_script::run(frame.clone(), window, cx);
+            let moved = move_in::with_window(frame, window, cx);
+            language_offer::start(frame, moved, sys_locale::get_locale(), cx);
+        });
+        if !is_demo {
+            windows::restore_windows(restore_first, restore_extra, cx);
+        }
         cx.activate(true);
     });
 }
@@ -1722,7 +1844,7 @@ mod tests {
         app.apply(Action::WorkspaceAdd { path: "/a".into() }, cx);
         assert_eq!(content(cx), Content::NoChat);
         app.store.update(cx, |store, cx| {
-            store.connecting = Some("claude".into());
+            store.pretend_connecting("/a".into(), "claude".into());
             cx.notify();
         });
         cx.run_until_parked();

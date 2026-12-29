@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use baton_model::{
     AUTO_TEAM, Action, ApplyOutcome, Attachment, BackendEvent, Changes, DEFAULT_PROFILE, HubError, Launch, Lead,
-    MergeReport, NoticeTone, Session, TaskChanges, TaskStatus, Team, UnmergedPatch, attachment_of,
+    MergeReport, NoticeTone, Session, TaskChanges, TaskStatus, Team, UnmergedPatch, WindowId, attachment_of,
     handoff::{HANDOFF_BRIEF_LABEL, handoff_memo},
 };
 use gpui::{Context, Task};
@@ -69,16 +69,19 @@ impl Store {
 
     /// Whether the mode can't be changed now, or with `team_only` the team.
     fn mode_is_locked(&self, session: Option<&Session>, team_only: bool) -> bool {
-        let opening = self.connecting.is_some() && session.is_none_or(|s| s.draft);
+        let opening = match session {
+            Some(s) => s.draft && self.connecting_in(Some(&s.cwd)).is_some(),
+            None => self.is_connecting(),
+        };
         // A lead's team can change in the middle of its turn.
         let blocked = |s: &Session| (s.busy && !(team_only && s.lead.is_some())) || !s.attached || s.parent.is_some() || self.is_attaching(&s.key);
         opening || session.is_some_and(blocked)
     }
 
-    /// The mode the active conversation can be switched to now, or without one the next conversation:
-    /// true is agent mode.
-    pub fn other_mode(&self) -> Option<bool> {
-        let session = self.state.active_key.as_ref().and_then(|key| self.state.session(key));
+    /// The mode the window's active conversation can be switched to now, or without one the next
+    /// conversation: true is agent mode.
+    pub fn other_mode(&self, window: WindowId) -> Option<bool> {
+        let session = self.state.active_of(window).and_then(|key| self.state.session(key));
         let is_lead = session.map_or(self.ui.agent_mode, |s| s.lead.is_some());
         (!self.mode_is_locked(session, false)).then_some(!is_lead)
     }

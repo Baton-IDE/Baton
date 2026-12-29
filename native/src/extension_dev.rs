@@ -155,7 +155,7 @@ impl CreateDialog {
         ];
         let focused = name.clone();
         window.defer(cx, move |window, cx| focused.update(cx, |name, cx| name.focus(window, cx)));
-        let parent = default_parent(frame.read(cx).store.read(cx).state.workspace.as_deref());
+        let parent = default_parent(frame.read(cx).open_folder(cx));
         Self { frame, name, id, made_id, parent, tried: false, error: None, working: false, dialog: None, _changes: changes }
     }
 

@@ -236,7 +236,7 @@ impl AccountsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let has_workspace = self.frame.read(cx).store.read(cx).state.workspace.is_some();
+        let has_workspace = self.frame.read(cx).open_folder(cx).is_some();
         if !has_workspace {
             let message = if after_create {
                 t!("Account created. To open the sign-in terminal, open a folder first.")

@@ -549,16 +549,23 @@ impl Lsp {
 pub fn start((api, events): (LspBackend, LspReceiver), work: Work, frame: &Entity<Frame>, cx: &mut App) {
     let lsp = Lsp::install(cx);
     lsp.update(cx, |lsp, cx| lsp.connect(Rc::new(api), work, events, cx));
-    let (extensions, history) = (frame.read(cx).extensions.clone(), frame.read(cx).history.clone());
+    let extensions = frame.read(cx).extensions.clone();
     let servers = lsp.clone();
     cx.subscribe(&extensions, move |_, ServersChanged(list), cx| {
         servers.update(cx, |lsp, cx| lsp.set_servers(list.clone(), cx));
     })
     .detach();
-    cx.subscribe(&history, move |_, written: &Recorded, cx| {
+    if let Some(sub) = watch_history(&frame.read(cx).history.clone(), cx) {
+        sub.detach();
+    }
+}
+
+/// Forwards files recorded by `history` to the global [`Lsp`], if started.
+pub fn watch_history(history: &Entity<crate::history::History>, cx: &mut App) -> Option<gpui::Subscription> {
+    let lsp = Lsp::global(cx)?;
+    Some(cx.subscribe(history, move |_, written: &Recorded, cx| {
         lsp.update(cx, |lsp, cx| lsp.files_changed(&written.folder, [written.path.clone()], cx));
-    })
-    .detach();
+    }))
 }
 
 /// Whether the server is for files like this one.

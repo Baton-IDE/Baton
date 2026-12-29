@@ -43,8 +43,7 @@ pub fn open_places(frame: &Entity<Frame>, places: Rc<PlaceList>, window: &mut Wi
     let frame = frame.clone();
     window.defer(cx, move |window, cx| {
         show(frame, "", window, cx);
-        let current = cx.try_global::<Current>().filter(|current| current.0 == window.window_handle());
-        let Some(view) = current.and_then(|current| current.1.upgrade()) else { return };
+        let Some(view) = Current::get(window.window_handle(), cx) else { return };
         view.update(cx, |view, cx| {
             if view.dialog.is_none() {
                 return;

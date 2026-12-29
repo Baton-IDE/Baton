@@ -93,8 +93,8 @@ impl TerminalPanel {
 
     fn shown(&self, cx: &App) -> Option<Entity<Terminal>> {
         let frame = self.frame.read(cx);
-        let folder = frame.store.read(cx).state.workspace.clone()?;
-        frame.terminals.read(cx).active(&folder).cloned()
+        let folder = frame.open_folder(cx)?;
+        frame.terminals.read(cx).active(folder).cloned()
     }
 
     fn close_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -256,7 +256,7 @@ impl TerminalTabs {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let frame = self.frame.read(cx);
-        let folder = frame.store.read(cx).state.workspace.clone();
+        let folder = frame.open_folder(cx).map(str::to_owned);
         let terminals = frame.terminals.read(cx);
         let active = folder.as_ref().and_then(|folder| terminals.active(folder));
         let tabs = folder.as_ref().map_or(&[][..], |folder| terminals.tabs(folder)).iter().map(|terminal| {

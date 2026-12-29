@@ -261,7 +261,7 @@ fn a_conversation_started_in_the_dock_opens_there(cx: &mut TestAppContext) {
     app.open_file("a.rs", cx);
     app.focus_chat("claude:1", cx);
 
-    app.store.update(cx, |store, cx| store.new_chat(Some("codex".into()), cx));
+    app.frame.update(cx, |frame, cx| frame.new_chat(Some("codex".into()), cx));
     cx.run_until_parked();
     assert!(matches!(app.dock_body(cx), Some(PaneBody::Connecting { compact: true, .. })));
     assert!(app.dock(cx).is_some());

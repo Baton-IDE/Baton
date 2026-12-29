@@ -1,15 +1,16 @@
 //! End-to-end integration tests for [`baton_bridge::Backend::extensions`] running the real
 //! QuickJS helper via `current_exe() --extension-host` (identical to `native/src/main.rs`).
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use baton_bridge::{Backend, Dirs, ExtEvent};
+use baton_bridge::{Answer, Ask, Backend, Dirs, ExtEvent};
 use baton_ext::protocol::Call;
 use serde_json::json;
 
-/// Where the helper writes its process id. It starts in the system's temp folder but without the variables that name it
+/// Where each helper adds its process id. It starts in the system's temp folder but without the variables that name it
 /// (on Windows `temp_dir()` is another folder there), so it goes by its current folder.
 fn pid_file_path() -> PathBuf {
     pid_file_in(&std::env::temp_dir())
@@ -27,7 +28,10 @@ fn pid_file_in(dir: &Path) -> PathBuf {
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--extension-host") {
-        let _ = std::fs::write(pid_file_in(&std::env::current_dir().unwrap_or_default()), std::process::id().to_string());
+        let path = pid_file_in(&std::env::current_dir().unwrap_or_default());
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "{}", std::process::id());
+        }
         baton_ext::host::install_language();
         baton_ext::host::run();
     }
@@ -44,6 +48,8 @@ fn main() {
         test_language_of_the_helper().await;
         test_settings_of_a_script().await;
         test_completion_and_closed_tabs().await;
+        test_windows_are_apart_but_share_what_is_saved().await;
+        test_windows_share_the_key_the_passwords_and_the_origins().await;
     });
 
     let _ = std::fs::remove_file(pid_file_path());
@@ -397,8 +403,7 @@ async fn test_process_killed_emits_stopped_and_restarts() {
     ext.start("ext-live".into(), "main.js".into(), None).await.unwrap();
     assert_eq!(recv_event(&rx).await, ExtEvent::Started { ext: "ext-live".into() });
 
-    let pid_text = std::fs::read_to_string(pid_file_path()).expect("helper wrote pid");
-    let first_pid: u32 = pid_text.trim().parse().unwrap();
+    let first_pid = *pids().last().expect("helper wrote pid");
 
     // Start an in-flight call so we verify pending calls fail when the process dies.
     let pending_call = ext.call("ext-live", Call::Command { command: "waitForever".into(), args: json!(null), values: Default::default(), selections: Default::default() });
@@ -422,7 +427,7 @@ async fn test_process_killed_emits_stopped_and_restarts() {
     // Next start spawns a fresh helper process and works normally.
     ext.start("ext-live".into(), "main.js".into(), None).await.unwrap();
     assert_eq!(recv_event(&rx).await, ExtEvent::Started { ext: "ext-live".into() });
-    let second_pid: u32 = std::fs::read_to_string(pid_file_path()).unwrap().trim().parse().unwrap();
+    let second_pid = *pids().last().unwrap();
     assert_ne!(first_pid, second_pid, "expected a new helper process");
 
     let pong = ext
@@ -431,5 +436,230 @@ async fn test_process_killed_emits_stopped_and_restarts() {
         .unwrap();
     assert_eq!(pong, json!("pong"));
 
+    backend.shutdown();
+}
+
+/// Of the helpers started since the file was last removed, in that order.
+fn pids() -> Vec<u32> {
+    let text = std::fs::read_to_string(pid_file_path()).unwrap_or_default();
+    text.lines().filter_map(|line| line.parse().ok()).collect()
+}
+
+#[cfg(unix)]
+fn assert_ended(pid: u32) {
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, 0) }, -1, "helper {pid} still runs");
+}
+
+#[cfg(not(unix))]
+fn assert_ended(_pid: u32) {}
+
+fn command(name: &str) -> Call {
+    Call::Command { command: name.into(), args: json!(null), values: Default::default(), selections: Default::default() }
+}
+
+/// Nothing comes for a moment.
+async fn assert_quiet(rx: &baton_bridge::ExtReceiver) {
+    if let Ok(event) = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
+        panic!("expected no event, got {event:?}");
+    }
+}
+
+async fn assert_events_ended(rx: &baton_bridge::ExtReceiver) {
+    tokio::time::timeout(Duration::from_secs(5), async { while rx.recv().await.is_some() {} })
+        .await
+        .expect("events didn't end");
+}
+
+async fn recv_ask(rx: &baton_bridge::ExtReceiver) -> (u64, Ask) {
+    loop {
+        if let ExtEvent::Ask { id, ask, .. } = recv_event(rx).await {
+            return (id, ask);
+        }
+    }
+}
+
+async fn test_windows_are_apart_but_share_what_is_saved() {
+    let tmp = TempDir::new("windows");
+    let dirs = tmp.dirs();
+    let script = r#"
+        const sizes = [], folders = [];
+        baton.settings.onChange(() => sizes.push(baton.settings.get("size")));
+        baton.workspace.onChange((name) => folders.push(name));
+        baton.commands.on("state", () => ({ folder: baton.workspace.name, sizes, folders }));
+        baton.commands.on("fill", async () => {
+            const name = baton.workspace.name;
+            await Promise.all(Array.from({ length: 40 }, (_, i) => baton.storage.set(name + i, i)));
+            await baton.storage.workspace.set("own", name);
+        });
+        baton.commands.on("saved", async () => [(await baton.storage.keys()).length, await baton.storage.workspace.get("own")]);
+        baton.commands.on("resize", () => baton.settings.set("size", 7));
+        baton.commands.on("toast", () => baton.ui.toast("hi"));
+    "#;
+    install_code_ext(&dirs.data, "win", script);
+    let manifest_path = dirs.data.join("extensions/win/extension.json");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    manifest["contributes"]["settings"] = json!([{ "id": "size", "title": "Size", "type": "number", "default": 4 }]);
+    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+    let folder = |name: &str| Some(tmp.0.join(name).display().to_string());
+
+    let _ = std::fs::remove_file(pid_file_path());
+    let (backend, _events) = Backend::start(dirs, "0.3.7").unwrap();
+    let (a, rx_a) = backend.extensions();
+    let (b, rx_b) = backend.extensions_for_window();
+    a.start("win".into(), "main.js".into(), folder("one")).await.unwrap();
+    // A stop in one window doesn't end a start in another.
+    let starting = b.start("win".into(), "main.js".into(), folder("two"));
+    a.stop("missing");
+    a.stop("win");
+    starting.await.unwrap();
+    a.start("win".into(), "main.js".into(), folder("one")).await.unwrap();
+    let started = ExtEvent::Started { ext: "win".into() };
+    assert_eq!([recv_event(&rx_a).await, recv_event(&rx_a).await], [started.clone(), started.clone()]);
+    assert_eq!(recv_event(&rx_b).await, started);
+    let helpers = pids();
+    assert_eq!(helpers.len(), 2);
+
+    // Each has its folder, and what its script asks of the window goes there.
+    a.set_folder(folder("three"));
+    assert_eq!(a.call("win", command("state")).await.unwrap(), json!({ "folder": "three", "sizes": [], "folders": ["three"] }));
+    assert_eq!(b.call("win", command("state")).await.unwrap(), json!({ "folder": "two", "sizes": [], "folders": [] }));
+    let toast = b.call("win", command("toast"));
+    let ExtEvent::Request { id, method, .. } = recv_event(&rx_b).await else { panic!("expected a request") };
+    assert_eq!(method, "ui.toast");
+    b.reply(id, Ok(json!(null)));
+    toast.await.unwrap();
+    assert_quiet(&rx_a).await;
+
+    // Writes of both at once: none is lost.
+    let (one, two) = (a.call("win", command("fill")), b.call("win", command("fill")));
+    one.await.unwrap();
+    two.await.unwrap();
+    assert_eq!(a.call("win", command("saved")).await.unwrap(), json!([80, "three"]));
+    assert_eq!(b.call("win", command("saved")).await.unwrap(), json!([80, "two"]));
+
+    // A setting changed by the user in one window, then by a script in the other.
+    let told = |size: i64| ExtEvent::Settings { ext: "win".into(), values: json!({ "size": size }).as_object().unwrap().clone() };
+    a.set_setting("win".into(), "size".into(), Some(json!(5))).await.unwrap();
+    assert_eq!(recv_event(&rx_a).await, told(5));
+    assert_eq!(recv_event(&rx_b).await, told(5));
+    assert_eq!(b.call("win", command("state")).await.unwrap()["sizes"], json!([5]));
+    b.call("win", command("resize")).await.unwrap();
+    assert_eq!(recv_event(&rx_b).await, told(7));
+    assert_eq!(recv_event(&rx_a).await, told(7));
+    assert_eq!(a.call("win", command("state")).await.unwrap()["sizes"], json!([5, 7]));
+    assert_eq!(a.settings("win".into()).await, b.settings("win".into()).await);
+
+    // Stopped in one window, it runs on in the other; that window still hears of settings.
+    a.stop("win");
+    assert!(a.call("win", command("state")).await.is_err());
+    assert_eq!(b.call("win", command("state")).await.unwrap()["folder"], json!("two"));
+    b.set_setting("win".into(), "size".into(), None).await.unwrap();
+    assert_eq!(recv_event(&rx_a).await, told(4));
+    assert_eq!(recv_event(&rx_b).await, told(4));
+
+    // A closed window ends only its own.
+    b.close();
+    assert_events_ended(&rx_b).await;
+    assert_ended(helpers[1]);
+    assert!(b.call("win", command("state")).await.is_err());
+    assert!(b.start("win".into(), "main.js".into(), None).await.is_err());
+    a.start("win".into(), "main.js".into(), folder("one")).await.unwrap();
+    assert_eq!(a.call("win", command("state")).await.unwrap()["folder"], json!("three"));
+    a.set_setting("win".into(), "size".into(), Some(json!(6))).await.unwrap();
+
+    let (c, rx_c) = backend.extensions_for_window();
+    c.start("win".into(), "main.js".into(), folder("four")).await.unwrap();
+    let helpers = pids();
+    backend.shutdown();
+    assert_events_ended(&rx_a).await;
+    assert_events_ended(&rx_c).await;
+    helpers.into_iter().for_each(assert_ended);
+    let (late, rx_late) = backend.extensions_for_window();
+    assert!(late.start("win".into(), "main.js".into(), None).await.is_err());
+    assert_events_ended(&rx_late).await;
+}
+
+async fn test_windows_share_the_key_the_passwords_and_the_origins() {
+    let tmp = TempDir::new("windows-secrets");
+    let dirs = tmp.dirs();
+    let script = r#"
+        baton.commands.on("save", async () => {
+            await baton.secrets.set(baton.workspace.name, "pw");
+            return await baton.secrets.keys();
+        });
+        baton.commands.on("fetch", () => fetch("http://127.0.0.1:9/").then(() => "ok", () => "failed"));
+    "#;
+    install_code_ext(&dirs.data, "sec", script);
+    let manifest_path = dirs.data.join("extensions/sec/extension.json");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    let asked = json!({ "secrets": true, "http": ["ask"] });
+    manifest["contributes"]["code"]["permissions"] = asked.clone();
+    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+    let file = dirs.data.join("extension-storage/sec/secrets.json");
+
+    let start = async |backend: &Backend| {
+        let windows = [backend.extensions(), backend.extensions_for_window()];
+        for ((ext, rx), name) in windows.iter().zip(["one", "two"]) {
+            let folder = Some(tmp.0.join(name).display().to_string());
+            ext.start("sec".into(), "main.js".into(), folder).await.unwrap();
+            assert_eq!(recv_event(rx).await, ExtEvent::Started { ext: "sec".into() });
+        }
+        windows
+    };
+
+    let (backend, _events) = Backend::start(dirs.clone(), "0.3.7").unwrap();
+    let granted = baton_ext::permissions::Permissions::read_granted(asked.as_object().unwrap());
+    backend.admin().enable_extension("sec".into(), true).await.unwrap();
+    backend.admin().grant_extension("sec".into(), &granted).await.unwrap();
+
+    // Both need the key: one question, and its answer serves both.
+    let [(a, rx_a), (b, rx_b)] = start(&backend).await;
+    let first = a.call("sec", command("save"));
+    let (id, Ask::Key { new }) = recv_ask(&rx_a).await else { panic!("expected the key") };
+    let second = b.call("sec", command("save"));
+    assert_quiet(&rx_b).await;
+    a.answer(id, Answer::Key(new));
+    first.await.unwrap();
+    second.await.unwrap();
+    assert_quiet(&rx_b).await;
+    assert_eq!(a.call("sec", command("save")).await.unwrap(), json!(["one", "two"]));
+
+    // Always allowed in one window: the other, which started before, doesn't ask. Taken back: it does.
+    let fetching = a.call("sec", command("fetch"));
+    let (id, Ask::Origin { origin, .. }) = recv_ask(&rx_a).await else { panic!("expected the origin") };
+    a.answer(id, Answer::Always);
+    assert_eq!(fetching.await.unwrap(), json!("failed"));
+    assert_eq!(b.call("sec", command("fetch")).await.unwrap(), json!("failed"));
+    assert_quiet(&rx_b).await;
+    backend.admin().forget_origin("sec".into(), origin).await.unwrap();
+    let fetching = b.call("sec", command("fetch"));
+    let (id, Ask::Origin { .. }) = recv_ask(&rx_b).await else { panic!("expected the origin") };
+    b.answer(id, Answer::Deny);
+    fetching.await.unwrap();
+
+    // Uninstalled while a window still runs it: no password comes back.
+    assert!(file.is_file());
+    backend.admin().uninstall_extension("sec".into()).await.unwrap();
+    let error = b.call("sec", command("save")).await.unwrap_err();
+    assert!(error.contains("installed extension"), "{error}");
+    assert!(!file.exists());
+    backend.shutdown();
+
+    // A window closed while its question is open: the other one asks its own.
+    install_code_ext(&dirs.data, "sec", script);
+    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+    let (backend, _events) = Backend::start(dirs.clone(), "0.3.7").unwrap();
+    backend.admin().enable_extension("sec".into(), true).await.unwrap();
+    backend.admin().grant_extension("sec".into(), &granted).await.unwrap();
+    let [(a, rx_a), (b, rx_b)] = start(&backend).await;
+    let first = a.call("sec", command("save"));
+    let (_, Ask::Key { .. }) = recv_ask(&rx_a).await else { panic!("expected the key") };
+    let second = b.call("sec", command("save"));
+    assert_quiet(&rx_b).await;
+    a.close();
+    assert!(first.await.is_err());
+    let (id, Ask::Key { new }) = recv_ask(&rx_b).await else { panic!("expected the key") };
+    b.answer(id, Answer::Key(new));
+    assert_eq!(second.await.unwrap(), json!(["two"]));
     backend.shutdown();
 }

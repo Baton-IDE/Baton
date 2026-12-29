@@ -148,10 +148,23 @@ fn chat_rows(found: &Found, open: &HashSet<String>) -> Vec<Hit> {
     groups.collect()
 }
 
-/// The dialog that is open, or was.
-struct Current(AnyWindowHandle, WeakEntity<QuickOpen>);
+/// The dialogs open across windows, keyed by window handle so one window never clobbers another.
+#[derive(Default)]
+struct Current(std::collections::HashMap<AnyWindowHandle, WeakEntity<QuickOpen>>);
 
 impl Global for Current {}
+
+impl Current {
+    fn get(window: AnyWindowHandle, cx: &App) -> Option<Entity<QuickOpen>> {
+        cx.try_global::<Self>()?.0.get(&window)?.upgrade()
+    }
+
+    fn set(window: AnyWindowHandle, view: WeakEntity<QuickOpen>, cx: &mut App) {
+        let map = &mut cx.default_global::<Self>().0;
+        map.retain(|_, v| v.upgrade().is_some());
+        map.insert(window, view);
+    }
+}
 
 pub(crate) struct QuickOpen {
     frame: Entity<Frame>,
@@ -199,9 +212,7 @@ pub fn open(frame: &Entity<Frame>, start: &'static str, window: &mut Window, cx:
     let frame = frame.clone();
     // This may run while the window's root is being updated.
     window.defer(cx, move |window, cx| {
-        let open = cx
-            .try_global::<Current>()
-            .and_then(|current| (current.0 == window.window_handle()).then(|| current.1.upgrade()).flatten());
+        let open = Current::get(window.window_handle(), cx);
         match open.filter(|view| view.read(cx).dialog.is_some()) {
             Some(view) => view.update(cx, |view, cx| {
                 let typed = view.input.read(cx).value();
@@ -223,7 +234,7 @@ fn show(frame: Entity<Frame>, start: &str, window: &mut Window, cx: &mut App) {
         return;
     }
     let view = cx.new(|cx| QuickOpen::new(frame, window, cx));
-    cx.set_global(Current(window.window_handle(), view.downgrade()));
+    Current::set(window.window_handle(), view.downgrade(), cx);
     let shown = view.clone();
     let dialog = window.open_dialog(cx, move |dialog, _, _| {
         let view = shown.clone();

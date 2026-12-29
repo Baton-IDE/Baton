@@ -210,7 +210,9 @@ pub fn store(variant: Option<&str>) -> Store {
         more_tasks(&mut state);
     }
     let mut store = Store::offline(state);
-    store.connecting = connecting;
+    if let Some((agent, folder)) = connecting.zip(store.state.workspace.clone()) {
+        store.pretend_connecting(folder, agent);
+    }
     store
 }
 

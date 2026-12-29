@@ -50,11 +50,16 @@ pub struct FakeExtApi {
     pub setting_reads: Cell<usize>,
     /// The settings that were to be saved: id, value and the reply.
     pub saves: RefCell<Vec<SaveRecord>>,
+    pub close_calls: Cell<usize>,
 }
 
 impl FakeExtApi {
-    fn start_count(&self, ext: &str) -> usize {
+    pub fn start_count(&self, ext: &str) -> usize {
         self.starts.borrow().iter().filter(|(e, _, _, _)| e == ext).count()
+    }
+
+    pub fn close_count(&self) -> usize {
+        self.close_calls.get()
     }
 
     pub fn call_count(&self) -> usize {
@@ -187,6 +192,10 @@ impl ExtHostApi for FakeExtApi {
         let later = Later::new();
         self.saves.borrow_mut().push((id.to_owned(), value, later.clone()));
         Box::pin(later)
+    }
+
+    fn close(&self) {
+        self.close_calls.set(self.close_calls.get() + 1);
     }
 }
 

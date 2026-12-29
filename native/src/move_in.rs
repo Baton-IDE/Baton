@@ -121,7 +121,7 @@ async fn run(frame: Entity<Frame>, store: Entity<Store>, config: PathBuf, cx: &m
         // Imported by Baton Preview: with nothing new since, the search leaves these folders out.
         let imported = store.state.sessions.iter().filter(|s| s.parent.is_none() && s.extra.contains_key("importedAt"));
         let had_imports: Vec<_> = imported.map(|s| s.cwd.clone()).collect();
-        (store.import_preview(&recent), store.state.active_key.clone(), had_imports)
+        (store.import_preview(&recent), frame.read(cx).active_chat(cx).map(str::to_owned), had_imports)
     })?;
     let found = match search.await {
         Ok(Some(found)) => found,
@@ -136,7 +136,7 @@ async fn run(frame: Entity<Frame>, store: Entity<Store>, config: PathBuf, cx: &m
     };
 
     // The user may have gone to work meanwhile.
-    let moved_on = cx.update(|_, cx| store.read(cx).state.active_key != shown_first)?;
+    let moved_on = cx.update(|_, cx| frame.read(cx).active_chat(cx) != shown_first.as_deref())?;
     let opened = if moved_on { Opened::default() } else { marker.opened };
     let result = if has_something(&found) {
         import(&frame, &store, found, &opened, cx).await?
@@ -174,7 +174,7 @@ async fn import(
 ) -> Result<Result<Imported, String>> {
     let (dialog, work) = cx.update(|window, cx| {
         let folders = found.folders.into_iter().map(|folder| folder.path).collect();
-        let shown = frame.read(cx).tabs.open_keys().cloned().collect();
+        let shown = crate::windows::all_open_keys(frame, cx);
         let work = store.update(cx, |store, cx| {
             let work = store.import_chats(folders, shown, cx);
             store.activate_after_import(opened.active.clone());
@@ -217,8 +217,9 @@ async fn finish(config: PathBuf, cx: &mut AsyncWindowContext) {
 
 /// Shows the conversation that was open in the other app, or else its folder.
 fn go_to(opened: &Opened, frame: &Entity<Frame>, cx: &mut App) {
+    let window = frame.read(cx).window;
     let store = frame.read(cx).store.read(cx);
-    if store.is_composing() {
+    if store.is_composing(window) {
         return;
     }
     let key = opened.active.as_deref().map(|key| store.current_key(key).to_owned());

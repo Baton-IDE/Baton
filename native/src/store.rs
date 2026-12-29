@@ -4,7 +4,7 @@
 //! [`StoreEvent::Changed`]. Nobody else talks to the backend or mutates `state`.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
@@ -13,7 +13,7 @@ use std::{
 use baton_bridge::{Backend, Event, Receiver};
 use baton_model::{
     Action, AppState, Attachment, AuthPrompt, BackendEvent, Changes, DEFAULT_PROFILE, ElicitationRequest,
-    HubError, ItemChange, Launch, Lead, NoticeTone, Session, SessionChange, TurnStats, handoff::is_limit_error,
+    HubError, ItemChange, Launch, Lead, NoticeTone, Session, SessionChange, TurnStats, WindowId, handoff::is_limit_error,
     installed_agents, is_async_question, profile_of, session_key,
 };
 use gpui::{AppContext as _, AsyncApp, Context, EventEmitter, Task, WeakEntity};
@@ -57,10 +57,21 @@ struct NewChat {
     handed_from: Option<String>,
 }
 
+/// A new chat whose agent is starting.
+struct Opening {
+    folder: String,
+    agent: String,
+}
+
 pub struct Store {
     pub state: AppState,
-    /// Agent id a new chat is being opened with, while the agent starts.
-    pub connecting: Option<String>,
+    opening: Option<Opening>,
+    /// New chats asked for meanwhile, at most one per folder: agents open one session at a time.
+    waiting: Vec<NewChat>,
+    /// The folder `state.auth_prompt` is about.
+    prompt_folder: Option<String>,
+    /// The number of the window opened last.
+    last_window: u32,
     /// Whether the shipping app has something to import from. Looked up when the app starts.
     pub can_import: bool,
     /// An import that is under way.
@@ -70,14 +81,13 @@ pub struct Store {
     events: Option<Receiver>,
     /// Conversation being reconnected to its agent.
     attaching: Option<String>,
-    /// Conversations currently visible on screen (across all split panes).
-    visible_chats: Vec<String>,
-    /// A new chat asked for meanwhile: agents open one session at a time.
-    next_chat: Option<NewChat>,
+    /// Conversations currently visible on screen (across all split panes) of each window.
+    visible_chats: BTreeMap<WindowId, Vec<String>>,
     /// New key by old key, for conversations that got a new agent session.
     renamed: HashMap<String, String>,
-    /// Written in an unused conversation that was replaced, e.g. to change its agent; the next one takes it over.
-    unsent: Option<(String, Vec<Attachment>)>,
+    /// Written in an unused conversation that was replaced, e.g. to change its agent; the next one in the
+    /// same folder takes it over.
+    unsent: HashMap<String, (String, Vec<Attachment>)>,
     queue_seq: u64,
     /// Conversations with a turn started here. A task's chat also has turns the backend starts.
     turns: HashSet<String>,
@@ -113,6 +123,12 @@ fn home_of(state: &AppState, session: &Session) -> Option<String> {
     }
 }
 
+/// "/" and "C:\" stay as they are.
+fn without_separator(path: String) -> String {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() || trimmed.ends_with(':') { path } else { trimmed.to_owned() }
+}
+
 /// What an [`AuthPrompt`] says when a sign-in is needed; its other messages are failures.
 pub const SIGN_IN: &str = mark!("Sign in to continue.");
 
@@ -127,24 +143,26 @@ fn prompt_for(agent_id: String, launch: &Launch, error: HubError) -> AuthPrompt 
 
 impl Store {
     /// Loads agents, the saved folders and their conversations, then follows backend events.
-    pub fn new(backend: Backend, events: Receiver, cx: &mut Context<Self>) -> Self {
-        Self::start(Rc::new(backend), Some(events), cx)
+    pub fn new(backend: Rc<Backend>, events: Receiver, cx: &mut Context<Self>) -> Self {
+        Self::start(backend, Some(events), cx)
     }
 
     /// A store without a backend: actions that need an agent do nothing.
     pub fn offline(state: AppState) -> Self {
         Self {
             state,
-            connecting: None,
+            opening: None,
+            waiting: Vec::new(),
+            prompt_folder: None,
+            last_window: 0,
             can_import: false,
             importing: None,
             api: None,
             events: None,
             attaching: None,
-            visible_chats: Vec::new(),
-            next_chat: None,
+            visible_chats: BTreeMap::new(),
             renamed: HashMap::new(),
-            unsent: None,
+            unsent: HashMap::new(),
             queue_seq: 0,
             turns: HashSet::new(),
             user_cancelled: HashSet::new(),
@@ -181,13 +199,23 @@ impl Store {
             this.update(cx, |this, cx| {
                 this.can_import = can_import;
                 let mut changes = this.set_agents(agents);
+                let had_windows = this.state.windows().count() > 1;
                 let opened = this.state.workspace.clone();
-                let folder = opened.or_else(|| ui.folder.clone().filter(|f| ui.folders.contains(f)));
-                for path in ui.folders.iter().cloned() {
-                    changes.merge(this.state.apply(Action::WorkspaceAdd { path }));
-                }
-                if let Some(path) = folder {
-                    changes.merge(this.state.apply(Action::WorkspaceSelect { path }));
+                if had_windows {
+                    for path in ui.folders.iter().cloned() {
+                        if !this.state.workspaces.contains(&path) {
+                            this.state.workspaces.push(path);
+                            changes.workspaces_changed = true;
+                        }
+                    }
+                } else {
+                    let folder = opened.or_else(|| ui.folder.clone().filter(|f| ui.folders.contains(f)));
+                    for path in ui.folders.iter().cloned() {
+                        changes.merge(this.state.apply(Action::WorkspaceAdd { path }));
+                    }
+                    if let Some(path) = folder {
+                        changes.merge(this.state.apply(Action::WorkspaceSelect { path }));
+                    }
                 }
                 this.ui = ui;
                 this.commit(changes, cx);
@@ -416,10 +444,42 @@ impl Store {
         self.api.as_ref().map(|api| api.config_dir())
     }
 
-    /// Whether the user has a new chat open, or is waiting for one.
-    pub fn is_composing(&self) -> bool {
-        let active = self.state.active_key.as_ref().and_then(|key| self.state.session(key));
-        self.connecting.is_some() || active.is_some_and(|session| session.draft)
+    /// Whether any new chat is being opened, while its agent starts.
+    pub fn is_connecting(&self) -> bool {
+        self.opening.is_some() || !self.waiting.is_empty()
+    }
+
+    /// The id of the agent a new chat in this folder is being opened with.
+    pub fn connecting_in(&self, folder: Option<&str>) -> Option<&str> {
+        let folder = folder?;
+        let opening = self.opening.as_ref().filter(|opening| opening.folder == folder).map(|opening| &opening.agent);
+        let waiting = || self.waiting.iter().find(|chat| chat.folder == folder).map(|chat| &chat.agent);
+        opening.or_else(waiting).map(String::as_str)
+    }
+
+    /// For the demo and tests: looks as if a new chat was being opened.
+    pub fn pretend_connecting(&mut self, folder: String, agent: String) {
+        self.opening = Some(Opening { folder, agent });
+    }
+
+    /// Whether the user has a new chat open in this window, or is waiting for one.
+    pub fn is_composing(&self, window: WindowId) -> bool {
+        let active = self.state.active_of(window).and_then(|key| self.state.session(key));
+        self.is_connecting() || active.is_some_and(|session| session.draft)
+    }
+
+    /// The prompt this window shows: the one that shows its folder, or else the focused one.
+    pub fn auth_prompt_in(&self, window: WindowId) -> Option<&AuthPrompt> {
+        let place = self.prompt_folder.as_deref().map_or(self.state.focused(), |folder| self.state.window_for(folder));
+        self.state.auth_prompt.as_ref().filter(|_| place == window)
+    }
+
+    fn ask_auth(&mut self, folder: Option<String>, prompt: AuthPrompt) -> Changes {
+        let moved = self.prompt_folder != folder;
+        self.prompt_folder = folder;
+        let mut changes = self.state.apply(Action::AuthPrompt { prompt: Some(prompt) });
+        changes.auth_prompt_changed |= moved;
+        changes
     }
 
     /// The key a conversation has now: it changes when resuming fails and a new session takes over.
@@ -430,20 +490,52 @@ impl Store {
         key
     }
 
+    // ---- windows ----
+
+    /// Adds a window, which isn't focused yet. Ask `state.window_of(folder)` first: a folder another
+    /// window shows is left out.
+    pub fn open_window(&mut self, folder: Option<String>, cx: &mut Context<Self>) -> WindowId {
+        self.last_window += 1;
+        let window = WindowId(self.last_window);
+        let folder = folder.map(without_separator);
+        let new = folder.clone().filter(|folder| !self.state.workspaces.contains(folder));
+        self.apply(Action::WindowOpen { window, folder }, cx);
+        if let Some(folder) = new {
+            self.load(vec![folder], false, cx);
+        }
+        window
+    }
+
+    /// The user went to this window.
+    pub fn focus_window(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        self.apply(Action::WindowFocus { window }, cx);
+    }
+
+    /// Forgets the window; the last one stays. A new chat that still waits for its turn isn't opened.
+    pub fn close_window(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        if self.state.windows().count() < 2 {
+            return;
+        }
+        let folder = self.state.workspace_of(window).map(str::to_owned);
+        self.waiting.retain(|chat| Some(&chat.folder) != folder.as_ref());
+        self.visible_chats.remove(&window);
+        self.apply(Action::WindowClose { window }, cx);
+    }
+
     // ---- folders ----
 
-    /// Adds the folder (if new), selects it and loads its conversations.
-    pub fn open_workspace(&mut self, path: String, cx: &mut Context<Self>) {
-        let trimmed = path.trim_end_matches(['/', '\\']);
-        // "/" and "C:\" stay as they are.
-        let path = if trimmed.is_empty() || trimmed.ends_with(':') { path } else { trimmed.to_owned() };
-        self.apply(Action::WorkspaceAdd { path: path.clone() }, cx);
+    /// Adds the folder (if new), selects it in this window and loads its conversations. A folder another
+    /// window shows stays there.
+    pub fn open_workspace(&mut self, window: WindowId, path: String, cx: &mut Context<Self>) {
+        let path = without_separator(path);
+        self.apply(Action::WindowSelect { window, path: path.clone() }, cx);
         self.load(vec![path], false, cx);
     }
 
-    pub fn select_workspace(&mut self, path: String, cx: &mut Context<Self>) {
-        if self.state.workspaces.contains(&path) {
-            self.apply(Action::WorkspaceSelect { path }, cx);
+    /// Selects one of the folders in this window. One that another window shows stays there.
+    pub fn select_workspace(&mut self, window: WindowId, path: String, cx: &mut Context<Self>) {
+        if self.state.workspaces.contains(&path) && self.state.workspace_of(window) != Some(&path) {
+            self.apply(Action::WindowSelect { window, path }, cx);
         }
     }
 
@@ -454,14 +546,14 @@ impl Store {
 
     // ---- opening conversations ----
 
-    /// Opens a draft in the selected folder; `None` uses the agent used last.
-    pub fn new_chat(&mut self, agent_id: Option<String>, cx: &mut Context<Self>) {
-        self.new_chat_with(agent_id, Launch::new(), cx);
+    /// Opens a draft in `folder`, which the asking window shows; `None` uses the agent used last.
+    pub fn new_chat(&mut self, folder: &str, agent_id: Option<String>, cx: &mut Context<Self>) {
+        self.new_chat_with(folder, agent_id, Launch::new(), cx);
     }
 
     /// Like [`Self::new_chat`], changing some of the agent's remembered launch options (account, …).
-    pub fn new_chat_with(&mut self, agent_id: Option<String>, launch: Launch, cx: &mut Context<Self>) {
-        let Some(folder) = self.state.workspace.clone() else { return };
+    pub fn new_chat_with(&mut self, folder: &str, agent_id: Option<String>, launch: Launch, cx: &mut Context<Self>) {
+        let folder = folder.to_owned();
         let usable = installed_agents(&self.state.agents);
         let last = self.ui.last_agent.as_ref().and_then(|last| usable.iter().find(|a| &a.id == last));
         let agent = agent_id.or_else(|| last.or(usable.first()).map(|a| a.id.clone()));
@@ -471,7 +563,8 @@ impl Store {
 
     /// `launch` changes some of the remembered options; an empty `agent` means there is none.
     fn open_chat(&mut self, chat: NewChat, cx: &mut Context<Self>) {
-        if self.api.is_none() || self.connecting.is_some() || self.state.agents.is_empty() {
+        let asked = self.connecting_in(Some(&chat.folder)).is_some();
+        if self.api.is_none() || asked || self.state.agents.is_empty() {
             return;
         }
         let NewChat { folder, agent, launch, team, handed_from } = chat;
@@ -482,28 +575,31 @@ impl Store {
                 false => t!("No agents are installed. Install an agent first.").into(),
             };
             let prompt = AuthPrompt { agent_id: agent, profile_id: DEFAULT_PROFILE.into(), message, methods: vec![] };
-            return self.apply(Action::AuthPrompt { prompt: Some(prompt) }, cx);
+            let changes = self.ask_auth(Some(folder), prompt);
+            return self.commit(changes, cx);
         }
         let mut options = self.ui.launch.get(&agent).cloned().unwrap_or_default();
         options.extend(launch);
 
-        self.connecting = Some(agent.clone());
-        let changes = self.state.apply(Action::DropDrafts);
+        let window = self.state.window_for(&folder);
+        self.waiting.push(NewChat { folder, agent, launch: options, team, handed_from });
+        let changes = self.state.apply(Action::DropDrafts { window });
         self.save_ui(cx);
         self.emit(changes, cx);
-        self.next_chat = Some(NewChat { folder, agent, launch: options, team, handed_from });
-        if self.attaching.is_none() {
-            self.open_next_chat(cx);
-        }
+        self.open_next_chat(cx);
     }
 
     fn open_next_chat(&mut self, cx: &mut Context<Self>) {
-        let Some(NewChat { folder, agent, launch, team, handed_from }) = self.next_chat.take() else { return };
+        if self.attaching.is_some() || self.opening.is_some() || self.waiting.is_empty() {
+            return;
+        }
+        let NewChat { folder, agent, launch, team, handed_from } = self.waiting.remove(0);
+        self.opening = Some(Opening { folder: folder.clone(), agent: agent.clone() });
         let Some(reply) = self.open_session(&agent, &folder, &launch, team.as_deref()) else { return };
         cx.spawn(async move |this, cx| {
             let result = reply.await;
             this.update(cx, |this, cx| {
-                this.connecting = None;
+                this.opening = None;
                 let mut changes = this.catch_up(cx);
                 let failed = result.is_err();
                 changes.merge(match result.map(Opened::parse) {
@@ -526,13 +622,12 @@ impl Store {
                         }
                         changes
                     }
-                    Err(error) => {
-                        this.state.apply(Action::AuthPrompt { prompt: Some(prompt_for(agent, &launch, error)) })
-                    }
+                    Err(error) => this.ask_auth(Some(folder), prompt_for(agent, &launch, error)),
                 });
-                // The same failure as before must still redraw: `connecting` is over.
+                // The same failure as before must still redraw: the wait is over.
                 changes.auth_prompt_changed |= failed;
                 this.commit(changes, cx);
+                this.open_next_chat(cx);
                 this.attach_active(cx);
             })
             .ok();
@@ -554,16 +649,17 @@ impl Store {
         })
     }
 
-    /// Updates the conversations currently visible on screen and reconnects any that need it.
-    pub fn set_visible(&mut self, keys: Vec<String>, cx: &mut Context<Self>) {
-        if self.visible_chats == keys {
+    /// Updates the conversations currently visible in the window and reconnects any that need it.
+    pub fn set_visible(&mut self, window: WindowId, keys: Vec<String>, cx: &mut Context<Self>) {
+        if self.visible_chats.get(&window).map_or(&[][..], Vec::as_slice) == keys {
             return;
         }
-        self.visible_chats = keys;
+        self.visible_chats.insert(window, keys);
         self.attach_active(cx);
     }
 
-    /// Makes the conversation active and reconnects it to its agent if needed.
+    /// Makes the conversation active in the window that shows its folder, or else in the focused one,
+    /// and reconnects it to its agent if needed.
     pub fn activate(&mut self, key: String, cx: &mut Context<Self>) {
         let key = self.current_key(&key).to_owned();
         if self.state.session(&key).is_none() {
@@ -579,17 +675,11 @@ impl Store {
     }
 
     fn attach_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(key) = self.state.active_key.clone()
-            && self.needs_attach(&key)
-        {
-            return self.attach(&key, cx);
-        }
-        let next = self
-            .visible_chats
-            .iter()
-            .map(|k| self.current_key(k).to_owned())
-            .find(|k| self.needs_attach(k));
-        if let Some(key) = next {
+        let windows = || self.state.windows();
+        let active = windows().filter_map(|window| self.state.active_of(window));
+        let visible = windows().filter_map(|window| self.visible_chats.get(&window)).flatten();
+        let next = active.chain(visible.map(|key| self.current_key(key))).find(|key| self.needs_attach(key));
+        if let Some(key) = next.map(str::to_owned) {
             self.attach(&key, cx);
         }
     }
@@ -598,7 +688,7 @@ impl Store {
     /// by then follows. A failure waits for [`Self::retry_attach`].
     fn attach(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(api) = self.api.as_ref().filter(|_| self.loaded && self.importing.is_none()) else { return };
-        if self.attaching.is_some() || self.connecting.is_some() {
+        if self.attaching.is_some() || self.is_connecting() {
             return;
         }
         let Some(s) = self.state.session(key) else { return };
@@ -779,13 +869,13 @@ impl Store {
 
     // ---- talking ----
 
-    /// Keeps what was being written for the next unused conversation.
-    pub fn keep_unsent(&mut self, text: String, attachments: Vec<Attachment>) {
-        self.unsent = Some((text, attachments));
+    /// Keeps what was being written for the next unused conversation in this folder.
+    pub fn keep_unsent(&mut self, folder: String, text: String, attachments: Vec<Attachment>) {
+        self.unsent.insert(folder, (text, attachments));
     }
 
-    pub fn take_unsent(&mut self) -> Option<(String, Vec<Attachment>)> {
-        self.unsent.take()
+    pub fn take_unsent(&mut self, folder: &str) -> Option<(String, Vec<Attachment>)> {
+        self.unsent.remove(folder)
     }
 
     /// Writes a pasted image into the conversation's folder; `None` without a backend.
@@ -852,6 +942,7 @@ impl Store {
         let user_cancelled = self.user_cancelled.remove(key);
         let Some(s) = self.state.session(key) else { return self.commit(changes, cx) };
         let (agent, launch, is_lead) = (s.agent_id.clone(), s.launch.clone(), s.lead.is_some());
+        let home = home_of(&self.state, s);
         let mut limited = false;
         let (outcome, notice) = match result {
             Ok(reply) => {
@@ -874,8 +965,7 @@ impl Store {
             }
             Err(error) => {
                 if error.auth_required {
-                    let prompt = Some(prompt_for(agent.clone(), &launch, error.clone()));
-                    changes.merge(self.state.apply(Action::AuthPrompt { prompt }));
+                    changes.merge(self.ask_auth(home, prompt_for(agent.clone(), &launch, error.clone())));
                 }
                 limited = is_lead && is_limit_error(&error.message);
                 let outcome = TurnOutcome::Error(error.message.clone());

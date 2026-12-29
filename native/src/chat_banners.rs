@@ -152,7 +152,7 @@ impl ChatBanners {
         cx: &mut Context<Self>,
     ) -> Self {
         let folder = Self::folder_for(&store.read(cx).state, &key);
-        let connecting = store.read(cx).connecting.is_some();
+        let connecting = store.read(cx).connecting_in(folder.as_deref()).is_some();
         let store_sub = cx.subscribe_in(&store, window, |this, _, event: &StoreEvent, _, cx| {
             let StoreEvent::Changed(changes) = event;
             if should_redraw(changes) {
@@ -161,7 +161,7 @@ impl ChatBanners {
             }
         });
         let connecting_sub = cx.observe(&store, |this, store, cx| {
-            let next = store.read(cx).connecting.is_some();
+            let next = store.read(cx).connecting_in(this.folder.as_deref()).is_some();
             if next != this.connecting {
                 this.connecting = next;
                 cx.notify();
@@ -558,7 +558,7 @@ impl Render for ChatBanners {
             let name = agent_name(&store.state, &session.agent_id);
             let candidates = handoff_candidates(&store.state, &session.agent_id, now);
             let candidates: Vec<_> = candidates.into_iter().map(|a| (a.id.clone(), a.name.clone())).collect();
-            (limit, name, candidates, store.connecting.is_some())
+            (limit, name, candidates, store.connecting_in(self.folder.as_deref()).is_some())
         });
         let (archived, failed) = (Store::is_read_only(session), session.attach_error.clone());
         let unmerged = self.folder.is_some() && (!self.patches.is_empty() || self.unmerged_result.is_some());
@@ -944,7 +944,7 @@ mod tests {
 
         // Toggle connecting state through the store observer.
         store.update(cx, |store, cx| {
-            store.connecting = Some("codex".to_owned());
+            store.pretend_connecting("/work".to_owned(), "codex".to_owned());
             cx.notify();
         });
         cx.run_until_parked();

@@ -192,6 +192,14 @@ impl Code {
             .unwrap_or_default()
     }
 
+    pub fn has_folder(&self, folder: &str) -> bool {
+        self.folders.get(folder).is_some_and(|f| !f.open.is_empty())
+    }
+
+    pub fn folder_keys(&self) -> Vec<String> {
+        self.folders.iter().filter(|(_, f)| !f.open.is_empty()).map(|(k, _)| k.clone()).collect()
+    }
+
     /// Looks up the `OpenDoc` entries (with dirty flags) for `docs` in `folder`.
     pub(crate) fn open_entries(&self, folder: &str, docs: &[Doc]) -> Vec<OpenDoc> {
         let Some(open) = self.folders.get(folder).map(|f| &f.open) else {

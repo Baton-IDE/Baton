@@ -120,9 +120,9 @@ fn task_view(state: &AppState, lead: &Session, child: &Session, waiting: bool) -
     }
 }
 
-/// The selected folder's conversations, newest first, each lead followed by its tasks.
-fn rows(state: &AppState, shown: Option<&str>, unfolded: &Unfolded) -> Vec<Row> {
-    let Some(folder) = state.workspace.as_deref() else { return Vec::new() };
+/// The folder's conversations, newest first, each lead followed by its tasks.
+fn rows(state: &AppState, folder: Option<&str>, shown: Option<&str>, unfolded: &Unfolded) -> Vec<Row> {
+    let Some(folder) = folder else { return Vec::new() };
     let waiting = waiting_keys(state);
     let lead_of = |s: &Session| parent_key(s).and_then(|key| state.session(key)).is_some();
     let mut chats: Vec<_> = state.sessions.iter().filter(|s| s.cwd == folder && !s.draft && !lead_of(s)).collect();
@@ -219,9 +219,10 @@ impl Rail {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let frame = self.frame.read(cx);
         let state = &frame.store.read(cx).state;
-        let rows = rows(state, frame.tabs.shown(state), &self.unfolded);
-        let has_folder = state.workspace.is_some();
-        let others = state.workspaces.iter().filter(|path| state.workspace.as_ref() != Some(path));
+        let folder = frame.open_folder(cx);
+        let rows = rows(state, folder, frame.tabs.shown(state), &self.unfolded);
+        let has_folder = folder.is_some();
+        let others = state.workspaces.iter().filter(|path| folder != Some(path));
         let others_wait = others.into_iter().any(|path| folder_waits(path, state));
         let side = frame.side.clone();
         let host = frame.ext_host.read(cx);
@@ -561,7 +562,7 @@ mod tests {
     #[test]
     fn newest_first_with_tasks_below_their_lead() {
         let state = sample();
-        let shown = rows(&state, Some("codex:2"), &Unfolded::new());
+        let shown = rows(&state, state.workspace.as_deref(), Some("codex:2"), &Unfolded::new());
         assert_eq!(
             names(&shown)[..7],
             ["claude:1", "  antigravity:t2", "  codex:t1", "  +", "codex:2", "antigravity:3", "claude:4"]
@@ -599,9 +600,9 @@ mod tests {
         lone.parent = Some(TaskParent { key: "c:gone".into(), task_id: "t".into() });
         let draft = Session { draft: true, ..session("c:draft", "/a", 9) };
         state.sessions = vec![session("c:1", "/a", 1), lone, draft, session("c:2", "/b", 8)];
-        assert_eq!(names(&rows(&state, None, &Unfolded::new())), ["c:task", "c:1"]);
+        assert_eq!(names(&rows(&state, state.workspace.as_deref(), None, &Unfolded::new())), ["c:task", "c:1"]);
         state.workspace = None;
-        assert!(rows(&state, None, &Unfolded::new()).is_empty());
+        assert!(rows(&state, state.workspace.as_deref(), None, &Unfolded::new()).is_empty());
     }
 
     #[test]
@@ -616,7 +617,7 @@ mod tests {
         }
         let count = |shown: Option<&str>, unfolded: &[Fold]| {
             let unfolded = unfolded.iter().map(|fold| ("c:lead".to_owned(), *fold)).collect();
-            let rows = rows(&state, shown, &unfolded);
+            let rows = rows(&state, state.workspace.as_deref(), shown, &unfolded);
             let tasks = rows.iter().filter(|row| matches!(row, Row::Task { .. })).count();
             (tasks, rows.len() - tasks - 1)
         };

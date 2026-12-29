@@ -146,6 +146,11 @@ impl Drop for Reply {
 }
 
 impl Sockets {
+    /// See [`Origins::forget`].
+    pub fn forget_origin(&self, origin: &str) {
+        self.origins.forget(origin);
+    }
+
     pub fn new(net: Arc<Net>, origins: Origins, apps: Apps, asker: Asker) -> Self {
         Self {
             net,

@@ -292,7 +292,7 @@ fn reopening_an_unused_draft_keeps_text_and_attachments(cx: &mut TestAppContext)
     type_text(&composer, "쓰던 내용", cx);
 
     // Reopen the draft with another agent (simulates picking an agent in the agent chip).
-    store.update(cx, |s, cx| s.new_chat(Some("codex".into()), cx));
+    store.update(cx, |s, cx| s.new_chat(&api.folder(), Some("codex".into()), cx));
     cx.run_until_parked();
     let opens = api.opens.borrow().len();
     api.opens.borrow()[opens - 1].give(opened("2"));

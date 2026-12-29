@@ -119,6 +119,7 @@ mod toast;
 mod update;
 mod usage_ring;
 mod viewer;
+mod windows;
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--extension-host") {

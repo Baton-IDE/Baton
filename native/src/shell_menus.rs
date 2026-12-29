@@ -21,9 +21,9 @@ use crate::{
     settings::OpenSettings,
     shell_frame::Frame,
     shell_menu::{
-        CheckUpdate, ClearRecentFolders, CloseTab, GoBack, GoForward, ManageRunCommands, NewChat, OpenAppearance,
-        OpenCommands, OpenFolder, OpenGitHub, OpenRecentFolder, OpenTerminal, QuickOpen, Quit, SearchChats,
-        ShowExtensions, ShowFiles, ShowGit, ShowSearch, TogglePanel, ToggleSide,
+        CheckUpdate, ClearRecentFolders, CloseTab, GoBack, GoForward, ManageRunCommands, NewChat, NewWindow,
+        OpenAppearance, OpenCommands, OpenFolder, OpenGitHub, OpenRecentFolder, OpenTerminal, QuickOpen, Quit,
+        SearchChats, ShowExtensions, ShowFiles, ShowGit, ShowSearch, TogglePanel, ToggleSide,
     },
     theme::{text, tokens},
 };
@@ -66,9 +66,10 @@ impl MenuState {
     pub fn from_frame(frame: &Entity<Frame>, cx: &App) -> Self {
         let frame = frame.read(cx);
         let state = &frame.store.read(cx).state;
+        let folder = frame.open_folder(cx);
         Self {
-            recent: recent_folders::items(state.workspace.as_deref(), cx),
-            has_folder: state.workspace.is_some(),
+            recent: recent_folders::items(folder, cx),
+            has_folder: folder.is_some(),
             can_back: frame.tabs.can_step(true, state),
             can_forward: frame.tabs.can_step(false, state),
         }
@@ -103,6 +104,7 @@ fn app_menu() -> Menu {
 fn file_menu(macos: bool, state: &MenuState) -> Menu {
     let mut items = vec![
         MenuItem::action(t!("New chat"), NewChat),
+        MenuItem::action(t!("New window"), NewWindow),
         MenuItem::action(t!("Open folder…"), OpenFolder),
         recent_menu(&state.recent),
         MenuItem::action(t!("Save"), code_view::Save),
@@ -205,24 +207,35 @@ pub fn build_menus(macos: bool, state: &MenuState) -> Vec<Menu> {
 struct AppMenus {
     macos: bool,
     state: MenuState,
+    fallback: WeakEntity<Frame>,
     _subscriptions: [Subscription; 2],
 }
 
 impl Global for AppMenus {}
 
-/// Installs the menus via `cx.set_menus` and keeps them synced with `frame` and `Prefs`.
+/// Installs the menus via `cx.set_menus` and keeps them synced with the current window's frame and `Prefs`.
 pub fn install(frame: &Entity<Frame>, in_window_menu_bar: bool, cx: &mut App) {
     let macos = !in_window_menu_bar;
     let state = MenuState::from_frame(frame, cx);
     cx.set_menus(build_menus(macos, &state));
-    let sub_frame = cx.observe(frame, |frame, cx| sync(&frame, cx));
-    let weak = frame.downgrade();
-    let sub_prefs = cx.observe_global::<Prefs>(move |cx| {
-        if let Some(frame) = weak.upgrade() {
-            sync(&frame, cx);
-        }
+    let sub_frame = cx.observe(frame, |_, cx| sync_current(cx));
+    let sub_prefs = cx.observe_global::<Prefs>(sync_current);
+    cx.set_global(AppMenus {
+        macos,
+        state,
+        fallback: frame.downgrade(),
+        _subscriptions: [sub_frame, sub_prefs],
     });
-    cx.set_global(AppMenus { macos, state, _subscriptions: [sub_frame, sub_prefs] });
+}
+
+/// Syncs the application menus to the currently active/focused window's state.
+pub fn sync_current(cx: &mut App) {
+    let frame = crate::windows::current(cx)
+        .map(|(_, frame, _)| frame)
+        .or_else(|| cx.try_global::<AppMenus>().and_then(|menus| menus.fallback.upgrade()));
+    if let Some(frame) = frame {
+        sync(&frame, cx);
+    }
 }
 
 fn sync(frame: &Entity<Frame>, cx: &mut App) {
@@ -526,7 +539,7 @@ mod tests {
         );
         assert_eq!(
             item_names(find_menu(&mac, "File")),
-            [Some("New chat"), Some("Open folder…"), Some("Open recent"), Some("Save"), Some("Close tab")]
+            [Some("New chat"), Some("New window"), Some("Open folder…"), Some("Open recent"), Some("Save"), Some("Close tab")]
         );
         assert_eq!(item_names(find_menu(&mac, "Help")), [Some("GitHub page")]);
 
@@ -536,6 +549,7 @@ mod tests {
             item_names(find_menu(&other, "File")),
             [
                 Some("New chat"),
+                Some("New window"),
                 Some("Open folder…"),
                 Some("Open recent"),
                 Some("Save"),

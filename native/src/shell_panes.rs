@@ -249,7 +249,7 @@ impl Shell {
     /// Updates `drop_preview` during a `DragTab` drag move over the panes area.
     fn on_tab_drag_move(&mut self, event: &DragMoveEvent<DragTab>, _: &mut Window, cx: &mut Context<Self>) {
         let drag = event.drag(cx).clone();
-        let folder = self.frame.read(cx).store.read(cx).state.workspace.clone();
+        let folder = self.frame.read(cx).open_folder(cx).map(str::to_owned);
         let next = if folder.as_deref() == Some(drag.folder.as_str()) {
             self.zone_under_point(event.event.position).filter(|&(gid, zone)| {
                 self.frame.read(cx).can_drop_tab(&drag.item, gid, zone)
@@ -266,7 +266,7 @@ impl Shell {
     /// Updates `drop_preview` during a file-tree `DragEntry` drag move over the panes area.
     fn on_file_drag_move(&mut self, event: &DragMoveEvent<DragEntry>, _: &mut Window, cx: &mut Context<Self>) {
         let drag = event.drag(cx).clone();
-        let folder = self.frame.read(cx).store.read(cx).state.workspace.clone();
+        let folder = self.frame.read(cx).open_folder(cx).map(str::to_owned);
         let next = if !drag.dir && folder.as_deref() == Some(drag.folder.as_str()) {
             self.zone_under_point(event.event.position).filter(|&(gid, zone)| {
                 self.frame.read(cx).can_open_file_at(&drag.path, gid, zone)
@@ -536,7 +536,7 @@ impl Shell {
         };
         self.last_rendered_panes.set(area_size);
 
-        let folder = self.frame.read(cx).store.read(cx).state.workspace.clone();
+        let folder = self.frame.read(cx).open_folder(cx).map(str::to_owned);
         let panes_bounds = self.panes_bounds.clone();
         let last_rendered = self.last_rendered_panes.clone();
         let shell_for_resize = cx.entity().downgrade();
@@ -647,6 +647,7 @@ impl Shell {
         let store = frame.store.read(cx);
         let state = &store.state;
         let agent_name = |id: &str| state.agents.iter().find(|a| a.id == id).map_or(id, |a| &a.name).to_owned();
+        let connecting = store.connecting_in(frame.open_folder(cx));
         let collapsed = frame.collapsed();
         let Some(layout) = frame.layout() else {
             return (false, None, Vec::new(), std::collections::HashMap::new());
@@ -655,7 +656,7 @@ impl Shell {
         let groups: Vec<GroupId> = layout.groups().into_iter().map(|g| g.id).collect();
         let mut bodies = std::collections::HashMap::new();
         if collapsed {
-            let body = if let Some(agent) = &store.connecting {
+            let body = if let Some(agent) = connecting {
                 PaneBody::Connecting { agent: agent_name(agent).into(), compact: false }
             } else {
                 match layout.active_item() {
@@ -669,14 +670,14 @@ impl Shell {
             return (true, active_group, groups, bodies);
         }
         let compact = !layout.is_single();
-        let connecting_group = store.connecting.as_ref().map(|_| {
+        let connecting_group = connecting.map(|_| {
             layout
                 .last_holding(Kind::Chat)
                 .or_else(|| layout.home(Kind::Chat))
                 .unwrap_or(layout.active())
         });
         for group in layout.groups() {
-            let body = if let Some(agent) = &store.connecting
+            let body = if let Some(agent) = connecting
                 && connecting_group == Some(group.id)
             {
                 PaneBody::Connecting { agent: agent_name(agent).into(), compact }

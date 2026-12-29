@@ -5,7 +5,7 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use baton_core::extensions::{self, InstalledExtension};
@@ -104,18 +104,90 @@ pub enum ExtEvent {
     Settings { ext: String, values: Map<String, Value> },
 }
 
-/// Commands to the helper process; cheap to clone.
+/// What all managers of a backend share, one for each window: what is on disk, and how they hear of changes to it.
+pub(crate) struct Shared {
+    launcher: HostLauncher,
+    storage: Arc<StorageManager>,
+    /// With the key, so that one answer serves them all.
+    secrets: Arc<Secrets>,
+    /// The file with the texts of Baton's language, unless that is English.
+    language_pack: Mutex<Option<PathBuf>>,
+    managers: Mutex<Vec<Peer>>,
+}
+
+struct Peer {
+    /// Weak: a manager ends when the last [`ExtBackend`] of it is dropped.
+    commands: mpsc::WeakUnboundedSender<Cmd>,
+    messages: mpsc::UnboundedSender<HostMsg>,
+}
+
+impl Shared {
+    fn new(core: &Core, launcher: HostLauncher) -> Self {
+        Self {
+            launcher,
+            storage: Arc::default(),
+            secrets: Arc::new(Secrets::of_installed(core.clone())),
+            language_pack: Mutex::default(),
+            managers: Mutex::default(),
+        }
+    }
+
+    /// Those that still run.
+    fn managers(&self) -> MutexGuard<'_, Vec<Peer>> {
+        let mut managers = self.managers.lock().unwrap_or_else(|e| e.into_inner());
+        managers.retain(|peer| !peer.messages.is_closed());
+        managers
+    }
+
+    /// No password is saved while this is held.
+    pub(crate) async fn lock_secrets(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.secrets.lock_files().await
+    }
+
+    /// Tells every manager that `origin` isn't always allowed any more.
+    pub(crate) fn forget_origin(&self, ext: &str, origin: &str) {
+        for peer in self.managers().iter() {
+            let _ = peer.messages.send(HostMsg::ForgetOrigin { ext: ext.to_owned(), origin: origin.to_owned() });
+        }
+    }
+
+    /// Tells the managers other than the one of `own` of new values.
+    fn tell_others(&self, own: &mpsc::UnboundedSender<HostMsg>, ext: &str, values: &Map<String, Value>) {
+        for peer in self.managers().iter().filter(|peer| !peer.messages.same_channel(own)) {
+            let _ = peer.messages.send(HostMsg::SettingChanged { ext: ext.to_owned(), values: values.clone() });
+        }
+    }
+
+    /// Ends all of them, at the same time.
+    async fn shutdown(&self) {
+        let waiting: Vec<_> = self
+            .managers()
+            .iter()
+            .filter_map(|peer| {
+                let (done, ended) = oneshot::channel();
+                peer.commands.upgrade()?.send(Cmd::Shutdown { done }).ok()?;
+                Some(ended)
+            })
+            .collect();
+        // Each one kills its helper on its own; this only waits for all of them.
+        for ended in waiting {
+            let _ = ended.await;
+        }
+    }
+}
+
+/// Commands to the helper process of one window; cheap to clone.
 #[derive(Clone)]
 pub struct ExtBackend {
     core: Core,
     handle: tokio::runtime::Handle,
     cmd_tx: mpsc::UnboundedSender<Cmd>,
-    storage: Arc<StorageManager>,
+    shared: Arc<Shared>,
     /// How often each extension was stopped: one stopped while its script is still being read must not start.
     stops: Arc<Mutex<HashMap<String, u64>>>,
 }
 
-/// The events, in order; `None` once the backend has shut down.
+/// The events, in order; `None` once the backend has shut down or [`ExtBackend::close`] was called.
 #[derive(Clone)]
 pub struct ExtReceiver {
     rx: async_channel::Receiver<ExtEvent>,
@@ -147,22 +219,42 @@ impl ExtBackend {
         handle: &tokio::runtime::Handle,
         launcher: HostLauncher,
     ) -> (Self, ExtReceiver) {
+        let shared = Arc::new(Shared::new(&core, launcher));
+        Self::start_sharing(core, handle, shared)
+    }
+
+    fn start_sharing(core: Core, handle: &tokio::runtime::Handle, shared: Arc<Shared>) -> (Self, ExtReceiver) {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (events_tx, events_rx) = async_channel::unbounded();
-        let mgr_core = core.clone();
-        let storage = Arc::new(StorageManager::default());
-        handle.spawn(run_manager(mgr_core, launcher, storage.clone(), cmd_rx, events_tx));
+        let (host_tx, host_rx) = mpsc::unbounded_channel();
+        shared.managers().push(Peer { commands: cmd_tx.downgrade(), messages: host_tx.clone() });
+        handle.spawn(run_manager(core.clone(), shared.clone(), cmd_rx, (host_tx, host_rx), events_tx));
         (
-            Self { core, handle: handle.clone(), cmd_tx, storage, stops: Arc::default() },
+            Self { core, handle: handle.clone(), cmd_tx, shared, stops: Arc::default() },
             ExtReceiver { rx: events_rx },
         )
+    }
+
+    /// Another manager, for another window: with a helper process, folder, events and limits of its own.
+    pub(crate) fn another(&self) -> (Self, ExtReceiver) {
+        Self::start_sharing(self.core.clone(), &self.handle, self.shared.clone())
+    }
+
+    pub(crate) fn shared(&self) -> Arc<Shared> {
+        self.shared.clone()
+    }
+
+    /// Stops this manager's helper process and ends its events: its window is closed. Others go on.
+    pub fn close(&self) {
+        let (done, _) = oneshot::channel();
+        let _ = self.cmd_tx.send(Cmd::Shutdown { done });
     }
 
     /// Reads the script `main` of the installed extension and runs it; restarts one that runs.
     /// `folder`: the open folder's path, of which the script only gets the name.
     pub fn start(&self, ext: String, main: String, folder: Option<String>) -> impl Future<Output = Result<(), String>> + Send + 'static {
         let core = self.core.clone();
-        let storage = self.storage.clone();
+        let storage = self.shared.storage.clone();
         let cmd_tx = self.cmd_tx.clone();
         let stops = self.stops.clone();
         let stop_count = move |ext: &str| stops.lock().unwrap_or_else(|e| e.into_inner()).get(ext).copied();
@@ -196,9 +288,10 @@ impl ExtBackend {
         let _ = self.cmd_tx.send(Cmd::SetFolder { folder });
     }
 
-    /// The file with the texts of Baton's language, for a helper process that starts later. Without it they are English.
+    /// The file with the texts of Baton's language, for helper processes of any window that start later. Without it they are
+    /// English.
     pub fn set_language_pack(&self, path: PathBuf) {
-        let _ = self.cmd_tx.send(Cmd::SetLanguagePack { path });
+        *self.shared.language_pack.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
     }
 
     /// Asks a running extension; fails when it takes too long or stops meanwhile.
@@ -233,7 +326,7 @@ impl ExtBackend {
 
     /// The value of every setting of an installed extension, whether it runs or not.
     pub fn settings(&self, ext: String) -> impl Future<Output = Result<Map<String, Value>, String>> + Send + 'static {
-        let (core, storage) = (self.core.clone(), self.storage.clone());
+        let (core, storage) = (self.core.clone(), self.shared.storage.clone());
         let (tx, rx) = async_channel::bounded(1);
         self.handle.spawn(async move {
             let outcome = async {
@@ -263,6 +356,12 @@ impl ExtBackend {
         let _ = self.cmd_tx.send(Cmd::Answer { id, answer });
     }
 
+    /// Ends every manager that shares with this one.
+    pub(crate) async fn shutdown_all(&self) {
+        self.shared.shutdown().await;
+    }
+
+    #[cfg(test)]
     pub(crate) async fn shutdown(&self) {
         let (tx, rx) = oneshot::channel();
         if self.cmd_tx.send(Cmd::Shutdown { done: tx }).is_ok() {
@@ -359,9 +458,6 @@ enum Cmd {
     SetFolder {
         folder: Option<String>,
     },
-    SetLanguagePack {
-        path: PathBuf,
-    },
     Call {
         ext: String,
         call: Call,
@@ -413,6 +509,10 @@ pub(crate) enum HostMsg {
     /// All settings, if the change made a difference.
     SettingDone { change: SettingChange, result: Result<Option<Settings>, String> },
     Ask(Question),
+    /// Another manager changed a setting.
+    SettingChanged { ext: String, values: Map<String, Value> },
+    /// The user took back that `origin` is always allowed.
+    ForgetOrigin { ext: String, origin: String },
 }
 
 struct HostProcess {
@@ -626,9 +726,7 @@ struct PendingAppRequest {
 
 struct Manager {
     core: Core,
-    launcher: HostLauncher,
-    /// The file with the texts of Baton's language, unless that is English.
-    language_pack: Option<PathBuf>,
+    shared: Arc<Shared>,
     events_tx: async_channel::Sender<ExtEvent>,
     host_tx: mpsc::UnboundedSender<HostMsg>,
     storage: Arc<StorageManager>,
@@ -669,7 +767,8 @@ impl Manager {
         if self.process.is_none() {
             let epoch = self.next_proc_epoch;
             self.next_proc_epoch += 1;
-            let proc = HostProcess::spawn(&self.launcher, self.language_pack.as_deref(), epoch, self.host_tx.clone())?;
+            let language_pack = self.shared.language_pack.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let proc = HostProcess::spawn(&self.shared.launcher, language_pack.as_deref(), epoch, self.host_tx.clone())?;
             self.process = Some(proc);
         }
         Ok(self.process.as_ref().expect("process initialized"))
@@ -707,8 +806,9 @@ impl Manager {
         self.next_run_id += 1;
         let owner = Arc::new(Owner { ext: ext.clone(), source });
         let asker = Asker { ext: ext.clone(), run_id, host_tx: self.host_tx.clone() };
-        let sockets = Sockets::new(self.net.clone(), Origins::of_sockets(&allowed.socket, origins.clone()), Apps::new(allowed.ipc.clone()), asker);
-        let origins = Arc::new(Origins::new(allowed.http.clone(), origins));
+        let socket_origins = Origins::of_sockets(&allowed.socket, origins.clone()).saved_for(&owner.source);
+        let sockets = Sockets::new(self.net.clone(), socket_origins, Apps::new(allowed.ipc.clone()), asker);
+        let origins = Arc::new(Origins::new(allowed.http.clone(), origins).saved_for(&owner.source));
         let access = Arc::new(Access::new(allowed));
         let (host_tx, to) = (self.host_tx.clone(), ext.clone());
         let servers = Servers::new(access.clone(), move |data| {
@@ -881,8 +981,13 @@ impl Manager {
 
     fn make_change(&self, change: SettingChange) {
         let (core, storage, host_tx) = (self.core.clone(), self.storage.clone(), self.host_tx.clone());
+        let shared = self.shared.clone();
         tokio::spawn(async move {
             let result = ext_settings::set(&core, &storage, &change.ext, &change.id, change.value.clone()).await;
+            // While the values are still locked, so that every manager hears of changes in the order they were made.
+            if let Ok(Some(settings)) = &result {
+                shared.tell_others(&host_tx, &change.ext, &settings.values);
+            }
             let _ = host_tx.send(HostMsg::SettingDone { change, result });
         });
     }
@@ -919,6 +1024,14 @@ impl Manager {
             let _ = proc.send(&ToHost::Event { ext: ext.to_owned(), name: SETTINGS_CHANGED.into(), data: values.clone().into() });
         }
         let _ = self.events_tx.try_send(ExtEvent::Settings { ext: ext.to_owned(), values });
+    }
+
+    /// What runs asks again from now on.
+    fn forget_origin(&self, ext: &str, origin: &str) {
+        if let Some(entry) = self.extensions.get(ext) {
+            entry.origins.forget(origin);
+            entry.sockets.forget_origin(origin);
+        }
     }
 
     fn tell_files_changed(&mut self, now: Instant) {
@@ -1385,13 +1498,13 @@ impl Manager {
 
 async fn run_manager(
     core: Core,
-    launcher: HostLauncher,
-    storage: Arc<StorageManager>,
+    shared: Arc<Shared>,
     mut cmd_rx: mpsc::UnboundedReceiver<Cmd>,
+    (host_tx, mut host_rx): (mpsc::UnboundedSender<HostMsg>, mpsc::UnboundedReceiver<HostMsg>),
     events_tx: async_channel::Sender<ExtEvent>,
 ) {
-    let (host_tx, mut host_rx) = mpsc::unbounded_channel();
-    let secrets = Arc::new(Secrets::new(core.data_dir().to_path_buf()));
+    let secrets = shared.secrets.clone();
+    let storage = shared.storage.clone();
     let net = Arc::new(Net::new(core.clone()));
     let mut mgr = Manager {
         http: Arc::new(Http::new(net.clone(), secrets.clone())),
@@ -1399,8 +1512,7 @@ async fn run_manager(
         secrets,
         questions: HashMap::new(),
         core,
-        launcher,
-        language_pack: None,
+        shared,
         events_tx,
         host_tx,
         storage,
@@ -1436,7 +1548,6 @@ async fn run_manager(
                     Cmd::Start { ext, loaded, folder, reply } => mgr.handle_start(ext, *loaded, folder, reply),
                     Cmd::Stop { ext } => mgr.handle_stop(&ext),
                     Cmd::SetFolder { folder } => mgr.handle_set_folder(folder),
-                    Cmd::SetLanguagePack { path } => mgr.language_pack = Some(path),
                     Cmd::Call { ext, call, reply } => mgr.handle_call(ext, call, reply),
                     Cmd::Event { name, data } => mgr.handle_event(&name, data),
                     Cmd::ViewClosed { ext, data } => mgr.handle_view_closed(ext, data),
@@ -1482,6 +1593,8 @@ async fn run_manager(
                     }
                     HostMsg::SettingDone { change, result } => mgr.handle_setting_done(change, result),
                     HostMsg::Ask(question) => mgr.handle_question(question),
+                    HostMsg::SettingChanged { ext, values } => mgr.tell_settings(&ext, values),
+                    HostMsg::ForgetOrigin { ext, origin } => mgr.forget_origin(&ext, &origin),
                     HostMsg::AccessDone { proc_epoch, ext, run_id, host_id, folder, result } => {
                         mgr.handle_access_done(proc_epoch, ext, run_id, host_id, folder, result);
                     }
@@ -1582,14 +1695,14 @@ mod tests {
         let core = test_core(tmp);
         let secrets = Arc::new(Secrets::new(core.data_dir().to_path_buf()));
         let net = Arc::new(Net::new(core.clone()));
+        let launcher = HostLauncher::Custom { program: PathBuf::from("unused"), args: vec![] };
         let mgr = Manager {
+            shared: Arc::new(Shared::new(&core, launcher)),
             http: Arc::new(Http::new(net.clone(), secrets.clone())),
             net,
             secrets,
             questions: HashMap::new(),
             core,
-            launcher: HostLauncher::Custom { program: PathBuf::from("unused"), args: vec![] },
-            language_pack: None,
             events_tx,
             host_tx,
             storage: Arc::new(StorageManager::default()),

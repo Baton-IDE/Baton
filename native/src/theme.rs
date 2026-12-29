@@ -85,6 +85,7 @@ pub fn apply_font_size(cx: &mut App) {
         theme.font_size = px(BASE_FONT_SIZE * scale);
         theme.mono_font_size = px(BASE_MONO_SIZE * scale);
     });
+    cx.refresh_windows();
 }
 
 /// Saves and immediately applies a new [`FontSize`] preset.
@@ -452,6 +453,7 @@ pub fn show(look: Look, cx: &mut App) {
         style.editor_line_number = Some(c(t.muted));
         style.editor_active_line_number = Some(c(t.text_2));
     });
+    cx.refresh_windows();
 }
 
 #[cfg(test)]

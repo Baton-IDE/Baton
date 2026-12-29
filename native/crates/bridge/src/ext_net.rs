@@ -16,6 +16,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 use url::{Host, Url};
 
+use crate::ext::find_installed;
 use crate::ext_ask::{Answer, Ask, Asker};
 
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
@@ -33,6 +34,8 @@ pub(crate) struct Origins {
     state: Arc<Mutex<OriginState>>,
     /// Held while the user is asked: one question at a time, and parallel requests ask once.
     ask_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Where the installed copy that runs comes from: what is always allowed is read and saved for that one only.
+    source: Option<String>,
 }
 
 struct OriginState {
@@ -51,7 +54,19 @@ impl Origins {
             listed,
             state: Arc::new(Mutex::new(OriginState { always, once: BTreeMap::new(), denied: HashMap::new() })),
             ask_lock: Arc::default(),
+            source: None,
         }
+    }
+
+    /// Of the copy installed from `source`: what another window always allows counts here too.
+    pub fn saved_for(mut self, source: &str) -> Self {
+        self.source = Some(source.to_owned());
+        self
+    }
+
+    /// Asked about again.
+    pub fn forget(&self, origin: &str) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).always.remove(origin);
     }
 
     /// With those of the `socket` permission, which are written without `tcp://`.
@@ -348,6 +363,13 @@ async fn authorize_origin(
     }
 
     let guard = origins.ask_lock.clone().lock_owned().await;
+    // Another window may have been told to always allow it since this run started.
+    if let Some(source) = &origins.source
+        && let Some(private) = saved_origins(core, &asker.ext, source).await.and_then(|saved| saved.get(origin).copied())
+    {
+        let mut state = origins.state.lock().unwrap_or_else(|e| e.into_inner());
+        *state.always.entry(origin.to_owned()).or_default() |= private;
+    }
     let rechecked = {
         let state = origins.state.lock().unwrap_or_else(|e| e.into_inner());
         decide_access(&origins.listed, &state, origin, private, Instant::now())
@@ -361,18 +383,25 @@ async fn authorize_origin(
     // On its own, as the extension may cancel the request meanwhile: the question stays in the window, so its answer
     // has to count, and no other may be asked before. Otherwise an extension could ask again and again.
     let (core, ext, state, asker) = (core.clone(), asker.ext.clone(), origins.state.clone(), asker.clone());
-    let origin = origin.to_owned();
+    let (origin, source) = (origin.to_owned(), origins.source.clone());
     let asked = tokio::spawn(async move {
         let _guard = guard;
-        ask_origin(&core, ext, &state, &asker, origin, private).await
+        ask_origin(&core, ext, source, &state, &asker, origin, private).await
     });
     asked.await.unwrap_or_else(|_| Err(t!("Couldn't handle the request.").into()))
+}
+
+/// See `InstalledExtension::origins`; `None` when the copy from `source` isn't the installed one.
+async fn saved_origins(core: &Core, ext: &str, source: &str) -> Option<BTreeMap<String, bool>> {
+    let entry = find_installed(core, ext).await.ok()?;
+    (entry.source == source).then_some(entry.origins)
 }
 
 /// Asks the user about `origin` and keeps the answer.
 async fn ask_origin(
     core: &Core,
     ext: String,
+    source: Option<String>,
     state: &Mutex<OriginState>,
     asker: &Asker,
     origin: String,
@@ -393,7 +422,12 @@ async fn ask_origin(
         allowed.insert(origin.clone(), private);
         matches!(answer, Answer::Always)
     };
-    if always && let Err(error) = ext_set_origin(core, ext.clone(), origin, Some(private)).await {
+    // Never for a copy from elsewhere that was installed meanwhile.
+    let same = match &source {
+        Some(source) => saved_origins(core, &ext, source).await.is_some(),
+        None => true,
+    };
+    if always && same && let Err(error) = ext_set_origin(core, ext.clone(), origin, Some(private)).await {
         eprintln!("[ext-net] could not save an allowed origin of {ext}: {}", error.message);
     }
     Ok(())

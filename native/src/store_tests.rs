@@ -190,7 +190,7 @@ impl Api for FakeApi {
         now(Ok(true))
     }
     fn save_session(&self, folder: &str, key: &str, data: Value) -> Reply<Result<(), String>> {
-        assert_eq!(folder, self.dir.to_string_lossy(), "{key} belongs to the open folder");
+        assert!(folder.starts_with(&*self.dir.to_string_lossy()), "{key} belongs to an open folder");
         self.disk.borrow_mut().push(format!("save {key}"));
         self.files.borrow_mut().insert(key.into(), data);
         if !self.slow_disk.get() {
@@ -388,9 +388,17 @@ pub fn opened(session_id: &str) -> Result<Value, HubError> {
     Ok(json!({ "sessionId": session_id }))
 }
 
+/// Asks for a new chat in the focused window's folder.
+fn ask(store: &Entity<Store>, agent: Option<&str>, launch: Launch, cx: &mut TestAppContext) {
+    store.update(cx, |store, cx| {
+        let folder = store.state.workspace.clone().unwrap();
+        store.new_chat_with(&folder, agent.map(str::to_owned), launch, cx);
+    });
+}
+
 /// Opens a new chat; returns its key.
 pub fn new_chat(api: &FakeApi, store: &Entity<Store>, session_id: &str, cx: &mut TestAppContext) -> String {
-    store.update(cx, |store, cx| store.new_chat(None, cx));
+    ask(store, None, Launch::new(), cx);
     api.opens.borrow().last().unwrap().give(opened(session_id));
     cx.run_until_parked();
     format!("claude:{session_id}")
@@ -599,7 +607,7 @@ fn changing_the_mode_of_a_draft_opens_it_again(cx: &mut TestAppContext) {
     let api = fake();
     let store = open(&api, None, cx);
     let launch = Launch::from([("profile".into(), "work".into())]);
-    store.update(cx, |store, cx| store.new_chat_with(Some("codex".into()), launch, cx));
+    ask(&store, Some("codex"), launch, cx);
     api.opens.borrow()[0].give(opened("1"));
     cx.run_until_parked();
     let change = |lead, cx: &mut TestAppContext| {
@@ -875,11 +883,11 @@ fn a_missing_folder_is_reported_instead_of_starting_an_agent(cx: &mut TestAppCon
     store.update(cx, |store, cx| store.activate(key.clone(), cx));
     let error = read(&store, cx, |s| s.state.session(&key).unwrap().attach_error.clone());
     assert_eq!(error.as_deref(), Some("Couldn't find the folder: /없는/폴더"));
-    store.update(cx, |store, cx| store.open_workspace("/없는/폴더/".into(), cx));
+    store.update(cx, |store, cx| store.open_workspace(WindowId(0), "/없는/폴더/".into(), cx));
     cx.run_until_parked();
     // The model went back to a folder that exists; the user insists.
-    store.update(cx, |store, cx| store.select_workspace("/없는/폴더".into(), cx));
-    store.update(cx, |store, cx| store.new_chat(None, cx));
+    store.update(cx, |store, cx| store.select_workspace(WindowId(0), "/없는/폴더".into(), cx));
+    ask(&store, None, Launch::new(), cx);
     read(&store, cx, |s| {
         assert_eq!(s.state.workspaces.last().unwrap(), "/없는/폴더");
         assert_eq!(s.state.auth_prompt.as_ref().unwrap().message, "Couldn't find the folder: /없는/폴더");
@@ -893,9 +901,10 @@ fn sessions_are_opened_one_at_a_time(cx: &mut TestAppContext) {
     let key = put(&api, "1", json!({}));
     let store = open(&api, Some(&key), cx);
     let launch = Launch::from([("profile".into(), "work".into())]);
-    store.update(cx, |store, cx| store.new_chat_with(Some("codex".into()), launch, cx));
-    store.update(cx, |store, cx| store.new_chat(None, cx));
-    assert_eq!(read(&store, cx, |s| s.connecting.clone()).as_deref(), Some("codex"));
+    ask(&store, Some("codex"), launch, cx);
+    ask(&store, None, Launch::new(), cx);
+    let folder = api.folder();
+    assert_eq!(read(&store, cx, |s| s.connecting_in(Some(&folder)).map(str::to_owned)).as_deref(), Some("codex"));
     assert_eq!(*api.calls.borrow(), ["resume 1"]);
     api.opens.borrow()[0].give(Ok(json!({})));
     cx.run_until_parked();
@@ -903,13 +912,13 @@ fn sessions_are_opened_one_at_a_time(cx: &mut TestAppContext) {
     api.opens.borrow()[1].give(opened("5"));
     cx.run_until_parked();
     read(&store, cx, |s| {
-        assert_eq!((s.connecting.as_deref(), s.state.active_key.as_deref()), (None, Some("codex:5")));
+        assert_eq!((s.connecting_in(Some(&folder)), s.state.active_key.as_deref()), (None, Some("codex:5")));
     });
 
     // Remembered for the next time, also after a restart.
     let ui = api.ui_file().read();
     assert_eq!((ui.last_agent.as_deref(), ui.active.as_deref()), (Some("codex"), Some("codex:5")));
-    store.update(cx, |store, cx| store.new_chat(None, cx));
+    ask(&store, None, Launch::new(), cx);
     assert_eq!(api.calls.borrow().last().unwrap(), "new codex {\"profile\": \"work\"}");
 }
 
@@ -917,14 +926,14 @@ fn sessions_are_opened_one_at_a_time(cx: &mut TestAppContext) {
 fn a_new_chat_that_fails_asks_to_log_in(cx: &mut TestAppContext) {
     let api = fake();
     let store = open(&api, None, cx);
-    store.update(cx, |store, cx| store.new_chat(None, cx));
+    ask(&store, None, Launch::new(), cx);
     let methods = Some(vec![serde_json::from_value(json!({ "id": "m", "name": "로그인" })).unwrap()]);
     api.opens.borrow()[0].give(Err(HubError { message: "401".into(), auth_required: true, auth_methods: methods }));
     cx.run_until_parked();
     read(&store, cx, |s| {
         let prompt = s.state.auth_prompt.as_ref().unwrap();
         assert_eq!((prompt.message.as_str(), prompt.methods.len(), prompt.profile_id.as_str()), ("Sign in to continue.", 1, "default"));
-        assert_eq!(s.connecting, None);
+        assert!(!s.is_connecting());
     });
     store.update(cx, |store, cx| store.dismiss_auth(cx));
     assert!(read(&store, cx, |s| s.state.auth_prompt.is_none()));
@@ -1146,7 +1155,7 @@ fn a_folder_opened_while_the_app_starts_doesnt_lose_the_saved_ones(cx: &mut Test
     api.ui_file().write(1, &ui);
     let store = cx.new(|cx| Store::start(api.clone(), None, cx));
     let folder = api.dir.to_string_lossy().into_owned();
-    store.update(cx, |store, cx| store.open_workspace(folder.clone(), cx));
+    store.update(cx, |store, cx| store.open_workspace(WindowId(0), folder.clone(), cx));
     cx.run_until_parked();
     read(&store, cx, |s| {
         assert_eq!(s.state.workspaces, [folder.clone(), "/예전".into()]);
@@ -1377,4 +1386,115 @@ fn a_failed_import_lets_chats_go_on(cx: &mut TestAppContext) {
     assert_eq!(result.0.lock().unwrap().0.take().unwrap(), Err("실패했어요".to_owned()));
     store.update(cx, |store, cx| store.activate(key, cx));
     assert_eq!(api.calls.borrow().last().unwrap(), "resume 1");
+}
+
+const A: WindowId = WindowId(0);
+
+/// Opens a second window on a folder inside the first one's; returns both and that folder.
+fn second_window(api: &FakeApi, store: &Entity<Store>, cx: &mut TestAppContext) -> (WindowId, String) {
+    let folder = format!("{}/b", api.folder());
+    std::fs::create_dir_all(&folder).unwrap();
+    let window = store.update(cx, |store, cx| store.open_window(Some(format!("{folder}/")), cx));
+    cx.run_until_parked();
+    (window, folder)
+}
+
+fn active(store: &Entity<Store>, window: WindowId, cx: &mut TestAppContext) -> Option<String> {
+    read(store, cx, |s| s.state.active_of(window).map(str::to_owned))
+}
+
+#[gpui::test]
+fn a_new_chat_opens_in_the_window_that_asked(cx: &mut TestAppContext) {
+    let api = fake();
+    let store = open(&api, None, cx);
+    let (b, folder) = second_window(&api, &store, cx);
+    assert_eq!(read(&store, cx, |s| (s.state.focused(), s.state.window_of(&folder))), (A, Some(b)));
+    ask(&store, None, Launch::new(), cx);
+    store.update(cx, |store, cx| store.focus_window(b, cx));
+    api.opens.borrow()[0].give(opened("1"));
+    cx.run_until_parked();
+    assert_eq!((active(&store, A, cx), active(&store, b, cx)), (Some("claude:1".into()), None));
+    let ui = read(&store, cx, Store::current_ui);
+    assert_eq!((ui.folder, ui.active), (Some(folder), None), "what is saved is the focused window's");
+
+    // Its failure is told there too.
+    let mine = api.folder();
+    store.update(cx, |store, cx| store.new_chat(&mine, None, cx));
+    api.opens.borrow()[1].give(Err(hub_error("no")));
+    cx.run_until_parked();
+    assert!(read(&store, cx, |s| s.auth_prompt_in(A).is_some() && s.auth_prompt_in(b).is_none()));
+}
+
+#[gpui::test]
+fn the_chats_of_all_windows_reconnect_the_focused_ones_first(cx: &mut TestAppContext) {
+    let api = fake();
+    let b_folder = format!("{}/b", api.folder());
+    let first = put(&api, "1", json!({}));
+    for id in ["2", "3", "4"] {
+        put(&api, id, json!({ "cwd": b_folder }));
+    }
+    let store = open(&api, Some(&first), cx);
+    let (b, _) = second_window(&api, &store, cx);
+    store.update(cx, |store, cx| {
+        store.set_visible(A, vec!["claude:1".into()], cx);
+        store.set_visible(b, vec!["claude:3".into(), "claude:2".into()], cx);
+        // From a window that isn't focused.
+        store.activate("claude:2".into(), cx);
+    });
+    assert_eq!((active(&store, A, cx).as_ref(), active(&store, b, cx).as_deref()), (Some(&first), Some("claude:2")));
+    for at in 0..3 {
+        api.opens.borrow()[at].give(Ok(json!({})));
+        cx.run_until_parked();
+    }
+    assert_eq!(*api.calls.borrow(), ["resume 1", "resume 2", "resume 3"]);
+
+    // A closed window's chats aren't looked after.
+    store.update(cx, |store, cx| {
+        store.set_visible(b, vec!["claude:4".into()], cx);
+        store.close_window(b, cx);
+    });
+    assert_eq!(read(&store, cx, |s| (s.visible_chats.len(), s.state.windows().count())), (1, 1));
+}
+
+#[gpui::test]
+fn a_new_chat_of_another_window_waits_its_turn(cx: &mut TestAppContext) {
+    let api = fake();
+    let store = open(&api, None, cx);
+    let (b, folder) = second_window(&api, &store, cx);
+    let mine = api.folder();
+    let connecting = |cx: &mut TestAppContext| {
+        read(&store, cx, |s| [&mine, &folder].map(|f| s.connecting_in(Some(f)).map(str::to_owned)))
+    };
+    store.update(cx, |store, cx| {
+        store.new_chat(&mine, None, cx);
+        store.new_chat(&folder, Some("codex".into()), cx);
+        // One per folder.
+        store.new_chat(&mine, Some("codex".into()), cx);
+        store.new_chat(&folder, None, cx);
+        store.keep_unsent(folder.clone(), "written in B".into(), vec![]);
+    });
+    assert_eq!(api.calls.borrow().len(), 1);
+    assert_eq!(connecting(cx), [Some("claude".into()), Some("codex".into())]);
+    assert!(read(&store, cx, |s| s.connecting_in(None).is_none()));
+
+    api.opens.borrow()[0].give(opened("1"));
+    cx.run_until_parked();
+    assert_eq!(*api.calls.borrow(), ["new claude {}", "new codex {}"]);
+    assert_eq!(connecting(cx), [None, Some("codex".into())]);
+    api.opens.borrow()[1].give(opened("2"));
+    cx.run_until_parked();
+    assert_eq!((active(&store, A, cx).as_deref(), active(&store, b, cx).as_deref()), (Some("claude:1"), Some("codex:2")));
+    assert!(read(&store, cx, |s| s.state.session("claude:1").is_some() && !s.is_connecting()), "both drafts stay");
+    store.update(cx, |store, _| {
+        assert!(store.take_unsent(&mine).is_none());
+        assert_eq!(store.take_unsent(&folder).unwrap().0, "written in B");
+    });
+
+    // Closing the window takes back what waits.
+    store.update(cx, |store, cx| {
+        store.new_chat(&mine, None, cx);
+        store.new_chat(&folder, None, cx);
+        store.close_window(b, cx);
+    });
+    assert_eq!(connecting(cx), [Some("codex".into()), None]);
 }

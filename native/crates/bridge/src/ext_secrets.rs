@@ -8,11 +8,13 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use baton_core::Core;
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::ext::find_installed;
 use crate::ext_ask::{Answer, Ask, Asker, Key, Secret};
 
 const FILE_VERSION: u32 = 1;
@@ -71,6 +73,8 @@ pub(crate) struct Secrets {
     data_dir: PathBuf,
     key: tokio::sync::Mutex<Option<Key>>,
     file_lock: Arc<tokio::sync::Mutex<()>>,
+    /// To save only for what is installed. `None` in tests.
+    installed: Option<Core>,
 }
 
 impl Secrets {
@@ -79,7 +83,18 @@ impl Secrets {
             data_dir,
             key: tokio::sync::Mutex::new(None),
             file_lock: Arc::new(tokio::sync::Mutex::new(())),
+            installed: None,
         }
+    }
+
+    /// Saves nothing for an extension that was uninstalled, or replaced from elsewhere, while it still runs.
+    pub fn of_installed(core: Core) -> Self {
+        Self { installed: Some(core.clone()), ..Self::new(core.data_dir().to_path_buf()) }
+    }
+
+    /// No password is saved while this is held.
+    pub async fn lock_files(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.file_lock.clone().lock_owned().await
     }
 
     /// Answers a request; the permission is checked already.
@@ -136,7 +151,7 @@ impl Secrets {
         }
         check_value_len(&secret.0)?;
         let item = encrypt(&owner.ext, &owner.source, name, origin, &secret.0, &key)?;
-        self.save_item(path, owner.source.clone(), name.to_owned(), item).await?;
+        self.save_item(path, owner, name.to_owned(), item).await?;
         Ok(Value::Bool(true))
     }
 
@@ -146,7 +161,7 @@ impl Secrets {
         let origin = optional_origin(params)?;
         let key = self.get_key(asker).await?;
         let item = encrypt(&owner.ext, &owner.source, name, origin, value, &key)?;
-        self.save_item(path, owner.source.clone(), name.to_owned(), item).await?;
+        self.save_item(path, owner, name.to_owned(), item).await?;
         Ok(Value::Null)
     }
 
@@ -205,8 +220,15 @@ impl Secrets {
         Ok(Value::String(plain))
     }
 
-    async fn save_item(&self, path: PathBuf, source: String, name: String, item: StoredItem) -> Result<(), String> {
-        self.with_file(move || {
+    async fn save_item(&self, path: PathBuf, owner: &Owner, name: String, item: StoredItem) -> Result<(), String> {
+        let guard = self.lock_files().await;
+        if let Some(core) = &self.installed
+            && !find_installed(core, &owner.ext).await.is_ok_and(|entry| entry.source == owner.source)
+        {
+            return Err(t!("Couldn't find the installed extension.").into());
+        }
+        let source = owner.source.clone();
+        Self::locked(guard, move || {
             let mut loaded = load_file(&path, &source)?;
             if !loaded.file.items.contains_key(&name) && loaded.file.items.len() >= MAX_ITEMS {
                 return Err(t!("Up to {max} passwords can be saved.", max = MAX_ITEMS));
@@ -248,7 +270,14 @@ impl Secrets {
         T: Send + 'static,
         F: FnOnce() -> Result<T, String> + Send + 'static,
     {
-        let guard = self.file_lock.clone().lock_owned().await;
+        Self::locked(self.lock_files().await, f).await
+    }
+
+    async fn locked<T, F>(guard: tokio::sync::OwnedMutexGuard<()>, f: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> Result<T, String> + Send + 'static,
+    {
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
             f()

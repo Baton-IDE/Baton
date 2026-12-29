@@ -149,7 +149,7 @@ pub fn switch(language: &Language, frame: &Entity<Frame>, window: &mut Window, c
 
 /// Asks whether to restart in this language, unless it is the one in use; only a yes changes the setting.
 pub fn ask(language: &Language, frame: &Entity<Frame>, window: &mut Window, cx: &mut App) {
-    if language.key == running() || frame.read(cx).asking {
+    if language.key == running() || frame.read(cx).asking || crate::windows::is_asking(cx) {
         return;
     }
     frame.update(cx, |frame, _| frame.asking = true);

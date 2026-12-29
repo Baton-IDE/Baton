@@ -199,14 +199,15 @@ fn moved_text(summary: &MigrateSummary) -> String {
     text
 }
 
-/// The folder whose guide matters to this conversation, and the folder that is open. A task works in a
+/// The folder whose guide matters to this conversation, and the folder its window shows. A task works in a
 /// copy of its own and is never in agent mode, so its folder isn't asked about.
 fn places(state: &AppState, key: &str) -> (Option<String>, Option<String>) {
+    let open = state.workspace_of(state.window_of_chat(key)).map(str::to_owned);
     let guide = match state.session(key) {
         Some(session) => session.parent.is_none().then(|| session.cwd.clone()),
-        None => state.workspace.clone(),
+        None => open.clone(),
     };
-    (guide, state.workspace.clone())
+    (guide, open)
 }
 
 pub struct FolderBanners {

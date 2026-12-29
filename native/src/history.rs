@@ -16,8 +16,8 @@ use std::{
 };
 
 use baton_bridge::{EditEntry, EditKind, LoadedHistory};
-use baton_model::{AppState, Changes, ChatItem, ItemChange, MergeState, Session, TaskInfo, ToolCallContent};
-use gpui::{AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
+use baton_model::{AppState, Changes, ChatItem, ItemChange, MergeState, Session, TaskInfo, ToolCallContent, WindowId};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 
 use crate::{
     chat_tool::relative_to,
@@ -386,7 +386,7 @@ impl SeenTask {
 }
 
 #[derive(Default)]
-struct FolderHistory {
+pub(crate) struct FolderHistory {
     entries: Vec<EditEntry>,
     /// Incremented whenever `entries` changes, so the view only redraws when needed.
     version: u64,
@@ -410,6 +410,9 @@ impl EventEmitter<Recorded> for History {}
 
 /// Per-folder edit history owned by [`crate::shell_frame::Frame`].
 pub struct History {
+    /// Set once, by the frame. Agents' edits are recorded by one window only: the one the store names for
+    /// their folder.
+    pub window: WindowId,
     store: Entity<Store>,
     code: Entity<Code>,
     /// False in `--demo` and offline frame tests: nothing is written to disk.
@@ -437,6 +440,7 @@ impl History {
             }),
         ];
         let mut this = Self {
+            window: WindowId::default(),
             store: store.clone(),
             code,
             persist,
@@ -545,6 +549,44 @@ impl History {
                 task.await;
             }
         }
+    }
+
+    pub(crate) fn has_folder(&self, folder: &str) -> bool {
+        self.folders.contains_key(folder)
+    }
+
+    pub(crate) fn folder_keys(&self) -> Vec<String> {
+        self.folders.keys().cloned().collect()
+    }
+
+    pub(crate) fn take_folder(&mut self, folder: &str) -> Option<FolderHistory> {
+        let mut data = self.folders.remove(folder)?;
+        data.save_task = None;
+        data.loading = false;
+        Some(data)
+    }
+
+    pub(crate) fn adopt_folder(&mut self, folder: String, mut data: FolderHistory, cx: &mut Context<Self>) {
+        if data.entries.is_empty() && data.pending_before_load.is_empty() && !data.loaded {
+            return;
+        }
+        data.save_task = None;
+        data.loading = false;
+        let dirty = data.dirty;
+        let loaded = data.loaded;
+        self.folders.insert(folder.clone(), data);
+        if dirty && loaded {
+            self.schedule_save(&folder, cx);
+        } else if !loaded && self.folder.as_deref() == Some(folder.as_str()) {
+            self.ensure_loaded(&folder, cx);
+        }
+        if self.folder.as_deref() == Some(folder.as_str()) {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn forget(&mut self, folder: &str) {
+        self.folders.remove(folder);
     }
 
     fn ensure_loaded(&mut self, folder: &str, cx: &mut Context<Self>) {
@@ -664,8 +706,24 @@ impl History {
         self.push(folder, entry, cx);
     }
 
+    /// While there are other windows, one of them may write the file of a folder that isn't shown here:
+    /// it is read again before the next entry.
+    fn forget_hidden(&mut self, cx: &App) {
+        if !self.persist || self.store.read(cx).state.windows().count() < 2 {
+            return;
+        }
+        let shown = self.folder.as_deref();
+        self.folders.retain(|folder, data| Some(folder.as_str()) == shown || data.dirty || data.loading);
+    }
+
+    /// Whether this window records what agents do in the folder.
+    fn records(&self, folder: &str, cx: &App) -> bool {
+        self.store.read(cx).state.window_for(folder) == self.window
+    }
+
     /// Sources 2, 3, and 4: react to `StoreEvent::Changed(changes)`.
     fn on_store_changed(&mut self, changes: &Changes, cx: &mut Context<Self>) {
+        self.forget_hidden(cx);
         if !changes.session_list_changed && changes.sessions.is_empty() {
             return;
         }
@@ -784,10 +842,14 @@ impl History {
 
         // Release borrow on `store` before mutating `self` / spawning tasks.
         for (folder, entry) in recorded {
-            self.push(&folder, entry, cx);
+            if self.records(&folder, cx) {
+                self.push(&folder, entry, cx);
+            }
         }
         for (key, turn) in ended_turns {
-            self.check_shell_changes(key, turn, cx);
+            if self.records(&turn.folder, cx) {
+                self.check_shell_changes(key, turn, cx);
+            }
         }
     }
 
@@ -1407,5 +1469,59 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(history.read_with(cx, |h, _| h.entries().len()), 1);
         assert!(!folder.0.join(".baton/edit-history.json").exists(), "demo mode must never write files");
+    }
+
+    #[gpui::test]
+    fn only_the_window_of_the_folder_records_and_reads_the_file_again(cx: &mut TestAppContext) {
+        let folders = ["a", "b"].map(|name| TempFolder::new(&format!("history-windows-{name}"), &[("x.rs", "")]));
+        let [a, b] = folders.each_ref().map(|folder| folder.path().to_owned());
+        let mut state = AppState::new();
+        state.apply(Action::WorkspaceAdd { path: a.clone() });
+        state.sessions = vec![crate::shell_demo::session("claude:1", &a, 1), crate::shell_demo::session("claude:2", &b, 1)];
+        let store = cx.new(|_| Store::offline(state));
+        let window = WindowId(1);
+        let open = |window: WindowId, folder: &str, cx: &mut TestAppContext| {
+            let code = cx.new(|_| Code::new(Work::inline()));
+            cx.new(|cx| {
+                let mut history = History::new(store.clone(), code, true, cx);
+                history.window = window;
+                history.set_folder(Some(folder.to_owned()), cx);
+                history
+            })
+        };
+        let first = open(WindowId(0), &a, cx);
+        // Knows both folders before there is another window.
+        first.update(cx, |history, cx| history.set_folder(Some(b.clone()), cx));
+        cx.run_until_parked();
+        first.update(cx, |history, cx| history.set_folder(Some(a.clone()), cx));
+        store.update(cx, |store, cx| store.apply(Action::WindowOpen { window, folder: Some(b.clone()) }, cx));
+        let second = open(window, &b, cx);
+        cx.run_until_parked();
+
+        let edit = |id: &str, cx: &mut TestAppContext| {
+            let key = format!("claude:{id}");
+            let update = json!({
+                "sessionUpdate": "tool_call", "toolCallId": format!("t{id}"), "title": "Edit", "kind": "edit", "status": "completed",
+                "content": [{ "type": "diff", "path": "x.rs", "oldText": "", "newText": "y\n" }],
+            });
+            let update = AgentUpdate { agent_id: "claude".into(), profile_id: "default".into(), session_id: id.into(), update };
+            store.update(cx, |store, cx| store.apply(Action::Busy { key, busy: true }, cx));
+            store.update(cx, |store, cx| store.apply(Action::Update(update), cx));
+            cx.executor().advance_clock(SAVE_DELAY * 2);
+            cx.run_until_parked();
+        };
+        edit("2", cx);
+        edit("1", cx);
+        let count = |history: &Entity<History>, folder: &str, cx: &TestAppContext| {
+            history.read_with(cx, |history, _| history.entries_of(folder).len())
+        };
+        assert_eq!([&first, &second].map(|h| (count(h, &a, cx), count(h, &b, cx))), [(1, 0), (0, 1)]);
+
+        // The other window's folder comes here later, with what was recorded there.
+        store.update(cx, |store, cx| store.apply(Action::WindowClose { window }, cx));
+        drop(second);
+        first.update(cx, |history, cx| history.set_folder(Some(b.clone()), cx));
+        cx.run_until_parked();
+        assert_eq!(count(&first, &b, cx), 1);
     }
 }

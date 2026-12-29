@@ -241,9 +241,15 @@ impl Backend {
         (self.lsp.clone(), self.lsp_events.clone())
     }
 
-    /// Extensions with code and what they ask for.
+    /// Extensions with code and what they ask for, of the first window.
     pub fn extensions(&self) -> (ExtBackend, ExtReceiver) {
         (self.ext.clone(), self.ext_events.clone())
+    }
+
+    /// Those of a further window: a manager of its own, with its own helper process, folder, events and limits.
+    /// What is on disk is shared. Call [`ExtBackend::close`] when the window closes.
+    pub fn extensions_for_window(&self) -> (ExtBackend, ExtReceiver) {
+        self.ext.another()
     }
 
     /// Files, search and Git.
@@ -253,7 +259,7 @@ impl Backend {
 
     /// What the settings change.
     pub fn admin(&self) -> Admin {
-        Admin { core: self.core.clone(), handle: self.handle.clone() }
+        Admin { core: self.core.clone(), handle: self.handle.clone(), extensions: self.ext.shared() }
     }
 
     /// List configured agents without refreshing `PATH`.
@@ -548,7 +554,7 @@ impl Backend {
                 let _ = tokio::join!(
                     tokio::time::timeout(STOP_AGENTS_TIMEOUT, hub.stop_all()),
                     lsp.shutdown(),
-                    ext.shutdown(),
+                    ext.shutdown_all(),
                 );
             });
             rt.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);

@@ -103,11 +103,12 @@ impl Title {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let frame = self.frame.read(cx);
         let state = &frame.store.read(cx).state;
+        let folder = frame.open_folder(cx);
         let shown = Shown {
-            folder: state.workspace.as_deref().map(|path| base_name(path).to_owned().into()),
+            folder: folder.map(|path| base_name(path).to_owned().into()),
             back: frame.tabs.can_step(true, state),
             forward: frame.tabs.can_step(false, state),
-            panel: state.workspace.as_ref().map(|_| frame.panel_open),
+            panel: folder.map(|_| frame.panel_open),
             side: frame.side.is_some(),
             chat: frame.is_beside(),
         };
@@ -183,7 +184,7 @@ impl Render for Title {
             .child(div().min_w_0().truncate().child(label));
         let frame = self.frame.clone();
         let search = search.on_click(move |_, window, cx| {
-            if frame.read(cx).store.read(cx).state.workspace.is_none() {
+            if frame.read(cx).open_folder(cx).is_none() {
                 return frame.update(cx, Frame::pick_folder);
             }
             let frame = frame.clone();

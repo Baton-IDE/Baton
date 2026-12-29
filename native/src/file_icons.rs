@@ -615,6 +615,7 @@ fn refresh(cx: &mut App) {
         icons.loaded = None;
         icons.active = None;
         icons.error = None;
+        cx.refresh_windows();
         return;
     };
 
@@ -635,6 +636,7 @@ fn refresh(cx: &mut App) {
         icons.loaded = Some(stamp);
         icons.active = Some(pack);
         icons.error = None;
+        cx.refresh_windows();
         return;
     }
 
@@ -672,6 +674,7 @@ fn refresh(cx: &mut App) {
                     icons.error = Some(t!("Couldn't load the file icons: {error}", error));
                 }
             }
+            cx.refresh_windows();
         });
     })
     .detach();

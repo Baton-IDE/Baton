@@ -64,22 +64,36 @@ struct ImportDialog {
     search: Option<Task<()>>,
 }
 
-/// The dialog that is open, or whose import is still running.
-struct Current(WeakEntity<ImportDialog>);
+/// The dialog that is open (with its window), or whose import is still running.
+struct Current(AnyWindowHandle, WeakEntity<ImportDialog>);
 
 impl Global for Current {}
 
 /// Opens the dialog, unless a dialog is open already. An import that is under way is shown again.
+/// If the dialog is already open in another window, brings that window forward instead.
 pub fn open(frame: &Entity<Frame>, window: &mut Window, cx: &mut App) {
+    let this_window = window.window_handle();
+    if let Some((owner, view)) = cx.try_global::<Current>().and_then(|c| Some((c.0, c.1.upgrade()?)))
+        && view.read(cx).dialog.is_some()
+    {
+        if owner != this_window {
+            let _ = owner.update(cx, |_, other, _| other.activate_window());
+        }
+        return;
+    }
     if window.has_active_dialog(cx) {
         return;
     }
-    let running = cx.try_global::<Current>().and_then(|current| current.0.upgrade());
+    let running = cx.try_global::<Current>().and_then(|current| current.1.upgrade());
     let view = match running.filter(|view| matches!(view.read(cx).stage, Stage::Copying)) {
-        Some(view) => view,
+        Some(view) => {
+            view.update(cx, |view, _| view.frame = frame.clone());
+            cx.set_global(Current(this_window, view.downgrade()));
+            view
+        }
         None => {
             let view = cx.new(|cx| ImportDialog::new(frame.clone(), cx));
-            cx.set_global(Current(view.downgrade()));
+            cx.set_global(Current(this_window, view.downgrade()));
             view.update(cx, |view, cx| view.find(window, cx));
             view
         }
@@ -306,8 +320,8 @@ impl ImportDialog {
 
     fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folders = self.chosen();
+        let shown = crate::windows::all_open_keys(&self.frame, cx);
         let frame = self.frame.read(cx);
-        let shown = frame.tabs.open_keys().cloned().collect();
         let work = frame.store.clone().update(cx, |store, cx| store.import_chats(folders, shown, cx));
         self.enter(Stage::Copying, window, cx);
         // Goes on without the dialog, which finds it again through this entity.

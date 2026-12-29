@@ -52,6 +52,8 @@ pub struct Composer {
     /// The highlighted command of the `/` menu, and whether it was closed for the text as it is.
     command: usize,
     commands_closed: bool,
+    /// The conversation's folder, also once the conversation is gone.
+    folder: String,
     docked: bool,
     other_work: Entity<OtherWork>,
     pickers: Entity<ComposerPickers>,
@@ -182,7 +184,10 @@ impl Composer {
             cx.notify();
         });
         let asked = cx.observe_global_in::<AttachRequests>(window, Self::take_requests);
+        let session = store.read(cx).state.session(&key);
+        let (folder, draft) = session.map(|s| (s.cwd.clone(), s.draft)).unwrap_or_default();
         let mut this = Self {
+            folder,
             other_work: cx.new(|cx| OtherWork::new(store.clone(), key.clone(), cx)),
             pickers: cx.new(|cx| ComposerPickers::new(store.clone(), key.clone(), window, cx)),
             store,
@@ -196,8 +201,8 @@ impl Composer {
             docked: false,
             _subscriptions: [typed, changed, asked],
         };
-        if this.session(cx).is_some_and(|s| s.draft)
-            && let Some((text, attachments)) = this.store.update(cx, |store, _| store.take_unsent())
+        if draft
+            && let Some((text, attachments)) = this.store.update(cx, |store, _| store.take_unsent(&this.folder))
         {
             // Unlike `set_value` this leaves the cursor at the end.
             this.input.update(cx, |input, cx| input.insert(text, window, cx));
@@ -220,7 +225,10 @@ impl Composer {
         let waiting = cx
             .try_global::<AttachRequests>()
             .is_some_and(|requests| !requests.paths.is_empty() || !requests.texts.is_empty());
-        if waiting && self.store.read(cx).state.active_key.as_deref() == Some(self.key.as_str()) {
+        // The request comes from the window the user is in.
+        let state = &self.store.read(cx).state;
+        let shown_in = state.window_of_chat(&self.key);
+        if waiting && shown_in == state.focused() && state.active_of(shown_in) == Some(&self.key) {
             let (paths, texts) = {
                 let requests = cx.default_global::<AttachRequests>();
                 (std::mem::take(&mut requests.paths), std::mem::take(&mut requests.texts))
@@ -262,11 +270,13 @@ impl Composer {
             self.pickers = cx.new(|cx| ComposerPickers::new(self.store.clone(), key.clone(), window, cx));
             self.key = key;
         }
-        if self.session(cx).is_none() && self.store.read(cx).connecting.is_some() && self.has_draft(cx) {
+        if let Some(session) = self.session(cx) {
+            self.folder = session.cwd.clone();
+        } else if self.store.read(cx).connecting_in(Some(&self.folder)).is_some() && self.has_draft(cx) {
             let text = self.input.read(cx).value().to_string();
             let attachments = std::mem::take(&mut self.attachments);
             self.input.update(cx, |input, cx| input.set_value("", window, cx));
-            self.store.update(cx, |store, _| store.keep_unsent(text, attachments));
+            self.store.update(cx, |store, _| store.keep_unsent(self.folder.clone(), text, attachments));
         }
         self.update_placeholder(window, cx);
     }

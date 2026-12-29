@@ -294,8 +294,8 @@ fn the_folder_opens_when_its_chat_is_gone_unless_the_user_went_on(cx: &mut TestA
         let store = open_store(&api, None, cx);
         store.update(cx, |store, cx| {
             let folder = store.state.workspace.clone().unwrap();
-            store.open_workspace(other.clone(), cx);
-            store.select_workspace(folder, cx);
+            store.open_workspace(baton_model::WindowId(0), other.clone(), cx);
+            store.select_workspace(baton_model::WindowId(0), folder, cx);
         });
         cx.run_until_parked();
         let (app, cx) = App::new(api, store, cx);
@@ -304,7 +304,7 @@ fn the_folder_opens_when_its_chat_is_gone_unless_the_user_went_on(cx: &mut TestA
         let mine = app.api.folder();
         app.move_in(cx);
         if goes_on {
-            app.store.update(cx, |store, cx| store.new_chat(None, cx));
+            app.store.update(cx, |store, cx| store.new_chat(&mine, None, cx));
         }
         app.find(found(vec![counted("/a", 0, 0, 0)]), cx);
         let folder = app.store.read_with(cx, |store, _| store.state.workspace.clone());

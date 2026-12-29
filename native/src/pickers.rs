@@ -179,8 +179,9 @@ fn agent_menu(state: &AppState, session: &Session) -> Vec<(String, Vec<Account>)
 }
 
 /// Opens the unused conversation again with another agent, account or launch option.
-fn reopen(store: &Entity<Store>, agent: &str, launch: &Launch, cx: &mut App) {
-    store.update(cx, |store, cx| store.new_chat_with(Some(agent.to_owned()), launch.clone(), cx));
+fn reopen(store: &Entity<Store>, key: &str, agent: &str, launch: &Launch, cx: &mut App) {
+    let Some(folder) = store.read(cx).state.session(key).map(|s| s.cwd.clone()) else { return };
+    store.update(cx, |store, cx| store.new_chat_with(&folder, Some(agent.to_owned()), launch.clone(), cx));
 }
 
 type Pick = std::rc::Rc<dyn Fn(Value, &mut App)>;
@@ -275,7 +276,7 @@ impl ComposerPickers {
         if !session.draft {
             return trigger.into_any_element();
         }
-        let (store, launch) = (self.store.clone(), session.launch.clone());
+        let (store, key, launch) = (self.store.clone(), self.key.clone(), session.launch.clone());
         let (parts, current) = (std::rc::Rc::new(agent_menu(state, session)), session.agent_id.clone());
         popover("composer-agent-menu", false, trigger.child(icon(IconName::ChevronDown, 14.)), move |_, cx| {
             let parts = parts.iter().enumerate().map(|(p, (title, accounts))| {
@@ -288,10 +289,11 @@ impl ComposerPickers {
                         // The other options of an agent stay when only its account changes.
                         let mut launch = if account.agent == current { launch.clone() } else { Launch::new() };
                         launch.insert("profile".into(), account.profile.clone());
-                        let (store, agent, selected) = (store.clone(), account.agent.clone(), account.selected);
+                        let (store, key) = (store.clone(), key.clone());
+                        let (agent, selected) = (account.agent.clone(), account.selected);
                         item.build(cx, move |_, cx| {
                             if !selected {
-                                reopen(&store, &agent, &launch, cx);
+                                reopen(&store, &key, &agent, &launch, cx);
                             }
                         })
                     })
@@ -318,7 +320,8 @@ impl ComposerPickers {
         if !session.draft {
             return div().id(SharedString::from(format!("launch-{}", opt.id))).child(trigger).into_any_element();
         }
-        let (store, opt, agent, launch) = (self.store.clone(), opt.clone(), agent.id.clone(), session.launch.clone());
+        let (store, key) = (self.store.clone(), self.key.clone());
+        let (opt, agent, launch) = (opt.clone(), agent.id.clone(), session.launch.clone());
         let id = SharedString::from(format!("launch-{}", opt.id));
         popover(id, false, trigger.child(icon(IconName::ChevronDown, 14.)), move |_, cx| {
             let items: Vec<_> = opt
@@ -329,11 +332,11 @@ impl ComposerPickers {
                     let selected = choice.value == value;
                     let mut launch = launch.clone();
                     launch.insert(opt.id.clone(), choice.value.clone());
-                    let (store, agent) = (store.clone(), agent.clone());
+                    let (store, key, agent) = (store.clone(), key.clone(), agent.clone());
                     let item = Item::new(("launch", i), &choice.name, selected).description(choice.description.clone());
                     item.build(cx, move |_, cx| {
                         if !selected {
-                            reopen(&store, &agent, &launch, cx);
+                            reopen(&store, &key, &agent, &launch, cx);
                         }
                     })
                 })

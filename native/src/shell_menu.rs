@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use baton_model::{AppState, installed_agents};
+use baton_model::{AppState, WindowId, installed_agents};
 use gpui::{prelude::*, *};
 use gpui_component::{
     Icon, Selectable, WindowExt as _,
@@ -28,7 +28,7 @@ use crate::{
 };
 
 actions!(baton_shell, [
-    NewChat, OpenFolder, ClearRecentFolders, CloseTab, GoBack, GoForward, TogglePanel, ToggleSide,
+    NewChat, NewWindow, OpenFolder, ClearRecentFolders, CloseTab, GoBack, GoForward, TogglePanel, ToggleSide,
     ShowFiles, ShowSearch, ShowGit, ShowExtensions, QuickOpen, OpenCommands, SearchChats, OpenAppearance, OpenTerminal,
     OpenGitHub, CheckUpdate, ShowProblems, GoToSymbol, SearchSymbols, ManageRunCommands, Quit
 ]);
@@ -166,12 +166,20 @@ pub fn side_label(view: &SideView) -> &'static str {
     }
 }
 
-/// Runs something on the window once the key press or menu that asked for it is done with it.
+/// Runs something on the current window once the key press or menu that asked for it is done with it.
 fn in_window(cx: &mut App, run: impl FnOnce(&mut Window, &mut App) + 'static) {
-    let Some(window) = cx.windows().first().copied() else { return };
+    let window = crate::windows::current(cx)
+        .and_then(|(handle, _, _)| handle)
+        .or_else(|| cx.active_window())
+        .or_else(|| cx.windows().first().copied());
+    let Some(window) = window else { return };
     cx.defer(move |cx| {
         let _ = window.update(cx, |_, window, cx| run(window, cx));
     });
+}
+
+fn target_frame(fallback: &WeakEntity<Frame>, cx: &App) -> Option<Entity<Frame>> {
+    crate::windows::current(cx).map(|(_, frame, _)| frame).or_else(|| fallback.upgrade())
 }
 
 /// Registers the shortcuts, what they do, and the application menus.
@@ -184,10 +192,15 @@ pub fn install_with(frame: &Entity<Frame>, in_window_menu_bar: bool, cx: &mut Ap
     fn on<A: Action>(frame: &Entity<Frame>, cx: &mut App, run: fn(&mut Frame, &mut Context<Frame>)) {
         let frame = frame.downgrade();
         cx.on_action(move |_: &A, cx| {
-            let _ = frame.update(cx, run);
+            if let Some(frame) = target_frame(&frame, cx) {
+                frame.update(cx, run);
+            }
         });
     }
     on::<NewChat>(frame, cx, |frame, cx| frame.new_chat(None, cx));
+    cx.on_action(|_: &NewWindow, cx| {
+        crate::windows::open(None, cx);
+    });
     on::<OpenFolder>(frame, cx, Frame::pick_folder);
     on::<ClearRecentFolders>(frame, cx, Frame::clear_recent_folders);
     on::<CloseTab>(frame, cx, Frame::close_shown);
@@ -205,13 +218,15 @@ pub fn install_with(frame: &Entity<Frame>, in_window_menu_bar: bool, cx: &mut Ap
     on::<CheckUpdate>(frame, cx, |frame, cx| frame.updates.update(cx, |updates, cx| updates.check(true, cx)));
     let recent_frame = frame.downgrade();
     cx.on_action(move |action: &OpenRecentFolder, cx| {
-        let _ = recent_frame.update(cx, |frame, cx| frame.open_recent_folder(action.path.clone(), cx));
+        if let Some(frame) = target_frame(&recent_frame, cx) {
+            frame.update(cx, |frame, cx| frame.open_recent_folder(action.path.clone(), cx));
+        }
     });
     cx.on_action(|_: &OpenGitHub, cx| cx.open_url(crate::about::REPO_URL));
     fn on_settings<A: Action>(frame: &Entity<Frame>, tab: SettingsTab, cx: &mut App) {
         let frame = frame.downgrade();
         cx.on_action(move |_: &A, cx| {
-            let Some(frame) = frame.upgrade() else { return };
+            let Some(frame) = target_frame(&frame, cx) else { return };
             in_window(cx, move |window, cx| settings::open(&frame, tab, window, cx));
         });
     }
@@ -220,14 +235,14 @@ pub fn install_with(frame: &Entity<Frame>, in_window_menu_bar: bool, cx: &mut Ap
     on_settings::<OpenAbout>(frame, SettingsTab::About, cx);
     let importing = frame.downgrade();
     cx.on_action(move |_: &OpenImport, cx| {
-        let Some(frame) = importing.upgrade() else { return };
+        let Some(frame) = target_frame(&importing, cx) else { return };
         in_window(cx, move |window, cx| import_dialog::open(&frame, window, cx));
     });
     /// Opens the quick-open box with this typed.
     fn on_box<A: Action>(frame: &Entity<Frame>, start: &'static str, cx: &mut App) {
         let frame = frame.downgrade();
         cx.on_action(move |_: &A, cx| {
-            let Some(frame) = frame.upgrade() else { return };
+            let Some(frame) = target_frame(&frame, cx) else { return };
             in_window(cx, move |window, cx| quick_open::open(&frame, start, window, cx));
         });
     }
@@ -237,19 +252,29 @@ pub fn install_with(frame: &Entity<Frame>, in_window_menu_bar: bool, cx: &mut Ap
     on_box::<GoToSymbol>(frame, "@", cx);
     on_box::<SearchSymbols>(frame, "%", cx);
     let quitting = frame.downgrade();
-    cx.on_action(move |_: &Quit, cx| match quitting.upgrade() {
-        Some(frame) if !unsaved(&frame, None, cx).is_empty() => in_window(cx, move |window, cx| {
+    cx.on_action(move |_: &Quit, cx| {
+        let Some(frame) = target_frame(&quitting, cx) else {
+            return crate::windows::quit_now(cx);
+        };
+        let names = unsaved_all(&frame, cx);
+        if names.is_empty() {
+            return crate::windows::quit_now(cx);
+        }
+        in_window(cx, move |window, cx| {
             window.activate_window();
-            may_discard(&frame, None, window, cx, |cx| cx.quit());
-        }),
-        _ => cx.quit(),
+            confirm_discard(&frame, &names, window, cx, crate::windows::quit_now);
+        });
     });
 
     // `KeyBinding::new` doesn't know `secondary-`, so the modifier is chosen here.
-    let [new, open, close, panel, quit] =
-        if MAC { ["cmd-n", "cmd-o", "cmd-w", "cmd-j", "cmd-q"] } else { ["ctrl-n", "ctrl-o", "ctrl-w", "ctrl-j", "ctrl-q"] };
+    let [new, new_window, open, close, panel, quit] = if MAC {
+        ["cmd-n", "cmd-shift-n", "cmd-o", "cmd-w", "cmd-j", "cmd-q"]
+    } else {
+        ["ctrl-n", "ctrl-shift-n", "ctrl-o", "ctrl-w", "ctrl-j", "ctrl-q"]
+    };
     cx.bind_keys([
         KeyBinding::new(new, NewChat, None),
+        KeyBinding::new(new_window, NewWindow, None),
         KeyBinding::new(open, OpenFolder, None),
         KeyBinding::new(close, CloseTab, None),
         KeyBinding::new(panel, TogglePanel, None),
@@ -293,7 +318,7 @@ pub fn install_with(frame: &Entity<Frame>, in_window_menu_bar: bool, cx: &mut Ap
 }
 
 /// A folder's name, with its parent if another folder has the same name.
-fn folder_label(path: &str, state: &AppState) -> String {
+fn folder_label(path: &str, state: &AppState, window: WindowId) -> String {
     let name = base_name(path);
     let twin = state.workspaces.iter().any(|other| other != path && base_name(other) == name);
     let parent = path.trim_end_matches(['/', '\\']).strip_suffix(name).map(base_name).filter(|p| twin && !p.is_empty());
@@ -302,6 +327,9 @@ fn folder_label(path: &str, state: &AppState) -> String {
         label += t!(" · folder not found");
     } else if folder_waits(path, state) {
         label += t!(" · waiting for you");
+    }
+    if state.window_of(path).is_some_and(|owner| owner != window) {
+        label += t!(" · other window");
     }
     label
 }
@@ -337,12 +365,67 @@ fn recent_submenu(
     })
 }
 
+fn new_window_submenu(
+    frame: &Entity<Frame>,
+    other_folders: Vec<(String, String)>,
+    recent_only: Vec<RecentFolder>,
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    if other_folders.is_empty() && recent_only.is_empty() {
+        return menu.item(PopupMenuItem::new(t!("Open in new window")).disabled(true));
+    }
+    let frame = frame.clone();
+    menu.submenu(t!("Open in new window"), window, cx, move |menu, _, _| {
+        let menu = other_folders.iter().fold(menu.max_w(px(480.)), |menu, (path, label)| {
+            let path = path.clone();
+            menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _, cx| {
+                crate::windows::open(Some(path.clone()), cx);
+            }))
+        });
+        let menu = if !other_folders.is_empty() && !recent_only.is_empty() { menu.separator() } else { menu };
+        recent_only.iter().fold(menu, |menu, entry| {
+            let (frame, path) = (frame.clone(), entry.path.clone());
+            menu.item(PopupMenuItem::new(entry.label.clone()).on_click(move |_, _, cx| {
+                crate::windows::open_recent(path.clone(), &frame, cx);
+            }))
+        })
+    })
+}
+
 /// Switch, open or remove folders.
 pub fn folder_menu(frame: &Entity<Frame>, menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    let this_window = frame.read(cx).window;
     let state = &frame.read(cx).store.read(cx).state;
-    let current = state.workspace.clone();
-    let folders: Vec<_> = state.workspaces.iter().map(|path| (path.clone(), folder_label(path, state))).collect();
+    let current = frame.read(cx).open_folder(cx).map(str::to_owned);
+    let folders: Vec<_> = state
+        .workspaces
+        .iter()
+        .map(|path| (path.clone(), folder_label(path, state, this_window)))
+        .collect();
     let recent = recent_folders::items(current.as_deref(), cx);
+    let shown_folders: Vec<&str> = state.windows().filter_map(|w| state.workspace_of(w)).collect();
+    let other_free: Vec<(String, String)> = state
+        .workspaces
+        .iter()
+        .filter(|path| state.window_of(path).is_none())
+        .map(|path| (path.clone(), folder_label(path, state, this_window)))
+        .collect();
+    let recent_for_new_paths: Vec<String> = recent_folders::read(cx)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|path| {
+            !shown_folders.iter().any(|shown| recent_folders::same_folder(shown, path))
+                && !other_free.iter().any(|(ws, _)| recent_folders::same_folder(ws, path))
+        })
+        .collect();
+    let recent_for_new_labels = recent_folders::folder_labels(&recent_for_new_paths);
+    let recent_for_new: Vec<RecentFolder> = recent_for_new_paths
+        .into_iter()
+        .zip(recent_for_new_labels)
+        .map(|(path, label)| RecentFolder { path, label })
+        .collect();
     let menu = folders.iter().fold(menu.max_w(px(480.)).scrollable(folders.len() > 12), |menu, (path, label)| {
         let (frame, path) = (frame.clone(), path.clone());
         let checked = current.as_ref() == Some(&path);
@@ -355,9 +438,11 @@ pub fn folder_menu(frame: &Entity<Frame>, menu: PopupMenu, window: &mut Window, 
         .icon(IconName::FolderPlus)
         .on_click(move |_, _, cx| opening.update(cx, Frame::pick_folder));
     if folders.is_empty() {
-        return recent_submenu(frame, recent, menu.item(open), window, cx);
+        let menu = new_window_submenu(frame, other_free, recent_for_new, menu.item(open), window, cx);
+        return recent_submenu(frame, recent, menu, window, cx);
     }
-    let menu = recent_submenu(frame, recent, menu.separator().item(open), window, cx);
+    let menu = new_window_submenu(frame, other_free, recent_for_new, menu.separator().item(open), window, cx);
+    let menu = recent_submenu(frame, recent, menu, window, cx);
     let frame = frame.clone();
     menu.submenu(t!("Remove from list"), window, cx, move |menu, _, _| {
         let note = t!("Chats stay in the folder's .baton");
@@ -366,7 +451,12 @@ pub fn folder_menu(frame: &Entity<Frame>, menu: PopupMenu, window: &mut Window, 
             menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, window, cx| {
                 let (removing, removed) = (frame.clone(), path.clone());
                 let remove = move |cx: &mut App| removing.update(cx, |frame, cx| frame.remove_folder(removed.clone(), cx));
-                if may_discard(&frame, Some(&path), window, cx, remove.clone()) {
+                let names = if cx.has_global::<crate::windows::Windows>() {
+                    crate::windows::unsaved_in_folder(&path, cx)
+                } else {
+                    unsaved(&frame, Some(&path), cx)
+                };
+                if confirm_discard(&frame, &names, window, cx, remove.clone()) {
                     remove(cx);
                 }
             }))
@@ -389,10 +479,19 @@ pub fn agent_menu(frame: &Entity<Frame>, menu: PopupMenu, cx: &App) -> PopupMenu
 }
 
 /// The names of the files with unsaved changes, in one folder or in all.
-fn unsaved(frame: &Entity<Frame>, folder: Option<&str>, cx: &App) -> Vec<String> {
+pub(crate) fn unsaved(frame: &Entity<Frame>, folder: Option<&str>, cx: &App) -> Vec<String> {
     let code = frame.read(cx).code.read(cx);
     let lost = code.all().filter(|(path, open)| open.dirty && folder.is_none_or(|folder| folder == *path));
     lost.map(|(_, open)| base_name(&open.doc.path).to_owned()).collect()
+}
+
+/// Unsaved file names across all open windows (or `frame` when [`crate::windows::Windows`] isn't installed).
+pub(crate) fn unsaved_all(frame: &Entity<Frame>, cx: &App) -> Vec<String> {
+    if cx.has_global::<crate::windows::Windows>() {
+        crate::windows::unsaved_all(cx)
+    } else {
+        unsaved(frame, None, cx)
+    }
 }
 
 fn unsaved_message(names: &[String]) -> Option<String> {
@@ -404,9 +503,9 @@ fn unsaved_message(names: &[String]) -> Option<String> {
     (!names.is_empty()).then(|| t!("Your changes to {names} will be lost.", names = listed))
 }
 
-/// What closing would lose, if anything.
-pub fn unsaved_note(frame: &Entity<Frame>, folder: Option<&str>, cx: &App) -> Option<String> {
-    unsaved_message(&unsaved(frame, folder, cx))
+/// What closing all windows (quit / restart) would lose, if anything.
+pub fn unsaved_note_all(frame: &Entity<Frame>, cx: &App) -> Option<String> {
+    unsaved_message(&unsaved_all(frame, cx))
 }
 
 /// Asks before discarding `names`, unless none are unsaved or another dialog is already open.
@@ -418,7 +517,7 @@ pub fn confirm_discard(
     then: impl Fn(&mut App) + 'static,
 ) -> bool {
     let Some(message) = unsaved_message(names) else { return true };
-    if frame.read(cx).asking {
+    if frame.read(cx).asking || crate::windows::is_asking(cx) {
         return false;
     }
     frame.update(cx, |frame, _| frame.asking = true);
@@ -657,13 +756,14 @@ mod tests {
     #[test]
     fn folders_with_the_same_name_show_their_parent() {
         let mut state = sample();
-        assert_eq!(folder_label("/example/baton", &state), "baton · waiting for you");
+        assert_eq!(folder_label("/example/baton", &state, WindowId(0)), "baton · waiting for you");
         state.permissions.clear();
         state.workspaces.push("/다른 곳/baton".into());
-        assert_eq!(folder_label("/example/baton", &state), "baton — example");
-        assert_eq!(folder_label("/다른 곳/baton", &state), "baton — 다른 곳");
+        assert_eq!(folder_label("/example/baton", &state, WindowId(0)), "baton — example");
+        assert_eq!(folder_label("/다른 곳/baton", &state, WindowId(0)), "baton — 다른 곳");
         state.missing.push("/example/website".into());
-        assert_eq!(folder_label("/example/website", &state), "website · folder not found");
+        assert_eq!(folder_label("/example/website", &state, WindowId(0)), "website · folder not found");
+        assert_eq!(folder_label("/example/baton", &state, WindowId(1)), "baton — example · other window");
     }
 
     #[test]

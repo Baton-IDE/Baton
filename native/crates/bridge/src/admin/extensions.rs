@@ -62,7 +62,12 @@ impl Admin {
     }
 
     pub fn uninstall_extension(&self, id: String) -> impl Future<Output = Result<(), String>> + Send + use<> {
-        self.run(|stopped| stopped, |core| async move { extensions::ext_uninstall(&core, id).await.map_err(|e| e.message) })
+        let shared = self.extensions.clone();
+        self.run(|stopped| stopped, |core| async move {
+            // One that still runs in a window would save its passwords again after they were deleted.
+            let _no_saving = shared.lock_secrets().await;
+            extensions::ext_uninstall(&core, id).await.map_err(|e| e.message)
+        })
     }
 
     pub fn enable_extension(&self, id: String, enabled: bool) -> impl Future<Output = Result<(), String>> + Send + use<> {
@@ -88,10 +93,12 @@ impl Admin {
 
     /// Asks again before requests to `origin`, which was always allowed. One that runs has to be restarted.
     pub fn forget_origin(&self, id: String, origin: String) -> impl Future<Output = Result<(), String>> + Send + use<> {
-        self.run(
-            |stopped| stopped,
-            move |core| async move { extensions::ext_set_origin(&core, id, origin, None).await.map_err(|e| e.message) },
-        )
+        let shared = self.extensions.clone();
+        self.run(|stopped| stopped, move |core| async move {
+            extensions::ext_set_origin(&core, id.clone(), origin.clone(), None).await.map_err(|e| e.message)?;
+            shared.forget_origin(&id, &origin);
+            Ok(())
+        })
     }
 
     /// Reads one UTF-8 file from an installed extension (capped by core at 1 MB).

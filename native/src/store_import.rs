@@ -60,7 +60,9 @@ impl Store {
         cx.notify();
         let mut open = shown;
         open.extend(self.state.sessions.iter().filter(|s| s.in_use()).map(|s| s.key.clone()));
-        open.extend(self.state.active_key.iter().chain(&self.visible_chats).chain(&self.attaching).cloned());
+        let active = self.state.windows().filter_map(|window| self.state.active_of(window));
+        open.extend(active.map(str::to_owned));
+        open.extend(self.visible_chats.values().flatten().chain(&self.attaching).cloned());
         // These go on here under another key; a second copy under the old one couldn't be opened.
         open.extend(self.renamed.keys().cloned());
         // The import compares files, so they must be up to date.
@@ -139,7 +141,9 @@ impl Store {
             }
         }
 
-        let selected = self.state.workspace.clone().or_else(|| folders.first().cloned());
+        // Each folder would be selected when it is added, unless another window shows it.
+        let free = |path: &&String| self.state.window_of(path).is_none();
+        let selected = self.state.workspace.clone().or_else(|| folders.iter().find(free).cloned());
         let mut changes = Changes::default();
         for path in folders {
             changes.merge(self.state.apply(Action::WorkspaceAdd { path }));
@@ -152,7 +156,10 @@ impl Store {
         if let Some(paths) = missing {
             changes.merge(self.state.apply(Action::Missing { paths }));
         }
-        if let Some(key) = activate.filter(|key| self.state.session(key).is_some() && !self.is_composing()) {
+        let can_show = |key: &String| {
+            self.state.session(key).is_some() && !self.is_composing(self.state.window_of_chat(key))
+        };
+        if let Some(key) = activate.filter(can_show) {
             changes.merge(self.state.apply(Action::Activate { key: Some(key) }));
         }
         self.saver.release();
