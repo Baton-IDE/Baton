@@ -744,6 +744,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
+ "image",
  "libc",
  "rust-i18n",
  "serde",

@@ -3,12 +3,13 @@
 use std::{
     collections::HashMap,
     rc::Rc,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use baton_model::{
-    Attachment, Changes, ChatItem, is_delivered_tag, ItemChange, NoticeTone, Session, TaskInfo, Turn,
-    group_turns, regroup_from, session_key,
+    Attachment, Changes, ChatItem, is_delivered_tag, is_generated_image, ItemChange, Kept, NoticeTone, Session,
+    TaskInfo, Turn, group_turns, regroup_from, session_key,
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -28,9 +29,13 @@ use crate::{
     chat_banners::ChatBanners,
     folder_banners::FolderBanners,
     chat_heights::{ChatHeights, Jump, RowContext},
+    chat_links::{self, ChatMarkdownHooks, ImagePending, LocalImageKey, OpenFile, MAX_IMAGE_HEIGHT},
     chat_rows::{Row, difference, tasks_by_turn, turn_rows},
-    chat_tool::{Details, ToolHost, chevron, details, duration_label, first_line, has_details, render_plan_entries, tool_row},
-    code::Doc,
+    chat_tool::{
+        Details, ToolHost, ToolImage, chevron, details, duration_label, has_details, render_image,
+        render_plan_entries, thought_line, tool_images, tool_row,
+    },
+    code::{Doc, Place},
     composer::{Composer, DROP_AREA, Sent},
     pending::PendingCards,
     store::{Store, StoreEvent},
@@ -49,14 +54,16 @@ struct Markdown {
     len: usize,
 }
 
+type CachedImages = Rc<Vec<(Option<ToolImage>, SharedString)>>;
+
 /// How long a message is highlighted after the search went to it.
 const FLASH: Duration = Duration::from_millis(1600);
 
 /// Between two rounds of reading a long conversation for its scrollbar.
 const ESTIMATE_PAUSE: Duration = Duration::from_millis(4);
 
-/// A file of a task or tool call was clicked.
-pub struct OpenDiff(pub Doc);
+/// A file of a task, tool call, or chat link was clicked.
+pub struct OpenDiff(pub Doc, pub Option<Place>);
 
 impl EventEmitter<OpenDiff> for ChatPane {}
 
@@ -134,6 +141,8 @@ pub struct ChatPane {
     open_items: HashMap<usize, bool>,
     /// Contents of expanded tool calls by item, and how often "Show more" was pressed.
     details: HashMap<usize, Rc<Details>>,
+    /// Decoded generated images shown in folded turns, by item.
+    images: HashMap<usize, CachedImages>,
     levels: HashMap<usize, usize>,
     /// The ids of the tasks under each turn, and the cards showing them by turn key. A card is kept
     /// so what the user opened in it survives scrolling.
@@ -146,6 +155,8 @@ pub struct ChatPane {
     /// Items the list laid out before their text was parsed. It would go by that height once they are
     /// out of view.
     unparsed: HashMap<usize, Subscription>,
+    /// Local images that were still loading when a row was rendered, by item index.
+    pending_images: HashMap<usize, (Vec<LocalImageKey>, Option<Subscription>)>,
     pub(crate) composer: Entity<Composer>,
     /// Shown in the narrow card beside a document.
     docked: bool,
@@ -221,6 +232,7 @@ impl ChatPane {
             heights: ChatHeights::new(),
             estimating: None,
             unparsed: HashMap::new(),
+            pending_images: HashMap::new(),
             store,
             key,
             turns: Vec::new(),
@@ -231,6 +243,7 @@ impl ChatPane {
             open_turns: HashMap::new(),
             open_items: HashMap::new(),
             details: HashMap::new(),
+            images: HashMap::new(),
             levels: HashMap::new(),
             turn_tasks: Vec::new(),
             cards: HashMap::new(),
@@ -343,19 +356,30 @@ impl ChatPane {
         let Some(session) = store.read(cx).state.session(&self.key) else { return };
         let running = session.busy;
         let count = session.items.len();
-        let delivered_tool_update = match change {
-            ItemChange::One(ix) if matches!(session.items.get(ix), Some(ChatItem::Tool { .. })) => {
+        let regroup_one = match change {
+            ItemChange::One(ix) => session.items.get(ix).is_some_and(|item| {
                 let turn = self.turns.partition_point(|turn| turn.end <= ix);
-                self.turns.get(turn).is_some_and(|turn| {
-                    matches!(turn.user_item(&session.items), Some(ChatItem::User { tag: Some(tag), .. }) if is_delivered_tag(tag))
+                self.turns.get(turn).is_some_and(|turn| match item {
+                    ChatItem::Tool { .. } => {
+                        let delivered = matches!(
+                            turn.user_item(&session.items),
+                            Some(ChatItem::User { tag: Some(tag), .. }) if is_delivered_tag(tag)
+                        );
+                        delivered || (is_generated_image(item) != turn.kept.contains(&Kept::Image(ix)))
+                    }
+                    ChatItem::Assistant { text, .. } if turn.answer != Some(ix) && turn.process.contains(&ix) => {
+                        !text.trim().is_empty() != turn.kept.contains(&Kept::Text(ix))
+                    }
+                    _ => false,
                 })
-            }
+            }),
             _ => false,
         };
         let from = match change {
             // The common case while streaming: one item grew, the rows stay as they are.
-            ItemChange::One(ix) if count == self.items && running == self.running && !delivered_tool_update => {
+            ItemChange::One(ix) if count == self.items && running == self.running && !regroup_one => {
                 self.details.remove(&ix);
+                self.images.remove(&ix);
                 if let Some(row) = self.rows.iter().rposition(|&row| self.row_item(row) == Some(ix)) {
                     self.heights.changed(row);
                 }
@@ -375,12 +399,22 @@ impl ChatPane {
         }
         self.items = count;
         self.details.retain(|&ix, _| ix < from);
+        self.images.retain(|&ix, _| ix < from);
         for ix in self.texts.keys().copied().filter(|&ix| ix >= from).collect::<Vec<_>>() {
             self.sync_text(ix, cx);
         }
         for ix in self.turns[first_turn..]
             .iter()
-            .flat_map(|turn| turn.replies.iter().copied().chain(turn.answer))
+            .flat_map(|turn| {
+                turn.replies
+                    .iter()
+                    .copied()
+                    .chain(turn.kept.iter().filter_map(|&kept| match kept {
+                        Kept::Text(ix) => Some(ix),
+                        Kept::Image(_) => None,
+                    }))
+                    .chain(turn.answer)
+            })
             .collect::<Vec<_>>()
         {
             self.text(ix, cx);
@@ -389,7 +423,7 @@ impl ChatPane {
         self.sync_running_head(cx);
         let regrouped = self.group_tasks(cx).unwrap_or(first_turn);
         self.sync_rows(first_turn.min(regrouped), cx);
-        if delivered_tool_update
+        if regroup_one
             && let ItemChange::One(ix) = change
             && let Some(row) = self.rows.iter().rposition(|&row| self.row_item(row) == Some(ix))
         {
@@ -446,7 +480,7 @@ impl ChatPane {
             let turn_key = turn.key.clone();
             let resized = cx.subscribe(&card, move |this, _, event, cx| {
                 if let CardEvent::OpenDiff(doc) = event {
-                    return cx.emit(OpenDiff(doc.clone()));
+                    return cx.emit(OpenDiff(doc.clone(), None));
                 }
                 let turn = this.turns.iter().position(|turn| turn.key == turn_key);
                 let row = turn.and_then(|turn| this.rows.iter().position(|&row| row == Row::Tasks(turn)));
@@ -506,6 +540,70 @@ impl ChatPane {
         }
     }
 
+    /// Watches an asynchronously loading local image for item `ix` so its row remeasures once ready.
+    fn watch_image(
+        &mut self,
+        ix: usize,
+        state: Option<Entity<TextViewState>>,
+        key: LocalImageKey,
+        cx: &mut Context<Self>,
+    ) {
+        let entry = self.pending_images.entry(ix).or_insert_with(|| (Vec::new(), None));
+        if entry.1.is_none()
+            && let Some(state) = state
+        {
+            entry.1 = Some(cx.observe(&state, |_, _, cx| cx.notify()));
+        }
+        // Rows ask again in every frame until the image is there: a redraw for each would never end.
+        if !entry.0.contains(&key) {
+            entry.0.push(key);
+            cx.notify();
+        }
+    }
+
+    /// Remeasures rows whose pending local images finished loading (or failed), keeping scroll anchored.
+    fn remeasure_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_images.is_empty() {
+            return;
+        }
+        let mut ready = Vec::new();
+        self.pending_images.retain(|&ix, (keys, _)| {
+            let before = keys.len();
+            keys.retain(|key| !chat_links::is_local_image_settled(key, window, cx));
+            if keys.len() < before {
+                ready.push(ix);
+            }
+            !keys.is_empty()
+        });
+        for ix in ready {
+            if let Some(row) = self.rows.iter().rposition(|&row| self.shown_item(row) == Some(ix)) {
+                self.heights.changed(row);
+                self.scroller.update(cx, |scroller, cx| scroller.remeasure_items(row..row + 1, cx));
+            }
+        }
+    }
+
+    /// Chat-aware markdown with local images, safe remote image links, file links, and wide tables.
+    fn chat_markdown(
+        &self,
+        ix: usize,
+        state: &Entity<TextViewState>,
+        body: f32,
+        cwd: &str,
+        cx: &Context<Self>,
+    ) -> TextView {
+        let weak_open = cx.weak_entity();
+        let on_open: OpenFile = Arc::new(move |doc, place, cx| {
+            let _ = weak_open.update(cx, |_, cx| cx.emit(OpenDiff(doc, place)));
+        });
+        let weak_img = cx.weak_entity();
+        let observed = state.clone();
+        let on_pending: ImagePending = Arc::new(move |key, cx| {
+            let _ = weak_img.update(cx, |this, cx| this.watch_image(ix, Some(observed.clone()), key, cx));
+        });
+        chat_markdown_view(state, body, cwd, ix, on_open, Some(on_pending), cx)
+    }
+
     fn is_running(&self, turn: usize) -> bool {
         self.running && turn + 1 == self.turns.len()
     }
@@ -534,6 +632,10 @@ impl ChatPane {
         let (old, count) = (start + old.start..start + old.end, new_part.len());
         self.rows.splice(old.clone(), new[new_part].iter().copied());
         self.heights.splice(old.clone(), count);
+        let after = old.start + count;
+        if after < self.rows.len() {
+            self.heights.changed(after);
+        }
         self.scroller.update(cx, |scroller, cx| scroller.splice(old, count, cx));
         cx.notify();
     }
@@ -549,17 +651,18 @@ impl ChatPane {
         match row {
             Row::User(turn) => self.turns[turn].user,
             Row::Answer(turn) => self.turns[turn].answer,
-            Row::Reply(_, item) | Row::Step(_, item) => Some(item),
+            Row::Reply(_, item) | Row::Step(_, item) | Row::Note(_, item) | Row::Image(_, item) => Some(item),
             _ => None,
         }
     }
 
-    /// Scrolls to a message and highlights it for a moment. Opens the process it is a step of.
+    /// Scrolls to a message and highlights it for a moment. Opens the process only if the hit is hidden inside it.
     pub fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
         let item = self.session(cx).and_then(|s| s.items.iter().position(|item| item.id() == Some(id)));
         let Some(item) = item else { return };
         if let Some(turn) = self.turns.iter().position(|turn| turn.process.contains(&item))
             && !self.is_open(turn)
+            && !self.rows.iter().any(|&row| self.row_item(row) == Some(item))
         {
             self.toggle_process(turn, cx);
         }
@@ -600,6 +703,9 @@ impl ChatPane {
             let at = RowContext {
                 first: ix == 0,
                 before_step: matches!(self.rows.get(ix + 1), Some(Row::Step(..))),
+                after_note: ix > 0
+                    && matches!(self.rows.get(ix - 1), Some(Row::Note(pt, _)) if *pt == row.turn())
+                    && matches!(row, Row::Note(..) | Row::Answer(_)),
                 open: item.is_some_and(|item| self.open_items.get(&item) == Some(&true)),
                 tasks: self.turn_tasks.get(row.turn()).map_or(0, Vec::len),
             };
@@ -668,8 +774,8 @@ impl ChatPane {
             // Markdown is made before the session is borrowed for the rest of the row.
             let text = match row {
                 Row::Answer(t) => self.turns[t].answer.and_then(|ix| self.text(ix, cx)),
-                Row::Reply(_, ix) => self.text(ix, cx),
-                Row::Step(_, ix) if self.is_note(ix, cx) => self.text(ix, cx),
+                Row::Reply(_, ix) | Row::Note(_, ix) => self.text(ix, cx),
+                Row::Step(t, ix) if self.is_note(ix, cx) || self.is_open_thought(t, ix, cx) => self.text(ix, cx),
                 Row::User(t) if self.is_brief(self.turns[t].start, cx) => self.text(self.turns[t].start, cx),
                 Row::Marker(_, ix) if self.open_items.get(&ix) == Some(&true) => self.text(ix, cx),
                 _ => None,
@@ -682,19 +788,21 @@ impl ChatPane {
             }
             let t_tok = tokens(cx);
             let Some(session) = store.read(cx).state.session(&self.key) else { return Empty.into_any_element() };
+            let cwd = session.cwd.clone();
             match row {
                 Row::User(t) => {
                     let ix = self.turns[t].start;
-                    session.items.get(ix).map(|item| self.render_user(ix, item, text, cx))
+                    session.items.get(ix).map(|item| self.render_user(ix, item, text, &cwd, cx))
                 }
-                Row::Marker(_, ix) => session.items.get(ix).map(|item| self.render_marker(row_ix, ix, item, text, cx)),
+                Row::Marker(_, ix) => session.items.get(ix).map(|item| self.render_marker(row_ix, ix, item, text, &cwd, cx)),
                 Row::ProcessHead(t) => Some(self.render_process_head(t, session, cx)),
                 Row::Step(t, ix) => session.items.get(ix).map(|item| {
                     let live = self.is_running(t) && self.turns[t].answer.is_none() && self.turns[t].process.last() == Some(&ix);
-                    let cwd = session.cwd.clone();
-                    let step = match text {
-                        Some(text) => markdown(&text, 13.5, cx).text_color(t_tok.text_2).into_any_element(),
-                        None => self.render_step(row_ix, ix, item, live, &cwd, cx),
+                    let step = match (item, text) {
+                        (ChatItem::Assistant { .. }, Some(text)) => {
+                            self.chat_markdown(ix, &text, 13.5, &cwd, cx).text_color(t_tok.text_2).into_any_element()
+                        }
+                        (_, thought_md) => self.render_step(row_ix, ix, item, live, &cwd, thought_md, cx),
                     };
                     let prev_is_step = row_ix > 0 && matches!(self.rows.get(row_ix - 1), Some(Row::Step(pt, _)) if *pt == t);
                     let next_is_step = matches!(self.rows.get(row_ix + 1), Some(Row::Step(nt, _)) if *nt == t);
@@ -709,18 +817,31 @@ impl ChatPane {
                         .child(step)
                         .into_any_element()
                 }),
+                Row::Note(_, ix) => text.map(|text| {
+                    v_flex().w_full().child(self.chat_markdown(ix, &text, 15., &cwd, cx).font_weight(FontWeight::NORMAL)).into_any_element()
+                }),
+                Row::Image(_, ix) => session.items.get(ix).map(|item| {
+                    let images = self.images.entry(ix).or_insert_with(|| Rc::new(tool_images(item)));
+                    v_flex()
+                        .w_full()
+                        .children(images.iter().map(|(image, label)| render_image(image.as_ref(), label, cx)))
+                        .into_any_element()
+                }),
                 Row::Tasks(t) => self.cards.get(&self.turns[t].key).map(|(card, _)| card.clone().into_any_element()),
-                Row::Reply(_, ix) => text.map(|text| self.render_answer(ix, &text, false, cx)),
+                Row::Reply(_, ix) => text.map(|text| self.render_answer(ix, &text, &cwd, false, cx)),
                 Row::Answer(t) => self.turns[t]
                     .answer
                     .zip(text)
-                    .map(|(ix, text)| self.render_answer(ix, &text, t + 1 == self.turns.len() && !self.running, cx)),
+                    .map(|(ix, text)| self.render_answer(ix, &text, &cwd, t + 1 == self.turns.len() && !self.running, cx)),
                 Row::Notice(_, ix) => session.items.get(ix).map(|item| self.render_notice(ix, item, cx)),
                 Row::Typing(_) => Some(div().text_size(crate::theme::text(13.)).text_color(t_tok.muted).child(t!("Responding…")).into_any_element()),
                 Row::Pending => Some(self.pending.clone().into_any_element()),
             }
         };
         let is_step = matches!(row, Row::Step(..));
+        let after_note = row_ix > 0
+            && matches!(self.rows.get(row_ix - 1), Some(Row::Note(pt, _)) if *pt == row.turn())
+            && matches!(row, Row::Note(..) | Row::Answer(_));
         let flash = self.flash.as_ref().is_some_and(|(item, _)| self.row_item(row) == Some(*item));
         let soft = tokens(cx).accent_soft;
         let element = element.map(|element| {
@@ -737,7 +858,7 @@ impl ChatPane {
         let column = div()
             .w_full()
             .max_w(px(COLUMN))
-            .when(row_ix > 0 && !is_step, |d| d.pt(px(14.)))
+            .when(row_ix > 0 && !is_step, |d| if after_note { d.pt(rems(9. / 14.)) } else { d.pt(px(14.)) })
             .children(element);
         let heights = self.heights.clone();
         h_flex()
@@ -753,11 +874,27 @@ impl ChatPane {
         self.session(cx).is_some_and(|s| matches!(s.items.get(ix), Some(ChatItem::Assistant { .. })))
     }
 
+    /// Whether step `ix` of turn `t` is an expanded (or live-streaming) thought.
+    fn is_open_thought(&self, t: usize, ix: usize, cx: &App) -> bool {
+        if !self.session(cx).is_some_and(|s| matches!(s.items.get(ix), Some(ChatItem::Thought { .. }))) {
+            return false;
+        }
+        let live = self.is_running(t) && self.turns[t].answer.is_none() && self.turns[t].process.last() == Some(&ix);
+        self.open_items.get(&ix).copied().unwrap_or(live)
+    }
+
     fn is_brief(&self, ix: usize, cx: &App) -> bool {
         self.session(cx).is_some_and(|s| matches!(s.items.get(ix), Some(ChatItem::Brief { .. })))
     }
 
-    fn render_user(&self, ix: usize, item: &ChatItem, brief_text: Option<Entity<TextViewState>>, cx: &App) -> AnyElement {
+    fn render_user(
+        &self,
+        ix: usize,
+        item: &ChatItem,
+        brief_text: Option<Entity<TextViewState>>,
+        cwd: &str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let t = tokens(cx);
         let file = |a: &Attachment| {
             let icon = if a.video == Some(true) {
@@ -803,7 +940,7 @@ impl ChatPane {
                         .child(Icon::new(IconName::Workflow).size(px(14.)))
                         .child(label.clone()),
                 )
-                .children(brief_text.map(|md| markdown(&md, 14.5, cx)))
+                .children(brief_text.map(|md| self.chat_markdown(ix, &md, 14.5, cwd, cx)))
                 .when(!attachments.is_empty(), |d| {
                     d.child(h_flex().flex_wrap().justify_start().gap(px(6.)).mt(px(8.)).children(attachments.iter().map(file)))
                 })
@@ -852,6 +989,7 @@ impl ChatPane {
         ix: usize,
         item: &ChatItem,
         summary_text: Option<Entity<TextViewState>>,
+        cwd: &str,
         cx: &Context<Self>,
     ) -> AnyElement {
         let ChatItem::Compaction { status, summary, error, .. } = item else { return Empty.into_any_element() };
@@ -912,7 +1050,7 @@ impl ChatPane {
                         .border_color(t.border)
                         .bg(t.surface_2)
                         .text_color(t.text_2)
-                        .child(markdown(&md, 13.5, cx))
+                        .child(self.chat_markdown(ix, &md, 13.5, cwd, cx))
                 }))
             })
             .into_any_element()
@@ -946,6 +1084,7 @@ impl ChatPane {
     }
 
     /// `live`: the agent is on this step right now.
+    #[allow(clippy::too_many_arguments)]
     fn render_step(
         &mut self,
         row: usize,
@@ -953,6 +1092,7 @@ impl ChatPane {
         item: &ChatItem,
         live: bool,
         cwd: &str,
+        thought_md: Option<Entity<TextViewState>>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let t = tokens(cx);
@@ -964,7 +1104,7 @@ impl ChatPane {
                     let shown = self.details.entry(ix).or_insert_with(|| Rc::new(details(item, level, cwd)));
                     (level, shown.clone())
                 });
-                tool_row(row, ix, item, opened, cx)
+                tool_row(row, ix, item, opened, cwd, cx)
             }
             ChatItem::Thought { text, .. } => {
                 let open = open.unwrap_or(live);
@@ -982,9 +1122,17 @@ impl ChatPane {
                     .cursor_pointer()
                     .child(Icon::new(IconName::Atom).size(px(15.)).flex_none())
                     .child(div().flex_none().text_color(t.text_2).child(if live { t!("Thinking") } else { t!("Thought") }))
-                    .when(!open, |d| d.child(div().flex_1().min_w_0().truncate().child(format!("· {}", first_line(text)))))
+                    .when(!open, |d| d.child(div().flex_1().min_w_0().truncate().child(format!("· {}", thought_line(text)))))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_item(row, ix, !open, cx)));
                 let body = || {
+                    let content = match thought_md {
+                        Some(md) => self
+                            .chat_markdown(ix, &md, 13.5, cwd, cx)
+                            .text_color(t.muted)
+                            .list_style(StyleRefinement::default().text_color(t.muted).min_w(px(36.)).pr(px(8.)))
+                            .into_any_element(),
+                        None => div().child(text.to_owned()).into_any_element(),
+                    };
                     let base = div()
                         .mt(px(6.))
                         .mb(px(4.))
@@ -993,8 +1141,8 @@ impl ChatPane {
                         .border_l_2()
                         .border_color(t.border)
                         .text_size(crate::theme::text(13.5))
-                        .text_color(if live { t.text_2 } else { t.muted })
-                        .child(text.to_owned());
+                        .text_color(t.muted)
+                        .child(content);
                     if live {
                         base.id(("thought-live", ix)).max_h(px(155.)).overflow_y_scroll().into_any_element()
                     } else {
@@ -1030,7 +1178,7 @@ impl ChatPane {
         }
     }
 
-    fn render_answer(&self, ix: usize, text: &Entity<TextViewState>, keep_footer: bool, cx: &App) -> AnyElement {
+    fn render_answer(&self, ix: usize, text: &Entity<TextViewState>, cwd: &str, keep_footer: bool, cx: &Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let (store, key) = (self.store.clone(), self.key.clone());
         let source = move |_: &mut Window, cx: &mut App| {
@@ -1056,7 +1204,7 @@ impl ChatPane {
         v_flex()
             .w_full()
             .group(group)
-            .child(markdown(text, 15., cx).font_weight(FontWeight::NORMAL))
+            .child(self.chat_markdown(ix, text, 15., cwd, cx).font_weight(FontWeight::NORMAL))
             .child(footer)
             .into_any_element()
     }
@@ -1129,6 +1277,10 @@ impl ToolHost for ChatPane {
         self.heights.changed(row);
         self.remeasure(row, cx);
     }
+
+    fn watch_tool_image(&mut self, _row: usize, item: usize, key: LocalImageKey, cx: &mut Context<Self>) {
+        self.watch_image(item, None, key, cx);
+    }
 }
 
 impl Focusable for ChatPane {
@@ -1162,6 +1314,7 @@ impl Render for ChatPane {
             // `.pro-chat-panel .thread` when docked.
             let (top, side, bottom) = if self.docked { (16., 14., 12.) } else { (28., 28., 20.) };
             self.remeasure_parsed(cx);
+            self.remeasure_images(window, cx);
             match self.heights.take_jump() {
                 Some(Jump::To(offset)) => _ = self.scroller.update(cx, |s, cx| s.scroll_to_offset(offset, cx)),
                 Some(Jump::End) => self.scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx)),
@@ -1453,6 +1606,11 @@ pub fn markdown(state: &Entity<TextViewState>, body: f32, cx: &App) -> TextView 
     let t = tokens(cx);
     let body_rems = text(body);
     let body_px = px(body * theme::font_scale(cx));
+    let mut table_style = StyleRefinement::default()
+        .bg(transparent_black())
+        .rounded(px(0.))
+        .text_size(body_rems);
+    table_style.overflow.x = Some(Overflow::Scroll);
     let mut style = TextViewStyle::default()
         .paragraph_gap(rems(9. / 14.))
         .heading_font_size(|level, base| {
@@ -1476,12 +1634,7 @@ pub fn markdown(state: &Entity<TextViewState>, body: f32, cx: &App) -> TextView 
                 .text_size(text(CODE_FONT))
                 .line_height(text(CODE_LINE)),
         )
-        .table(
-            StyleRefinement::default()
-                .bg(transparent_black())
-                .rounded(px(0.))
-                .text_size(body_rems),
-        )
+        .table(table_style)
         .table_head(
             StyleRefinement::default()
                 .bg(transparent_black())
@@ -1539,6 +1692,36 @@ pub fn markdown(state: &Entity<TextViewState>, body: f32, cx: &App) -> TextView 
             if ["https://", "http://", "mailto:"].iter().any(|scheme| url.starts_with(scheme)) {
                 cx.open_url(url);
             }
+        })
+}
+
+/// Chat-aware markdown: builds on [`markdown`] with safe local images, remote image links, and
+/// file/line link handling relative to `cwd`. `item`: which item of the chat the text belongs to.
+pub fn chat_markdown_view(
+    state: &Entity<TextViewState>,
+    body: f32,
+    cwd: &str,
+    item: usize,
+    on_open: OpenFile,
+    on_pending: Option<ImagePending>,
+    cx: &App,
+) -> TextView {
+    let hooks = ChatMarkdownHooks {
+        cwd: SharedString::from(cwd.to_owned()),
+        width: state.read(cx).bounds().size.width.as_f32(),
+        item,
+        on_open: on_open.clone(),
+        on_pending,
+        max_width: COLUMN,
+        max_height: MAX_IMAGE_HEIGHT,
+    };
+    let link_cwd = cwd.to_owned();
+    markdown(state, body, cx)
+        .markdown_extensions(chat_links::chat_markdown_extensions(hooks))
+        .image_source(chat_links::local_image_source(cwd.to_owned(), item))
+        .on_link_click(move |url, _, window, cx| {
+            let on_open = on_open.clone();
+            chat_links::activate_link(&link_cwd, url, move |doc, place, cx| on_open(doc, place, cx), window, cx);
         })
 }
 

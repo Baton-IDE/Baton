@@ -5,7 +5,7 @@
 
 use std::{collections::HashMap, ops::Range};
 
-use baton_model::{ChatItem, TaskInfo, Turn};
+use baton_model::{ChatItem, Kept, TaskInfo, Turn};
 
 /// A row's turn, and the transcript item it shows where a turn has several of its kind.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,6 +15,10 @@ pub enum Row {
     Reply(usize, usize),
     ProcessHead(usize),
     Step(usize, usize),
+    /// Non-empty `Assistant` text from a folded process, kept visible below the process header.
+    Note(usize, usize),
+    /// Generated image from a finished tool call in a folded process, kept visible below the process header.
+    Image(usize, usize),
     /// The card of the tasks a lead handed out in this turn.
     Tasks(usize),
     Answer(usize),
@@ -29,7 +33,12 @@ impl Row {
     pub fn turn(self) -> usize {
         match self {
             Self::User(t) | Self::ProcessHead(t) | Self::Tasks(t) | Self::Answer(t) => t,
-            Self::Marker(t, _) | Self::Reply(t, _) | Self::Step(t, _) | Self::Notice(t, _) => t,
+            Self::Marker(t, _)
+            | Self::Reply(t, _)
+            | Self::Step(t, _)
+            | Self::Note(t, _)
+            | Self::Image(t, _)
+            | Self::Notice(t, _) => t,
             Self::Typing(t) => t,
             // After every turn.
             Self::Pending => usize::MAX,
@@ -62,6 +71,11 @@ pub fn turn_rows(ix: usize, turn: &Turn, running: bool, open: bool, tasks: bool,
         rows.push(Row::ProcessHead(ix));
         if open {
             rows.extend(turn.process.iter().map(|&item| Row::Step(ix, item)));
+        } else {
+            rows.extend(turn.kept.iter().map(|&kept| match kept {
+                Kept::Text(item) => Row::Note(ix, item),
+                Kept::Image(item) => Row::Image(ix, item),
+            }));
         }
     }
     // A notice sits where it happened: those before the answer (an answered question, say) come before it.
@@ -194,5 +208,77 @@ mod tests {
             turn_rows(0, &running_only_reply, true, true, false, false),
             [Row::User(0), Row::Reply(0, 1), Row::Typing(0)]
         );
+    }
+
+    #[test]
+    fn folded_turn_keeps_notes_and_generated_images_in_order_and_open_shows_steps_only() {
+        // text-tool-text-image-tool-text
+        let turn = Turn {
+            user: Some(0),
+            process: vec![1, 2, 3, 4, 5],
+            kept: vec![Kept::Text(1), Kept::Text(3), Kept::Image(4)],
+            notices: vec![6],
+            answer: Some(7),
+            ..Turn::default()
+        };
+        assert_eq!(
+            turn_rows(0, &turn, false, false, true, false),
+            [
+                Row::User(0),
+                Row::ProcessHead(0),
+                Row::Note(0, 1),
+                Row::Note(0, 3),
+                Row::Image(0, 4),
+                Row::Notice(0, 6),
+                Row::Tasks(0),
+                Row::Answer(0),
+            ]
+        );
+        // Opening shows the full process as steps, without duplicating the kept items.
+        assert_eq!(
+            turn_rows(0, &turn, false, true, true, false),
+            [
+                Row::User(0),
+                Row::ProcessHead(0),
+                Row::Step(0, 1),
+                Row::Step(0, 2),
+                Row::Step(0, 3),
+                Row::Step(0, 4),
+                Row::Step(0, 5),
+                Row::Notice(0, 6),
+                Row::Tasks(0),
+                Row::Answer(0),
+            ]
+        );
+        assert_eq!(Row::Note(3, 1).turn(), 3);
+        assert_eq!(Row::Image(4, 2).turn(), 4);
+
+        // Turn ending with a tool (no answer): kept texts stay visible when folded.
+        let tool_end = Turn {
+            user: Some(0),
+            process: vec![1, 2, 3, 4],
+            kept: vec![Kept::Text(1), Kept::Text(3)],
+            ..Turn::default()
+        };
+        assert_eq!(
+            turn_rows(0, &tool_end, false, false, false, false),
+            [Row::User(0), Row::ProcessHead(0), Row::Note(0, 1), Row::Note(0, 3)]
+        );
+        assert_eq!(
+            turn_rows(0, &tool_end, false, true, false, false),
+            [
+                Row::User(0),
+                Row::ProcessHead(0),
+                Row::Step(0, 1),
+                Row::Step(0, 2),
+                Row::Step(0, 3),
+                Row::Step(0, 4),
+            ]
+        );
+
+        // Folding replaces only the step range, leaving User, ProcessHead and Answer intact.
+        let open = turn_rows(0, &turn, true, true, true, false);
+        let folded = turn_rows(0, &turn, false, false, true, false);
+        assert_eq!(difference(&open, &folded), Some((2..7, 2..5)));
     }
 }

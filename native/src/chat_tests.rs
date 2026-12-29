@@ -235,13 +235,18 @@ fn the_process_is_open_while_running_and_folds_afterwards(cx: &mut TestAppContex
     stream(&store, &key, tool("a", "in_progress", ""), cx);
     stream(&store, &key, tool("b", "completed", "내용"), cx);
     assert_eq!(rows(&pane, cx), [Row::User(0), Row::ProcessHead(0), Row::Step(0, 1), Row::Step(0, 2), Row::Step(0, 3)]);
+    let note_state = pane.read_with(cx, |pane, _| pane.texts[&1].state.entity_id());
     say(&store, &key, "답", cx);
     finish(&api, end_turn(), cx);
-    let folded = [Row::User(0), Row::ProcessHead(0), Row::Answer(0)];
+    let folded = [Row::User(0), Row::ProcessHead(0), Row::Note(0, 1), Row::Answer(0)];
     assert_eq!(rows(&pane, cx), folded);
+    assert_eq!(pane.read_with(cx, |pane, _| pane.texts[&1].state.entity_id()), note_state);
 
     pane.update(cx, |pane, cx| pane.toggle_process(0, cx));
-    assert_eq!(rows(&pane, cx).len(), 6);
+    assert_eq!(
+        rows(&pane, cx),
+        [Row::User(0), Row::ProcessHead(0), Row::Step(0, 1), Row::Step(0, 2), Row::Step(0, 3), Row::Answer(0)]
+    );
     pane.update(cx, |pane, cx| pane.toggle_process(0, cx));
     assert_eq!(rows(&pane, cx), folded);
 }
@@ -395,24 +400,174 @@ fn a_revealed_step_opens_its_process_and_is_highlighted_for_a_moment(cx: &mut Te
     say(&store, &key, "답이에요", cx);
     finish(&api, end_turn(), cx);
     cx.run_until_parked();
-    assert_eq!(rows(&pane, cx), [Row::User(0), Row::ProcessHead(0), Row::Answer(0)]);
+    let folded = [Row::User(0), Row::ProcessHead(0), Row::Note(0, 1), Row::Answer(0)];
+    assert_eq!(rows(&pane, cx), folded);
     let id = |ix: usize, cx: &mut VisualTestContext| {
         store.read_with(cx, |s, _| s.state.session(&key).unwrap().items[ix].id().unwrap().to_owned())
     };
+    let flash = |cx: &mut VisualTestContext| pane.read_with(cx, |pane, _| pane.flash.as_ref().map(|(item, _)| *item));
+
+    // A kept note is already visible when folded, so revealing it does not unfold the process.
     let note = id(1, cx);
     pane.update(cx, |pane, cx| pane.reveal(&note, cx));
-    assert_eq!(rows(&pane, cx)[..3], [Row::User(0), Row::ProcessHead(0), Row::Step(0, 1)]);
-    let flash = |cx: &mut VisualTestContext| pane.read_with(cx, |pane, _| pane.flash.as_ref().map(|(item, _)| *item));
+    assert_eq!(rows(&pane, cx), folded);
     assert_eq!(flash(cx), Some(1));
     cx.executor().advance_clock(FLASH);
     cx.run_until_parked();
     assert_eq!(flash(cx), None);
+
+    // A folded tool is hidden, so revealing it unfolds the process.
+    let step = id(2, cx);
+    pane.update(cx, |pane, cx| pane.reveal(&step, cx));
+    assert_eq!(rows(&pane, cx)[..4], [Row::User(0), Row::ProcessHead(0), Row::Step(0, 1), Row::Step(0, 2)]);
+    assert_eq!(flash(cx), Some(2));
 
     let answer = id(3, cx);
     pane.update(cx, |pane, cx| pane.reveal(&answer, cx));
     assert_eq!(flash(cx), Some(3));
     pane.update(cx, |pane, cx| pane.reveal("gone", cx));
     assert_eq!(flash(cx), Some(3), "a message that is gone changes nothing");
+}
+
+#[gpui::test]
+fn folded_turns_keep_texts_and_generated_images_and_omit_blank_ones(cx: &mut TestAppContext) {
+    let (Chat { api, store, key, pane }, cx) = chat(cx);
+
+    // Turn 0: text-tool-whitespace-tool-text-tool-text.
+    send(&store, &key, "설명해 줘", cx);
+    say(&store, &key, "첫 설명", cx);
+    stream(&store, &key, tool("t1", "completed", "ok"), cx);
+    say(&store, &key, "   \n  ", cx);
+    stream(&store, &key, tool("t2", "completed", "ok"), cx);
+    say(&store, &key, "둘째 설명", cx);
+    stream(&store, &key, tool("t3", "completed", "ok"), cx);
+    say(&store, &key, "마지막 답", cx);
+    let running_rows = rows(&pane, cx);
+    assert_eq!(
+        running_rows,
+        [
+            Row::User(0),
+            Row::ProcessHead(0),
+            Row::Step(0, 1),
+            Row::Step(0, 2),
+            Row::Step(0, 3),
+            Row::Step(0, 4),
+            Row::Step(0, 5),
+            Row::Step(0, 6),
+            Row::Answer(0),
+        ]
+    );
+    finish(&api, end_turn(), cx);
+    cx.run_until_parked();
+    let folded0 = [Row::User(0), Row::ProcessHead(0), Row::Note(0, 1), Row::Note(0, 5), Row::Answer(0)];
+    assert_eq!(rows(&pane, cx), folded0);
+
+    // Opening shows all steps in order (including the whitespace item), without duplicating kept texts; closing restores.
+    pane.update(cx, |pane, cx| pane.toggle_process(0, cx));
+    assert_eq!(rows(&pane, cx), running_rows);
+    pane.update(cx, |pane, cx| pane.toggle_process(0, cx));
+    assert_eq!(rows(&pane, cx), folded0);
+
+    // Turn 1: ends with a tool (no final answer) and includes a Codex generated image + a read image.
+    send(&store, &key, "그려 줘", cx);
+    say(&store, &key, "이미지를 만들게요", cx);
+    stream(
+        &store,
+        &key,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "read-img",
+            "title": "Read ref.png",
+            "kind": "read",
+            "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" } }],
+        }),
+        cx,
+    );
+    stream(
+        &store,
+        &key,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "gen-img",
+            "title": "Image generation",
+            "kind": "other",
+            "status": "in_progress",
+            "content": [],
+        }),
+        cx,
+    );
+    // Completing the image generation tool in place updates `kept`.
+    stream(
+        &store,
+        &key,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "gen-img",
+            "status": "completed",
+            "content": [
+                { "type": "content", "content": { "type": "text", "text": "Revised prompt: cat" } },
+                { "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" } },
+            ],
+        }),
+        cx,
+    );
+    finish(&api, end_turn(), cx);
+    cx.run_until_parked();
+    let base = 8; // 8 items in turn 0 (0..8)
+    assert_eq!(
+        rows(&pane, cx)[folded0.len()..],
+        [
+            Row::User(1),
+            Row::ProcessHead(1),
+            Row::Note(1, base + 1),
+            Row::Image(1, base + 3),
+        ]
+    );
+    // Decoded generated image is cached once rendered.
+    assert_eq!(pane.read_with(cx, |pane, _| pane.images.get(&(base + 3)).map(|v| v.len())), Some(1));
+
+    // Opening turn 1 shows the tool calls as steps without duplicating the text or generated image.
+    pane.update(cx, |pane, cx| pane.toggle_process(1, cx));
+    assert_eq!(
+        rows(&pane, cx)[folded0.len()..],
+        [
+            Row::User(1),
+            Row::ProcessHead(1),
+            Row::Step(1, base + 1),
+            Row::Step(1, base + 2),
+            Row::Step(1, base + 3),
+        ]
+    );
+    pane.update(cx, |pane, cx| pane.toggle_process(1, cx));
+    assert_eq!(
+        rows(&pane, cx)[folded0.len()..],
+        [Row::User(1), Row::ProcessHead(1), Row::Note(1, base + 1), Row::Image(1, base + 3)]
+    );
+}
+
+#[gpui::test]
+fn scrollbar_heights_stay_accurate_for_folded_turns_with_kept_texts(cx: &mut TestAppContext) {
+    let mut items = Vec::new();
+    for turn in 0..25 {
+        items.push(json!({ "kind": "user", "id": format!("u{turn}"), "text": format!("Question {turn}"), "durationMs": 2000 }));
+        items.push(json!({ "kind": "assistant", "id": format!("n1-{turn}"), "text": "First explanation paragraph.\n\n| Col | Val |\n| --- | --- |\n| a | 1 |" }));
+        items.push(json!({ "kind": "tool", "id": format!("t1-{turn}"), "toolCallId": "t1", "title": "Read a.rs", "toolKind": "read", "status": "completed", "content": [], "locations": [], "rawInput": null }));
+        items.push(json!({ "kind": "assistant", "id": format!("n2-{turn}"), "text": "Second note between tools." }));
+        items.push(json!({ "kind": "tool", "id": format!("t2-{turn}"), "toolCallId": "t2", "title": "Edit a.rs", "toolKind": "edit", "status": "completed", "content": [], "locations": [], "rawInput": null }));
+        items.push(json!({ "kind": "assistant", "id": format!("a{turn}"), "text": "Final answer." }));
+    }
+    let saved = json!({
+        "key": "claude:notes", "agentId": "claude", "sessionId": "notes", "cwd": "/w", "title": "Notes",
+        "items": items, "updatedAt": 1
+    });
+    let (pane, cx) = show(Session::from_saved_str(&saved.to_string()).unwrap(), cx);
+    let total = |heights: Vec<f32>| heights.iter().sum::<f32>();
+    let estimated = total(pane.read_with(cx, |pane, _| pane.heights.heights()));
+    let drift = scroll_through(&pane, cx);
+    let real = total(pane.read_with(cx, |pane, _| pane.heights.drawn_heights().0));
+    assert!((estimated / real - 1.).abs() < 0.05, "{estimated} for {real}");
+    assert!(drift.most < 0.05 && drift.place < 0.03, "{drift:?}");
 }
 
 #[gpui::test]
@@ -863,4 +1018,288 @@ fn code_block_language_label_sits_at_bottom_right(cx: &mut TestAppContext) {
     let (_, mixed_labels) = check(mixed, 764., theme::FontSize::Medium, cx);
     assert_eq!(mixed_labels.len(), 1);
     assert_eq!(mixed_labels[0].0.as_ref(), "java");
+}
+
+// ---- images, links, wide tables, thoughts, prose tools ----
+
+const TEST_SVG_TALL: &str =
+    "<svg xmlns='http://www.w3.org/2000/svg' width='1000' height='800'><rect width='1000' height='800' fill='#4488ff'/></svg>";
+
+type Opened = Vec<(Doc, Option<Place>)>;
+
+fn temp_chat_dir(tag: &str) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("baton-chat-test-{tag}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn chat_with_dir(cx: &mut TestAppContext) -> (Chat, std::path::PathBuf, &mut VisualTestContext) {
+    let (chat, cx) = chat(cx);
+    let dir = std::path::PathBuf::from(chat.api.folder());
+    std::fs::create_dir_all(&dir).unwrap();
+    (chat, dir, cx)
+}
+
+#[gpui::test]
+fn local_images_load_async_scale_and_survive_streaming(cx: &mut TestAppContext) {
+    let (Chat { store, key, pane, .. }, dir, cx) = chat_with_dir(cx);
+    let shot = dir.join("my shot.svg");
+    std::fs::write(&shot, TEST_SVG_TALL).unwrap();
+    let file_url = url::Url::from_file_path(&shot).unwrap();
+
+    let opened: Rc<std::cell::RefCell<Opened>> = Rc::default();
+    let opened_cb = opened.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&pane, move |_, OpenDiff(doc, place), _| {
+            opened_cb.borrow_mut().push((doc.clone(), *place));
+        })
+        .detach();
+    });
+
+    send(&store, &key, "show it", cx);
+    say(
+        &store,
+        &key,
+        &format!("![Diagram](my%20shot.svg)\n\n![Missing pic](missing.png)\n\n![Via URL]({file_url})"),
+        cx,
+    );
+    settle(cx);
+
+    let (height_before_stream, rendered) = pane.read_with(cx, |pane, cx| {
+        let h = pane.heights.heights()[1];
+        let text = pane.texts[&1].state.read(cx).rendered_text().as_str().to_owned();
+        (h, text)
+    });
+    // Two scaled 1000x800 images (capped at <= 420 px each) plus the missing image fallback:
+    // tall enough to prove the images actually loaded, yet capped well below 2 * 800 px.
+    assert!(height_before_stream > 600. && height_before_stream < 1050., "unexpected row height {height_before_stream}");
+    assert!(rendered.contains("Missing pic (missing.png)"), "missing fallback text in {rendered:?}");
+
+    // Streaming more text into the same answer keeps the image cached and doesn't lose its height.
+    for _ in 0..5 {
+        say(&store, &key, "\n\nMore text.", cx);
+        cx.run_until_parked();
+    }
+    let height_after_stream = pane.read_with(cx, |pane, _| pane.heights.heights()[1]);
+    assert!(height_after_stream >= height_before_stream, "{height_before_stream} -> {height_after_stream}");
+    assert!(pane.read_with(cx, |pane, _| pane.pending_images.is_empty()));
+
+    // Clicking the local image opens it in the editor. The end of the answer is on screen, not its first image.
+    pane.update(cx, |pane, cx| pane.scroller.update(cx, |scroller, cx| scroller.scroll_to_offset(ListOffset { item_ix: 0, offset_in_item: px(0.) }, cx)));
+    settle(cx);
+    let answer_bounds = pane.read_with(cx, |pane, cx| pane.texts[&1].state.read(cx).bounds());
+    cx.simulate_click(answer_bounds.origin + point(px(40.), px(40.)), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(opened.borrow().as_slice(), [(Doc::file("my shot.svg"), None)]);
+}
+
+#[gpui::test]
+fn remote_images_are_never_loaded_and_open_on_click(cx: &mut TestAppContext) {
+    let (Chat { store, key, pane, .. }, _dir, cx) = chat_with_dir(cx);
+    send(&store, &key, "remote", cx);
+    say(
+        &store,
+        &key,
+        "![Architecture](https://evil.test/steal.png)\n\n<img src=\"https://evil.test/raw.png\" alt=\"raw\">\n\n![Share](file://evil.test/share/a.png)",
+        cx,
+    );
+    settle(cx);
+
+    // None of the remote/UNC URLs may ever touch GPUI's URI image loader.
+    cx.update(|_, cx| {
+        for url in [
+            "https://evil.test/steal.png",
+            "https://evil.test/raw.png",
+            "file://evil.test/share/a.png",
+        ] {
+            assert!(
+                !ImageSource::from(SharedUri::from(url)).is_asset_cached(cx),
+                "remote/UNC image should never be loaded: {url}"
+            );
+        }
+    });
+
+    let rendered = pane.read_with(cx, |pane, cx| pane.texts[&1].state.read(cx).rendered_text().as_str().to_owned());
+    assert!(rendered.contains("Architecture (evil.test)"), "remote link label in {rendered:?}");
+
+    let answer_bounds = pane.read_with(cx, |pane, cx| pane.texts[&1].state.read(cx).bounds());
+    cx.simulate_click(answer_bounds.origin + point(px(24.), px(14.)), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some("https://evil.test/steal.png"));
+}
+
+#[gpui::test]
+fn chat_links_open_editor_with_line_and_block_outside_or_unsafe(cx: &mut TestAppContext) {
+    let (Chat { api, store, key, pane }, work, cx) = chat_with_dir(cx);
+    let outside = temp_chat_dir("outside");
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    std::fs::write(work.join("src/lib.rs"), "pub fn hi() {}\n").unwrap();
+    let outside_file = outside.join("secret.txt");
+    std::fs::write(&outside_file, "secret\n").unwrap();
+
+    let opened: Rc<std::cell::RefCell<Opened>> = Rc::default();
+    let opened_cb = opened.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&pane, move |_, OpenDiff(doc, place), _| {
+            opened_cb.borrow_mut().push((doc.clone(), *place));
+        })
+        .detach();
+    });
+
+    let click_answer_link = |md: &str, cx: &mut VisualTestContext| {
+        send(&store, &key, "q", cx);
+        say(&store, &key, md, cx);
+        finish(&api, end_turn(), cx);
+        settle(cx);
+        let ix = pane.read_with(cx, |pane, _| pane.turns.last().unwrap().answer.unwrap());
+        let bounds = pane.read_with(cx, |pane, cx| pane.texts[&ix].state.read(cx).bounds());
+        cx.simulate_click(bounds.origin + point(px(16.), px(12.)), Modifiers::none());
+        cx.run_until_parked();
+    };
+
+    // Inside workspace with line range -> opens editor at line 12.
+    click_answer_link("[open lib file](src/lib.rs#L12-L20)", cx);
+    assert_eq!(opened.borrow().as_slice(), [(Doc::file("src/lib.rs"), Some(Place { line: 12, column: 1 }))]);
+    opened.borrow_mut().clear();
+
+    // Outside the folder -> only shown in the file manager (which the test platform doesn't have).
+    let outside_link = outside_file.to_string_lossy().replace('\\', "/");
+    let action = chat_links::resolve_link_action(&work.to_string_lossy(), &outside_link);
+    assert!(matches!(action, chat_links::LinkAction::Reveal(_)), "{action:?}");
+
+    // Missing file -> never opens in editor (shows toast instead).
+    click_answer_link("[missing file](src/does_not_exist.rs)", cx);
+    assert!(opened.borrow().is_empty());
+    assert_eq!(cx.opened_url(), None);
+
+    // Blocked scheme and UNC -> ignored.
+    click_answer_link("[bad scheme](javascript:alert(1))", cx);
+    click_answer_link("[unc path](file://evil.test/share/a.rs)", cx);
+    assert!(opened.borrow().is_empty());
+    assert_eq!(cx.opened_url(), None);
+
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+#[gpui::test]
+fn wide_table_keeps_vertical_chat_scrolling(cx: &mut TestAppContext) {
+    let mut items: Vec<Value> = Vec::new();
+    for i in 0..12 {
+        items.push(json!({ "kind": "user", "id": format!("u{i}"), "text": format!("Question {i}") }));
+        items.push(json!({ "kind": "assistant", "id": format!("a{i}"), "text": format!("Paragraph {i}\n\nMore text {i}.") }));
+    }
+    let header = "| Col A | Col B | Col C | Col D | Col E | Col F | Col G | Col H |";
+    let sep = "|---|---|---|---|---|---|---|---|";
+    let row = "| Alpha value long | Bravo value long | Charlie value long | Delta value long | Echo value long | Foxtrot value long | Golf value long | Hotel value long |";
+    let table_md = format!("{header}\n{sep}\n{row}\n{row}\n{row}");
+    items.push(json!({ "kind": "user", "id": "ut", "text": "Show wide table" }));
+    items.push(json!({ "kind": "assistant", "id": "at", "text": table_md }));
+    let saved = json!({
+        "key": "claude:wide", "agentId": "claude", "sessionId": "wide", "cwd": "/w", "title": "Wide",
+        "items": items, "updatedAt": 1,
+    });
+    let (pane, cx) = show(Session::from_saved_value(saved).unwrap(), cx);
+    let table_ix = pane.read_with(cx, |pane, _| pane.turns.last().unwrap().answer.unwrap());
+    let (table_bounds, before_top) = pane.read_with(cx, |pane, cx| {
+        (
+            pane.texts[&table_ix].state.read(cx).bounds(),
+            pane.scroller.read(cx).logical_scroll_top(),
+        )
+    });
+    // Wide table uses horizontal scroll instead of squeezing columns into tall narrow strips.
+    assert!(table_bounds.size.height < px(450.), "wide table looks squeezed: {table_bounds:?}");
+
+    // Vertical wheel scroll with the cursor directly over the table must still scroll the chat.
+    let over_table = table_bounds.origin + point(table_bounds.size.width / 2., px(40.));
+    cx.simulate_event(ScrollEvent {
+        position: over_table,
+        delta: ScrollDelta::Pixels(point(px(0.), px(400.))),
+        ..Default::default()
+    });
+    settle(cx);
+    let after_top = pane.read_with(cx, |pane, cx| pane.scroller.read(cx).logical_scroll_top());
+    assert!(
+        after_top.item_ix < before_top.item_ix || after_top.offset_in_item < before_top.offset_in_item,
+        "chat should scroll vertically over a table: {before_top:?} -> {after_top:?}"
+    );
+}
+
+#[gpui::test]
+fn opened_thought_renders_as_markdown_while_streaming_and_after(cx: &mut TestAppContext) {
+    let (Chat { api, store, key, pane }, cx) = chat(cx);
+    send(&store, &key, "think", cx);
+    stream(&store, &key, json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "**Step 1**\n\n- inspect `foo`" } }), cx);
+    cx.run_until_parked();
+
+    // Live thought is open and parsed as markdown (markers stripped in rendered text).
+    let state_id = pane.read_with(cx, |pane, cx| {
+        let md = pane.texts.get(&1).expect("live thought should have a TextViewState");
+        let rendered = md.state.read(cx).rendered_text().as_str().to_owned();
+        assert!(rendered.contains("Step 1") && !rendered.contains("**Step 1**"), "{rendered:?}");
+        assert!(rendered.contains("inspect foo"), "{rendered:?}");
+        md.state.entity_id()
+    });
+
+    // Streaming another chunk updates the same TextViewState incrementally.
+    stream(&store, &key, json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "\n- inspect `bar`" } }), cx);
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, cx| {
+        let md = &pane.texts[&1];
+        assert_eq!(md.state.entity_id(), state_id);
+        let rendered = md.state.read(cx).rendered_text().as_str().to_owned();
+        assert!(rendered.contains("inspect bar"), "{rendered:?}");
+    });
+
+    // Finish turn, re-open process and open the thought -> still renders via markdown.
+    say(&store, &key, "Done", cx);
+    finish(&api, end_turn(), cx);
+    pane.update(cx, |pane, cx| pane.toggle_process(0, cx));
+    cx.run_until_parked();
+    pane.update(cx, |pane, cx| pane.toggle_item(2, 1, true, cx));
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| pane.texts.contains_key(&1)));
+}
+
+#[gpui::test]
+fn prose_tool_and_image_location_preview_render_in_chat(cx: &mut TestAppContext) {
+    let (Chat { store, key, pane, .. }, dir, cx) = chat_with_dir(cx);
+    let shot = dir.join("preview.svg");
+    std::fs::write(&shot, TEST_SVG_TALL).unwrap();
+    let shot_str = shot.to_string_lossy().into_owned();
+
+    send(&store, &key, "check", cx);
+    stream(
+        &store,
+        &key,
+        json!({
+            "sessionUpdate": "tool_call", "toolCallId": "sub1", "title": "Explore repo", "kind": "think", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "## Findings\n\n- Found **two** issues." } }],
+        }),
+        cx,
+    );
+    stream(
+        &store,
+        &key,
+        json!({
+            "sessionUpdate": "tool_call", "toolCallId": "img1", "title": "Capture preview", "kind": "other", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "Saved preview" } }],
+            "locations": [{ "path": shot_str }],
+        }),
+        cx,
+    );
+    cx.run_until_parked();
+
+    pane.update(cx, |pane, cx| {
+        pane.toggle_item(2, 1, true, cx);
+        pane.toggle_item(3, 2, true, cx);
+    });
+    settle(cx);
+
+    pane.read_with(cx, |pane, _| {
+        assert!(matches!(pane.details[&1].blocks.as_slice(), [Block::Markdown(_)]));
+        assert!(pane.details[&2].blocks.iter().any(|b| matches!(b, Block::LocalImage { rel, .. } if rel == "preview.svg")));
+    });
 }

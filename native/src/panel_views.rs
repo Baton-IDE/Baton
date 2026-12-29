@@ -206,8 +206,8 @@ impl PanelPage {
                 Shown::Activity { view, .. } if store.read(cx).current_key(&view.read(cx).key) == key => return,
                 _ => {
                     let view = cx.new(|cx| ActivityView::new(store, key, cx));
-                    let _clicks = cx.subscribe(&view, move |_, _, OpenDiff(doc), cx| {
-                        code.update(cx, |code, cx| code.open(doc.clone(), None, cx));
+                    let _clicks = cx.subscribe(&view, move |_, _, OpenDiff(doc, place), cx| {
+                        code.update(cx, |code, cx| code.open(doc.clone(), *place, cx));
                     });
                     Shown::Activity { view, _clicks }
                 }
@@ -254,6 +254,7 @@ struct ActivityView {
     items: usize,
     /// How often "Show more" was pressed in the expanded calls, and what they show; by item.
     open: HashMap<usize, (usize, Option<Rc<Details>>)>,
+    pending_images: HashMap<usize, Vec<crate::chat_links::LocalImageKey>>,
     list: ListState,
     font_sizes: (Pixels, Pixels),
     #[cfg(test)]
@@ -289,6 +290,7 @@ impl ActivityView {
             tools: Vec::new(),
             items: 0,
             open: HashMap::new(),
+            pending_images: HashMap::new(),
             list: ListState::new(0, ListAlignment::Top, OVERDRAW),
             font_sizes: (cx.theme().font_size, cx.theme().mono_font_size),
             #[cfg(test)]
@@ -351,7 +353,7 @@ impl ActivityView {
             (*level, shown.get_or_insert_with(|| Rc::new(details(item, *level, &session.cwd))).clone())
         });
         // The height of a line in the React app, where the row is a button.
-        in_column(div().line_height(text(20.)).child(tool_row(row, ix, item, opened, cx)))
+        in_column(div().line_height(text(20.)).child(tool_row(row, ix, item, opened, &session.cwd, cx)))
             .debug_selector(|| format!("activity-{row}"))
             .pt(px(if row == 0 { 28. } else { 14. }))
             .when(row + 1 == self.tools.len(), |d| d.pb(px(20.)))
@@ -375,13 +377,37 @@ impl ToolHost for ActivityView {
         }
         self.remeasure(row..row + 1, cx);
     }
+
+    fn watch_tool_image(&mut self, _row: usize, item: usize, key: crate::chat_links::LocalImageKey, cx: &mut Context<Self>) {
+        let entry = self.pending_images.entry(item).or_default();
+        if !entry.contains(&key) {
+            entry.push(key);
+            cx.notify();
+        }
+    }
 }
 
 impl Render for ActivityView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         {
             self.renders += 1;
+        }
+        if !self.pending_images.is_empty() {
+            let mut ready = Vec::new();
+            self.pending_images.retain(|&ix, keys| {
+                let before = keys.len();
+                keys.retain(|k| !crate::chat_links::is_local_image_settled(k, window, cx));
+                if keys.len() < before {
+                    ready.push(ix);
+                }
+                !keys.is_empty()
+            });
+            for ix in ready {
+                if let Ok(row) = self.tools.binary_search(&ix) {
+                    self.list.remeasure_items(row..row + 1);
+                }
+            }
         }
         let page = div().id("activity").relative().size_full();
         if self.tools.is_empty() {

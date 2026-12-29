@@ -65,9 +65,9 @@ impl Shell {
         if !self.panes.contains_key(key) {
             let pane = cx.new(|cx| ChatPane::new(store.clone(), key.to_owned(), window, cx));
             // Ends with the pane.
-            cx.subscribe(&pane, |this, _, OpenDiff(doc), cx| {
+            cx.subscribe(&pane, |this, _, OpenDiff(doc, place), cx| {
                 let code = this.frame.read(cx).code.clone();
-                code.update(cx, |code, cx| code.open(doc.clone(), None, cx));
+                code.update(cx, |code, cx| code.open(doc.clone(), *place, cx));
             })
             .detach();
             self.panes.insert(key.to_owned(), pane);

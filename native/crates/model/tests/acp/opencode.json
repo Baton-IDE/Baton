@@ -1,0 +1,102 @@
+{
+  "agent": "opencode",
+  "cwd": "/work/app",
+  "updates": [
+    {
+      "sessionUpdate": "agent_thought_chunk",
+      "content": { "type": "text", "text": "Checking files before editing." }
+    },
+    {
+      "sessionUpdate": "plan",
+      "entries": [
+        { "content": "Read config", "status": "completed" },
+        { "content": "Edit config", "status": "pending" }
+      ]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "oc-read",
+      "kind": "read",
+      "title": "work/app/config.toml",
+      "status": "completed",
+      "locations": [{ "path": "/work/app/config.toml" }],
+      "content": [{ "type": "content", "content": { "type": "text", "text": "port = 8080" } }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "oc-cmd",
+      "kind": "execute",
+      "title": "npm test",
+      "status": "completed",
+      "rawInput": { "command": "npm test" },
+      "content": [{ "type": "content", "content": { "type": "text", "text": "PASS" } }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "oc-edit",
+      "kind": "edit",
+      "title": "work/app/config.toml",
+      "status": "completed",
+      "locations": [{ "path": "/work/app/config.toml" }],
+      "content": [{ "type": "diff", "path": "/work/app/config.toml", "oldText": "8080", "newText": "9090" }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "oc-mcp",
+      "kind": "other",
+      "title": "mcp_fetch",
+      "status": "completed",
+      "rawOutput": { "status": 200, "body": "ok" }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "oc-img",
+      "kind": "read",
+      "title": "logo.png",
+      "status": "completed",
+      "content": [{ "type": "content", "content": { "type": "image", "mimeType": "image/jpeg", "data": "SGVsbG8=" } }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "oc-web",
+      "kind": "search",
+      "title": "websearch",
+      "status": "completed",
+      "content": [{ "type": "content", "content": { "type": "text", "text": "OpenCode docs" } }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "oc-sub",
+      "kind": "other",
+      "title": "task: explore",
+      "status": "completed",
+      "content": [{ "type": "content", "content": { "type": "text", "text": "Explored module" } }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "oc-err",
+      "kind": "execute",
+      "title": "badcmd",
+      "status": "failed",
+      "content": [{ "type": "content", "content": { "type": "text", "text": "command not found" } }]
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "content": { "type": "text", "text": "Config updated." }
+    }
+  ],
+  "expected": [
+    { "kind": "thought", "text": "Checking files before editing." },
+    { "kind": "plan", "todos": ["[completed] Read config", "[pending] Edit config"] },
+    { "kind": "tool", "toolKind": "read", "title": "config.toml", "status": "completed", "text": ["port = 8080"], "locations": ["/work/app/config.toml"] },
+    { "kind": "tool", "toolKind": "execute", "title": "npm test", "status": "completed", "text": ["PASS"] },
+    { "kind": "tool", "toolKind": "edit", "title": "config.toml", "status": "completed", "locations": ["/work/app/config.toml"], "diffs": ["/work/app/config.toml"] },
+    { "kind": "tool", "toolKind": "other", "title": "mcp_fetch", "status": "completed", "text": ["{\n  \"body\": \"ok\",\n  \"status\": 200\n}"] },
+    { "kind": "tool", "toolKind": "read", "title": "logo.png", "status": "completed", "images": ["Image (JPEG, 5 B)"] },
+    { "kind": "tool", "toolKind": "search", "title": "websearch", "status": "completed", "text": ["OpenCode docs"] },
+    { "kind": "tool", "toolKind": "other", "title": "task: explore", "status": "completed", "text": ["Explored module"] },
+    { "kind": "tool", "toolKind": "execute", "title": "badcmd", "status": "failed", "text": ["command not found"] },
+    { "kind": "assistant", "text": "Config updated." }
+  ],
+  "expectedLogs": []
+}

@@ -1,0 +1,117 @@
+{
+  "agent": "dsh",
+  "cwd": "/work/app",
+  "updates": [
+    {
+      "sessionUpdate": "agent_thought_chunk",
+      "content": { "type": "text", "text": "Reading and patching the file." }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "dsh-todo",
+      "kind": "other",
+      "title": "todo_write",
+      "status": "completed",
+      "rawInput": {
+        "todos": [
+          { "content": "Check source", "status": "completed" },
+          { "content": "Run bash", "status": "pending" }
+        ]
+      }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "dsh-cmd",
+      "kind": "other",
+      "title": "bash",
+      "status": "in_progress",
+      "rawInput": { "command": "echo ok", "description": "Print ok" }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "dsh-cmd",
+      "status": "completed",
+      "content": [{ "type": "content", "content": { "type": "text", "text": "ok\n" } }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "dsh-edit",
+      "kind": "other",
+      "title": "edit",
+      "status": "in_progress"
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "dsh-edit",
+      "rawInput": { "file_path": "/work/app/src/a.rs", "old_string": "old", "new_string": "new" }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "dsh-edit",
+      "status": "completed",
+      "content": [{ "type": "content", "content": { "type": "text", "text": "Edited" } }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "dsh-mcp",
+      "kind": "other",
+      "title": "mcp__kv__get",
+      "status": "completed",
+      "rawOutput": "value-1"
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "dsh-img",
+      "kind": "other",
+      "title": "read_image",
+      "status": "completed",
+      "rawInput": { "file_path": "img.png" },
+      "content": [{ "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": "SGVsbG8=" } }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "dsh-web",
+      "kind": "other",
+      "title": "web_search",
+      "status": "completed",
+      "rawInput": { "queries": ["deepseek acp"] },
+      "content": [{ "type": "content", "content": { "type": "text", "text": "Search hits" } }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "dsh-err",
+      "kind": "other",
+      "title": "bash",
+      "status": "failed",
+      "rawInput": { "command": "exit 2" },
+      "content": [{ "type": "content", "content": { "type": "text", "text": "command failed" } }]
+    },
+    {
+      "sessionUpdate": "notice",
+      "message": "Retrying request (1/3)"
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "content": { "type": "text", "text": "Done." }
+    }
+  ],
+  "expected": [
+    { "kind": "thought", "text": "Reading and patching the file." },
+    {
+      "kind": "tool",
+      "toolKind": "think",
+      "title": "Update todos (1/2)",
+      "status": "completed",
+      "todos": ["[completed] Check source", "[pending] Run bash"]
+    },
+    { "kind": "tool", "toolKind": "execute", "title": "echo ok", "status": "completed", "text": ["ok\n"] },
+    { "kind": "tool", "toolKind": "edit", "title": "Edit src/a.rs", "status": "completed", "text": ["Edited"], "locations": ["/work/app/src/a.rs"], "diffs": ["/work/app/src/a.rs"] },
+    { "kind": "tool", "toolKind": "other", "title": "mcp__kv__get", "status": "completed", "text": ["value-1"] },
+    { "kind": "tool", "toolKind": "read", "title": "Read img.png", "status": "completed", "locations": ["/work/app/img.png"], "images": ["Image (PNG, 5 B)"] },
+    { "kind": "tool", "toolKind": "search", "title": "Search deepseek acp", "status": "completed", "text": ["Search hits"] },
+    { "kind": "tool", "toolKind": "execute", "title": "exit 2", "status": "failed", "text": ["command failed"] },
+    { "kind": "notice", "text": "Retrying request (1/3)" },
+    { "kind": "assistant", "text": "Done." }
+  ],
+  "expectedLogs": []
+}

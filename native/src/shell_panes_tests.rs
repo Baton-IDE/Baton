@@ -242,7 +242,7 @@ fn the_same_pane_is_used_in_the_tab_and_in_the_dock(cx: &mut TestAppContext) {
     assert!(app.dock(cx).unwrap().contains(&cx.debug_bounds("permission-option-0").unwrap().center()));
     app.click("permission-option-0", MouseButton::Left, cx);
     assert!(api.calls.borrow().iter().any(|call| call.starts_with("permission ")));
-    pane.update(cx, |_, cx| cx.emit(OpenDiff(Doc::commit("a.rs", "abc", None))));
+    pane.update(cx, |_, cx| cx.emit(OpenDiff(Doc::commit("a.rs", "abc", None), None)));
     cx.run_until_parked();
     assert_eq!(app.doc_home_body(cx), Some(PaneBody::Doc(Doc::commit("a.rs", "abc", None))));
     assert!(app.dock(cx).is_some());

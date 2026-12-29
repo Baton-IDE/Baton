@@ -381,6 +381,7 @@
     "Couldn't find the previous Baton on this computer.": "Couldn't find the previous Baton on this computer.",
     "Couldn't find the workspace folder.": "Couldn't find the workspace folder.",
     "Couldn't find this extension.": "Couldn't find this extension.",
+    "Couldn't find “{name}”.": "Couldn't find “{name}”.",
     "Couldn't generate random numbers.": "Couldn't generate random numbers.",
     "Couldn't handle the request.": "Couldn't handle the request.",
     "Couldn't import accounts: {e}": "Couldn't import accounts: {e}",
@@ -677,6 +678,7 @@
     "Every agent supports stdio servers. HTTP servers are left out for agents that don't support them.": "Every agent supports stdio servers. HTTP servers are left out for agents that don't support them.",
     "Everything is installed.": "Everything is installed.",
     "Executable not found after extracting: {bin_rel}": "Executable not found after extracting: {bin_rel}",
+    "Exit code {code}": "Exit code {code}",
     "Exited": "Exited",
     "Expand": "Expand",
     "Expand all": "Expand all",
@@ -1227,6 +1229,7 @@
     },
     "Review changed files and choose which to merge": "Review changed files and choose which to merge",
     "Reviewing merge": "Reviewing merge",
+    "Revised prompt: {prompt}": "Revised prompt: {prompt}",
     "Role: what to give this member (e.g. writing tests, repetitive work)": "Role: what to give this member (e.g. writing tests, repetitive work)",
     "Run": "Run",
     "Run `dsh tui` in a terminal to sign in.": "Run `dsh tui` in a terminal to sign in.",
@@ -2301,6 +2304,7 @@
     "“{name}” wants to open this address in your browser": "“{name}” wants to open this address in your browser",
     "“{name}” wants to send requests to this address": "“{name}” wants to send requests to this address",
     "“{title}” can't have this value.": "“{title}” can't have this value.",
+    "… middle of output omitted …": "… middle of output omitted …",
     "← Back": "← Back",
     "⌘-click to open the link.": "⌘-click to open the link."
   }

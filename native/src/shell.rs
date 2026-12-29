@@ -1670,7 +1670,7 @@ mod tests {
         let (app, cx) = open(sample_in(&folder), cx);
         let doc = Doc::commit("a.rs", "abc", None);
         let pane = app.shell.read_with(cx, |shell, _| shell.panes["codex:2"].clone());
-        pane.update(cx, |_, cx| cx.emit(OpenDiff(doc.clone())));
+        pane.update(cx, |_, cx| cx.emit(OpenDiff(doc.clone(), None)));
         cx.run_until_parked();
         assert_eq!(app.content(cx), Content::Doc(doc));
     }

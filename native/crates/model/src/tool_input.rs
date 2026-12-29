@@ -85,7 +85,7 @@ fn classify_bare_name(title: &str) -> Option<KnownTool> {
         "list_dir" | "ls" => Some(KnownTool::ListDir),
         "web_search" | "websearch" | "search_web" => Some(KnownTool::WebSearch),
         "web_fetch" | "webfetch" | "fetch" | "fetch_url" | "http_fetch" => Some(KnownTool::WebFetch),
-        "todo_write" | "todowrite" | "todo" | "todos" | "update_plan" => Some(KnownTool::Todo),
+        "todo_write" | "todowrite" | "todo" | "todos" | "update_plan" | "update_steps" => Some(KnownTool::Todo),
         "think" | "sequential_thinking" => Some(KnownTool::Think),
         "session_search" | "session_event_search" => Some(KnownTool::SessionSearch),
         "terminal_open" => Some(KnownTool::TerminalOpen),
@@ -105,23 +105,51 @@ fn classify_bare_name(title: &str) -> Option<KnownTool> {
     }
 }
 
-/// Whether a tool call with these raw fields may be enriched now or when `rawInput` arrives later.
-pub fn needs_enrichment(tool_kind: &str, title: &str) -> bool {
-    (tool_kind.is_empty() || tool_kind == "other") && classify_bare_name(title).is_some()
+/// Match either a bare known tool name (`"bash"`, `"update_steps"`) or `"Run <known>"` (Antigravity).
+fn classify_tool_title(title: &str) -> Option<KnownTool> {
+    let trimmed = title.trim();
+    if let Some(rest) = trimmed.strip_prefix("Run ") {
+        return classify_bare_name(rest);
+    }
+    classify_bare_name(trimmed)
 }
 
-/// Enrich a [`ChatItem::Tool`] in place when the agent omitted kind/title/locations/diffs.
+/// Whether a tool call with these raw fields may be enriched now or when `rawInput` arrives later.
+pub fn needs_enrichment(tool_kind: &str, title: &str) -> bool {
+    (tool_kind.is_empty() || tool_kind == "other") && classify_tool_title(title).is_some()
+}
+
+/// Enrich a [`ChatItem::Tool`] in place when the agent omitted kind/title/locations/diffs or only sent `rawOutput`.
 pub fn enrich_item(cwd: &str, item: &mut ChatItem) {
     if let ChatItem::Tool {
         title,
         tool_kind,
+        status,
         content,
         locations,
         raw_input,
+        extra,
         ..
     } = item
     {
         enrich_tool(cwd, title, tool_kind, content, locations, raw_input.as_ref());
+        shorten_path_title(cwd, title, locations);
+        if status == "completed" || status == "failed" {
+            let raw_output = extra.get("rawOutput");
+            if let Some(raw_output) = raw_output {
+                add_saved_image_location(locations, raw_output);
+            }
+            if !has_real_tool_content(content) {
+                let derived = raw_output.map(derive_raw_output).unwrap_or_default();
+                if !derived.is_empty() {
+                    *content = derived;
+                } else if let Some(code) = terminal_exit_code_from_meta(extra.get("_meta"))
+                    && code != 0
+                {
+                    *content = vec![ToolCallContent::text(t!("Exit code {code}", code))];
+                }
+            }
+        }
     }
 }
 
@@ -138,7 +166,7 @@ pub fn enrich_tool(
     if !tool_kind.is_empty() && tool_kind != "other" {
         return;
     }
-    let Some(known) = classify_bare_name(title) else {
+    let Some(known) = classify_tool_title(title) else {
         return;
     };
 
@@ -595,11 +623,11 @@ pub fn resolve_permission_tool(req: &PermissionRequest, session: Option<&Session
 /// Extract shell command, description, and optional working directory from `rawInput`.
 pub fn shell_input(raw_input: Option<&Value>) -> Option<ShellInput> {
     let obj = raw_input.and_then(Value::as_object)?;
-    let command = non_empty_str(obj, &["command", "cmd", "script"])
+    let command = non_empty_str(obj, &["command", "cmd", "script", "CommandLine"])
         .map(|s| s.trim().to_owned())
         .unwrap_or_default();
-    let description = non_empty_str(obj, &["description", "desc"]).map(|s| s.trim().to_owned());
-    let cwd = non_empty_str(obj, &["workdir", "cwd", "working_directory", "workingDirectory"])
+    let description = non_empty_str(obj, &["description", "desc", "toolSummary"]).map(|s| s.trim().to_owned());
+    let cwd = non_empty_str(obj, &["workdir", "cwd", "working_directory", "workingDirectory", "Cwd"])
         .map(|s| s.trim().to_owned());
     if command.is_empty() && description.is_none() {
         return None;
@@ -611,13 +639,14 @@ pub fn shell_input(raw_input: Option<&Value>) -> Option<ShellInput> {
     })
 }
 
-/// Extract plan/todo entries from a todo tool's `rawInput` (`{ "todos": [...] }` or `[...]`).
+/// Extract plan/todo entries from a todo tool's `rawInput` (`{ "todos" | "plan" | "steps": [...] }` or `[...]`).
 pub fn todo_entries(raw_input: Option<&Value>) -> Option<Vec<PlanEntry>> {
     let value = raw_input?;
     let arr = match value {
         Value::Object(obj) => obj
             .get("todos")
             .or_else(|| obj.get("plan"))
+            .or_else(|| obj.get("steps"))
             .and_then(Value::as_array)?,
         Value::Array(arr) => arr,
         _ => return None,
@@ -651,7 +680,8 @@ fn normalize_todo_status(status: &str) -> Option<&'static str> {
         "" | "pending" | "todo" | "not_started" | "open" => Some("pending"),
         "in_progress" | "in-progress" | "inprogress" | "active" | "running" | "working" => Some("in_progress"),
         "completed" | "complete" | "done" | "finished" => Some("completed"),
-        "cancelled" | "canceled" => Some("cancelled"),
+        "cancelled" | "canceled" | "skipped" => Some("cancelled"),
+        "failed" => Some("failed"),
         _ => None,
     }
 }
@@ -869,12 +899,554 @@ fn is_absolute_path(path: &str) -> bool {
         || (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\'))
 }
 
-/// OpenCode titles a file tool with the path from the root of the disk (without its first slash) when the
-/// folder isn't a Git repository; show such a path from `cwd` instead.
+/// Maximum bytes kept in a streamed tool output buffer before the middle is omitted.
+pub const MAX_TOOL_OUTPUT_BYTES: usize = 256 * 1024;
+const OUTPUT_HEAD_BYTES: usize = 128 * 1024;
+const OUTPUT_TAIL_BYTES: usize = 128 * 1024;
+const OUTPUT_TAIL_SLACK: usize = 32 * 1024;
+const MAX_OSC_LEN: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum AnsiState {
+    #[default]
+    Normal,
+    Esc,
+    Csi,
+    Osc(usize),
+    OscEsc,
+    StringTerm(usize),
+    StringTermEsc,
+    Charset,
+}
+
+/// Incremental collector for `_meta.terminal_output_delta`, `_meta.terminal_output`, and
+/// `_meta.mcp_output_delta` chunks: strips ANSI escapes across chunk boundaries, lets `\r`
+/// overwrite progress lines (while keeping `\r\n` as `\n`), and caps total size around 256 KB.
+#[derive(Debug, Clone, Default)]
+pub struct ToolOutputStream {
+    ansi: AnsiState,
+    pending_cr: bool,
+    truncated: bool,
+    head: String,
+    tail: String,
+    has_exit_line: bool,
+    pub has_text_block: bool,
+    pub from_terminal: bool,
+    pub from_mcp_progress: bool,
+}
+
+impl ToolOutputStream {
+    /// Push a raw output chunk into `dst` (cheap in-place append while under the 256 KB cap).
+    pub fn push_chunk(&mut self, dst: &mut String, chunk: &str) {
+        if chunk.is_empty() {
+            return;
+        }
+        if self.truncated {
+            Self::filter_into(&mut self.ansi, &mut self.pending_cr, &mut self.tail, chunk);
+            self.compact_tail();
+            self.sync_truncated(dst);
+        } else {
+            Self::filter_into(&mut self.ansi, &mut self.pending_cr, dst, chunk);
+            if dst.len() > MAX_TOOL_OUTPUT_BYTES {
+                self.enter_truncated(dst);
+            }
+        }
+    }
+
+    /// Push a progress line (e.g. `mcp_output_delta`), separating from prior text with `\n`.
+    pub fn push_progress_line(&mut self, dst: &mut String, line: &str) {
+        if line.is_empty() {
+            return;
+        }
+        let current = if self.truncated { &self.tail } else { &*dst };
+        if !current.is_empty() && !current.ends_with('\n') && !self.pending_cr {
+            self.push_chunk(dst, "\n");
+        }
+        self.push_chunk(dst, line);
+    }
+
+    /// Append `"Exit code N"` once for a non-zero exit code. Returns `true` if `dst` changed.
+    pub fn push_exit_code(&mut self, dst: &mut String, code: i64) -> bool {
+        if code == 0 || self.has_exit_line {
+            return false;
+        }
+        self.has_exit_line = true;
+        self.pending_cr = false;
+        let line = t!("Exit code {code}", code);
+        if self.truncated {
+            if !self.tail.is_empty() && !self.tail.ends_with('\n') {
+                self.tail.push('\n');
+            }
+            self.tail.push_str(&line);
+            self.compact_tail();
+            self.sync_truncated(dst);
+        } else {
+            if !dst.is_empty() && !dst.ends_with('\n') {
+                dst.push('\n');
+            }
+            dst.push_str(&line);
+        }
+        true
+    }
+
+    fn filter_into(ansi: &mut AnsiState, pending_cr: &mut bool, buf: &mut String, chunk: &str) {
+        for ch in chunk.chars() {
+            match *ansi {
+                AnsiState::Normal => {
+                    if ch == '\x1b' {
+                        *ansi = AnsiState::Esc;
+                    } else if ch == '\r' {
+                        *pending_cr = true;
+                    } else if ch == '\n' {
+                        *pending_cr = false;
+                        buf.push('\n');
+                    } else {
+                        if *pending_cr {
+                            *pending_cr = false;
+                            let line_start = buf.rfind('\n').map_or(0, |pos| pos + 1);
+                            buf.truncate(line_start);
+                        }
+                        buf.push(ch);
+                    }
+                }
+                AnsiState::Esc => {
+                    *ansi = match ch {
+                        '[' => AnsiState::Csi,
+                        ']' => AnsiState::Osc(0),
+                        'P' | 'X' | '^' | '_' => AnsiState::StringTerm(0),
+                        '(' | ')' | '*' | '+' | '-' | '.' | '/' | '#' => AnsiState::Charset,
+                        _ => AnsiState::Normal,
+                    };
+                }
+                AnsiState::Csi => {
+                    if !matches!(ch, '\x20'..='\x3f') {
+                        *ansi = AnsiState::Normal;
+                    }
+                }
+                AnsiState::Osc(len) => {
+                    if ch == '\x07' {
+                        *ansi = AnsiState::Normal;
+                    } else if ch == '\x1b' {
+                        *ansi = AnsiState::OscEsc;
+                    } else if len + 1 >= MAX_OSC_LEN {
+                        *ansi = AnsiState::Normal;
+                    } else {
+                        *ansi = AnsiState::Osc(len + 1);
+                    }
+                }
+                AnsiState::OscEsc => {
+                    if ch == '\\' {
+                        *ansi = AnsiState::Normal;
+                    } else {
+                        *ansi = match ch {
+                            '[' => AnsiState::Csi,
+                            ']' => AnsiState::Osc(0),
+                            _ => AnsiState::Normal,
+                        };
+                    }
+                }
+                AnsiState::StringTerm(len) => {
+                    if ch == '\x1b' {
+                        *ansi = AnsiState::StringTermEsc;
+                    } else if len + 1 >= MAX_OSC_LEN {
+                        *ansi = AnsiState::Normal;
+                    } else {
+                        *ansi = AnsiState::StringTerm(len + 1);
+                    }
+                }
+                AnsiState::StringTermEsc => {
+                    *ansi = if ch == '\\' { AnsiState::Normal } else { AnsiState::StringTerm(0) };
+                }
+                AnsiState::Charset => {
+                    *ansi = AnsiState::Normal;
+                }
+            }
+        }
+    }
+
+    fn enter_truncated(&mut self, dst: &mut String) {
+        let head_end = floor_char_boundary(dst, OUTPUT_HEAD_BYTES);
+        let tail_start = ceil_char_boundary(dst, dst.len().saturating_sub(OUTPUT_TAIL_BYTES));
+        self.head = dst[..head_end].to_owned();
+        self.tail = dst[tail_start..].to_owned();
+        self.truncated = true;
+        self.sync_truncated(dst);
+    }
+
+    fn compact_tail(&mut self) {
+        if self.tail.len() > OUTPUT_TAIL_BYTES + OUTPUT_TAIL_SLACK {
+            let cut = ceil_char_boundary(&self.tail, self.tail.len() - OUTPUT_TAIL_BYTES);
+            self.tail.drain(..cut);
+        }
+    }
+
+    fn sync_truncated(&self, dst: &mut String) {
+        let omitted = t!("… middle of output omitted …");
+        let tail_start = ceil_char_boundary(&self.tail, self.tail.len().saturating_sub(OUTPUT_TAIL_BYTES));
+        let tail = &self.tail[tail_start..];
+        dst.clear();
+        dst.reserve(self.head.len() + omitted.len() + tail.len() + 2);
+        dst.push_str(&self.head);
+        if !dst.ends_with('\n') {
+            dst.push('\n');
+        }
+        dst.push_str(omitted);
+        if !tail.starts_with('\n') {
+            dst.push('\n');
+        }
+        dst.push_str(tail);
+    }
+}
+
+fn floor_char_boundary(s: &str, idx: usize) -> usize {
+    let mut i = idx.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn ceil_char_boundary(s: &str, idx: usize) -> usize {
+    let mut i = idx.min(s.len());
+    while i < s.len() && !s.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
+/// Whether `content` holds any real output beyond terminal placeholders.
+pub fn has_real_tool_content(content: &[ToolCallContent]) -> bool {
+    content.iter().any(|part| !matches!(part, ToolCallContent::Terminal { .. }))
+}
+
+/// Extract an integer exit code from `_meta.terminal_exit`.
+pub fn terminal_exit_code_from_meta(meta: Option<&Value>) -> Option<i64> {
+    let exit = meta?.as_object()?.get("terminal_exit")?.as_object()?;
+    int_field(exit, &["exit_code", "exitCode"])
+}
+
+/// Extract an integer exit code from `rawOutput` when it carries one.
+pub fn exit_code_from_raw_output(raw_output: Option<&Value>) -> Option<i64> {
+    let obj = raw_output?.as_object()?;
+    int_field(obj, &["exit_code", "exitCode"])
+}
+
+/// Add a saved image path from image-generation `rawOutput` to `locations` when missing.
+pub fn add_saved_image_location(locations: &mut Vec<ToolLocation>, raw_output: &Value) {
+    let Some(path) = raw_output
+        .as_object()
+        .and_then(|obj| non_empty_str(obj, &["savedPath", "saved_path"]))
+    else {
+        return;
+    };
+    let target = canonical_compare_path(path);
+    if !locations.iter().any(|loc| canonical_compare_path(&loc.path) == target) {
+        locations.push(ToolLocation {
+            path: path.trim().to_owned(),
+            line: None,
+        });
+    }
+}
+
+/// Derive readable tool call content from `rawOutput` for finished tool calls that carry no `content`.
+pub fn derive_raw_output(raw_output: &Value) -> Vec<ToolCallContent> {
+    match raw_output {
+        Value::Null => Vec::new(),
+        Value::String(s) => {
+            if s.is_empty() {
+                Vec::new()
+            } else {
+                vec![ToolCallContent::text(s.clone())]
+            }
+        }
+        Value::Object(obj) => derive_raw_output_object(obj, raw_output),
+        other => pretty_json_content(other).into_iter().collect(),
+    }
+}
+
+fn derive_raw_output_object(obj: &Map<String, Value>, raw: &Value) -> Vec<ToolCallContent> {
+    // Empty object or `{ exit_code: 0 | null }` -> nothing; non-zero exit code -> short exit line.
+    if obj.is_empty() || obj.keys().all(|k| k == "exit_code" || k == "exitCode") {
+        return match int_field(obj, &["exit_code", "exitCode"]) {
+            Some(code) if code != 0 => vec![ToolCallContent::text(t!("Exit code {code}", code))],
+            _ => Vec::new(),
+        };
+    }
+
+    // Image generation savedPath (when Codex filtered out resource_link or sent only savedPath).
+    if let Some(saved_path) = non_empty_str(obj, &["savedPath", "saved_path"])
+        && !obj.contains_key("result")
+        && !obj.contains_key("error")
+    {
+        let mut out = Vec::new();
+        if let Some(prompt) = non_empty_str(obj, &["revisedPrompt", "revised_prompt"]) {
+            out.push(ToolCallContent::text(t!("Revised prompt: {prompt}", prompt = prompt.trim())));
+        }
+        out.push(resource_link_content(saved_path.trim()));
+        return out;
+    }
+
+    // MCP `{ result, error }` wrapper (e.g. Codex) or direct `{ content: [...], structuredContent }`.
+    if obj.contains_key("result") || obj.contains_key("error") {
+        let mut out = Vec::new();
+        if let Some(err) = obj.get("error")
+            && !err.is_null()
+            && let Some(msg) = error_message(err)
+        {
+            out.push(ToolCallContent::text(msg));
+        }
+        if let Some(res) = obj.get("result")
+            && !res.is_null()
+        {
+            out.extend(derive_mcp_result(res));
+        }
+        return out;
+    }
+    if looks_like_mcp_result(obj) {
+        return derive_mcp_result(raw);
+    }
+
+    pretty_json_content(raw).into_iter().collect()
+}
+
+fn looks_like_mcp_result(obj: &Map<String, Value>) -> bool {
+    if obj.contains_key("structuredContent") || obj.contains_key("structured_content") {
+        return true;
+    }
+    obj.get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            !arr.is_empty()
+                && arr.iter().all(|item| {
+                    item.as_object()
+                        .and_then(|o| o.get("type"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| matches!(t, "text" | "image" | "resource_link" | "resource" | "audio"))
+                })
+        })
+}
+
+fn derive_mcp_result(res: &Value) -> Vec<ToolCallContent> {
+    match res {
+        Value::Null => Vec::new(),
+        Value::String(s) => (!s.is_empty()).then(|| ToolCallContent::text(s.clone())).into_iter().collect(),
+        Value::Object(obj) => {
+            let has_content_arr = obj.get("content").and_then(Value::as_array).is_some();
+            let structured = obj.get("structuredContent").or_else(|| obj.get("structured_content")).filter(|v| !v.is_null());
+            if !has_content_arr && structured.is_none() {
+                if obj.is_empty() {
+                    return Vec::new();
+                }
+                return pretty_json_content(res).into_iter().collect();
+            }
+            let mut out = Vec::new();
+            let mut has_text = false;
+            if let Some(blocks) = obj.get("content").and_then(Value::as_array) {
+                for block in blocks {
+                    if let Some((part, is_text)) = mcp_block_to_content(block) {
+                        has_text |= is_text;
+                        out.push(part);
+                    }
+                }
+            }
+            if !has_text
+                && let Some(sc) = structured
+                && let Some(pretty) = pretty_json_content(sc)
+            {
+                out.push(pretty);
+            }
+            out
+        }
+        other => pretty_json_content(other).into_iter().collect(),
+    }
+}
+
+fn mcp_block_to_content(block: &Value) -> Option<(ToolCallContent, bool)> {
+    let obj = block.as_object()?;
+    match obj.get("type").and_then(Value::as_str) {
+        Some("text") => {
+            let text = obj.get("text").and_then(Value::as_str)?;
+            if text.is_empty() {
+                None
+            } else {
+                Some((ToolCallContent::text(text.to_owned()), true))
+            }
+        }
+        Some("image") => {
+            let mut extra = Map::new();
+            if let Some(mime) = non_empty_str(obj, &["mimeType", "mime_type"]) {
+                extra.insert("mimeType".to_owned(), Value::String(mime.to_owned()));
+            }
+            if let Some(data) = non_empty_str(obj, &["data"]) {
+                extra.insert("data".to_owned(), Value::String(data.to_owned()));
+            }
+            if let Some(uri) = non_empty_str(obj, &["uri"]) {
+                extra.insert("uri".to_owned(), Value::String(uri.to_owned()));
+            }
+            Some((
+                ToolCallContent::Content {
+                    content: Some(ContentBlock {
+                        block_type: "image".to_owned(),
+                        text: None,
+                        extra,
+                    }),
+                    extra: Map::new(),
+                },
+                false,
+            ))
+        }
+        Some("resource_link") => {
+            let mut extra = obj.clone();
+            extra.remove("type");
+            Some((
+                ToolCallContent::Content {
+                    content: Some(ContentBlock {
+                        block_type: "resource_link".to_owned(),
+                        text: None,
+                        extra,
+                    }),
+                    extra: Map::new(),
+                },
+                false,
+            ))
+        }
+        Some("resource") => {
+            let res = obj.get("resource").and_then(Value::as_object)?;
+            if let Some(text) = res.get("text").and_then(Value::as_str)
+                && !text.is_empty()
+            {
+                return Some((ToolCallContent::text(text.to_owned()), true));
+            }
+            let uri = non_empty_str(res, &["uri"])?;
+            let mut extra = Map::new();
+            extra.insert("uri".to_owned(), Value::String(uri.to_owned()));
+            if let Some(name) = non_empty_str(res, &["name"]) {
+                extra.insert("name".to_owned(), Value::String(name.to_owned()));
+            }
+            Some((
+                ToolCallContent::Content {
+                    content: Some(ContentBlock {
+                        block_type: "resource_link".to_owned(),
+                        text: None,
+                        extra,
+                    }),
+                    extra: Map::new(),
+                },
+                false,
+            ))
+        }
+        _ => pretty_json_content(block).map(|c| (c, false)),
+    }
+}
+
+fn resource_link_content(path: &str) -> ToolCallContent {
+    let name = path
+        .split(['/', '\\'])
+        .rfind(|part| !part.is_empty())
+        .unwrap_or(path);
+    let mut extra = Map::new();
+    extra.insert("name".to_owned(), Value::String(name.to_owned()));
+    extra.insert("uri".to_owned(), Value::String(path.to_owned()));
+    ToolCallContent::Content {
+        content: Some(ContentBlock {
+            block_type: "resource_link".to_owned(),
+            text: None,
+            extra,
+        }),
+        extra: Map::new(),
+    }
+}
+
+fn error_message(err: &Value) -> Option<String> {
+    match err {
+        Value::Null => None,
+        Value::String(s) => (!s.trim().is_empty()).then(|| s.clone()),
+        Value::Object(obj) => non_empty_str(obj, &["message", "error"])
+            .map(str::to_owned)
+            .or_else(|| (!obj.is_empty()).then(|| serde_json::to_string_pretty(err).unwrap_or_default())),
+        other => Some(other.to_string()),
+    }
+}
+
+fn pretty_json_content(val: &Value) -> Option<ToolCallContent> {
+    serde_json::to_string_pretty(val)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(ToolCallContent::text)
+}
+
+/// Normalize paths for equality checks, treating macOS `/private/{var,tmp,etc}` as `/{var,tmp,etc}`.
+fn canonical_compare_path(path: &str) -> String {
+    let norm = normalize_slashes(path.trim());
+    let norm = norm.trim_end_matches('/');
+    if let Some(rest) = norm.strip_prefix("/private")
+        && (rest == "/var"
+            || rest.starts_with("/var/")
+            || rest == "/tmp"
+            || rest.starts_with("/tmp/")
+            || rest == "/etc"
+            || rest.starts_with("/etc/"))
+    {
+        return rest.to_owned();
+    }
+    norm.to_owned()
+}
+
+/// Lexically resolve a relative `../` path against `cwd` (clamping `..` at root `/`).
+fn resolve_relative_lexically(cwd: &str, rel: &str) -> String {
+    let norm_cwd = normalize_slashes(cwd.trim());
+    let (drive, cwd_rest) = if norm_cwd.as_bytes().get(1) == Some(&b':') {
+        (&norm_cwd[..2], norm_cwd[2..].trim_start_matches('/'))
+    } else {
+        ("", norm_cwd.trim_start_matches('/'))
+    };
+    let mut parts: Vec<&str> = cwd_rest
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    let norm_rel = normalize_slashes(rel.trim());
+    for seg in norm_rel.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    format!("{drive}/{}", parts.join("/"))
+}
+
+/// Shorten overly verbose file-tool titles against `cwd` when a location names the same file:
+/// - OpenCode: whole path from the root without its leading slash (e.g. `"work/app/src/a.rs"`)
+/// - Antigravity: `"<word> ../../…path"` (e.g. `"File ../../../../../var/x/hello.txt"`)
 pub fn shorten_path_title(cwd: &str, title: &mut String, locations: &[ToolLocation]) {
     let whole = |path: &str| path.strip_prefix('/').is_some_and(|rest| !rest.is_empty() && rest == title.as_str());
     if let Some(location) = locations.iter().find(|location| whole(&location.path)) {
         *title = display_path(cwd, &location.path);
+        return;
+    }
+
+    let Some((word, rest)) = title.split_once(' ') else {
+        return;
+    };
+    if word.is_empty() || word.chars().any(char::is_whitespace) {
+        return;
+    }
+    let deep_up = rest.starts_with("../../") || rest.starts_with("..\\..\\");
+    let single_up = rest.starts_with("../") || rest.starts_with("..\\");
+    if !deep_up && !single_up {
+        return;
+    }
+    let resolved = canonical_compare_path(&resolve_relative_lexically(cwd, rest));
+    if let Some(location) = locations
+        .iter()
+        .find(|loc| canonical_compare_path(&loc.path) == resolved)
+    {
+        let shown = display_path(cwd, &location.path);
+        if deep_up || !is_absolute_path(&shown) {
+            *title = format!("{word} {shown}");
+        }
     }
 }
 
@@ -882,10 +1454,9 @@ pub fn shorten_path_title(cwd: &str, title: &mut String, locations: &[ToolLocati
 fn display_path(cwd: &str, path: &str) -> String {
     let path = path.trim();
     if !cwd.is_empty() && is_absolute_path(path) {
-        let root = normalize_slashes(cwd);
-        let root = root.trim_end_matches('/');
-        let norm = normalize_slashes(path);
-        if let Some(rest) = norm.strip_prefix(root).and_then(|r| r.strip_prefix('/')) {
+        let root = canonical_compare_path(cwd);
+        let norm = canonical_compare_path(path);
+        if let Some(rest) = norm.strip_prefix(&root).and_then(|r| r.strip_prefix('/')) {
             let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
             if !parts.is_empty() && !parts.contains(&"..") {
                 return parts.join("/");
@@ -1208,5 +1779,213 @@ mod tests {
         assert_eq!(image_label(Some("image/jpeg; charset=binary"), Some("SGVsbG8=")), "Image (JPEG, 5 B)");
         assert_eq!(image_label(Some("image/webp"), None), "Image (WebP)");
         assert_eq!(image_label(None, None), "Image");
+    }
+
+    #[test]
+    fn antigravity_update_steps_run_prefix_shell_and_relative_titles() {
+        // update_steps with "Run update_steps" title and steps/title/done schema.
+        let (title, kind, _, _) = run(
+            "/work",
+            "Run update_steps",
+            "other",
+            json!({ "steps": [
+                { "title": "Inspect", "status": "done" },
+                { "title": "Patch", "status": "in_progress" },
+                { "title": "Verify", "status": "pending" },
+            ] }),
+        );
+        assert_eq!(kind, "think");
+        assert_eq!(title, "Update todos (1/3)");
+
+        let entries = todo_entries(Some(&json!({ "steps": [
+            { "title": "Inspect", "status": "done" },
+            { "title": "Skip", "status": "skipped" },
+        ] })))
+        .unwrap();
+        assert_eq!(entries[0].content, "Inspect");
+        assert_eq!(entries[0].status, "completed");
+        assert_eq!(entries[1].status, "cancelled");
+
+        // "Run <unknown>" is NOT enriched.
+        let (title, kind, _, _) = run("/work", "Run custom_tool", "other", json!({ "CommandLine": "ls" }));
+        assert_eq!((title.as_str(), kind.as_str()), ("Run custom_tool", "other"));
+
+        // CommandLine and toolSummary in shell_input and Run run_command.
+        let shell = shell_input(Some(&json!({
+            "CommandLine": "cargo test -p baton-model",
+            "toolSummary": "Run model tests"
+        })))
+        .unwrap();
+        assert_eq!(shell.command, "cargo test -p baton-model");
+        assert_eq!(shell.description.as_deref(), Some("Run model tests"));
+        let (title, kind, _, _) = run(
+            "/work",
+            "Run run_command",
+            "other",
+            json!({ "CommandLine": "ls -la", "toolSummary": "List files" }),
+        );
+        assert_eq!((title.as_str(), kind.as_str()), ("ls -la", "execute"));
+
+        // Relative ../../ titles shortened when matching a location (macOS /var == /private/var).
+        let mut title = "File ../../../../../var/x/hello.txt".to_owned();
+        let locs = [ToolLocation { path: "/private/var/x/hello.txt".into(), line: None }];
+        shorten_path_title("/private/var/x", &mut title, &locs);
+        assert_eq!(title, "File hello.txt");
+
+        let mut title_var_cwd = "File ../../../../../var/x/sub/hello.txt".to_owned();
+        let locs_var = [ToolLocation { path: "/private/var/x/sub/hello.txt".into(), line: None }];
+        shorten_path_title("/var/x", &mut title_var_cwd, &locs_var);
+        assert_eq!(title_var_cwd, "File sub/hello.txt");
+
+        let mut title_outside = "File ../../../../../var/x/hello.txt".to_owned();
+        shorten_path_title("/work/app", &mut title_outside, &locs);
+        assert_eq!(title_outside, "File /private/var/x/hello.txt");
+
+        let mut title_mismatch = "File ../../../../../var/x/other.txt".to_owned();
+        shorten_path_title("/private/var/x", &mut title_mismatch, &locs);
+        assert_eq!(title_mismatch, "File ../../../../../var/x/other.txt");
+    }
+
+    #[test]
+    fn tool_output_stream_strips_split_ansi_overwrites_cr_and_caps_at_256kb() {
+        let mut stream = ToolOutputStream::default();
+        let mut out = String::new();
+        // Split CSI sequence across two chunks + OSC + \r progress + \r\n across chunks.
+        stream.push_chunk(&mut out, "Hello \x1b");
+        stream.push_chunk(&mut out, "[31mred\x1b[0m\x1b]0;title\x07\r");
+        stream.push_chunk(&mut out, "\n10%\r50%\r100%\n");
+        assert_eq!(out, "Hello red\n100%\n");
+        assert!(stream.push_exit_code(&mut out, 2));
+        assert!(!stream.push_exit_code(&mut out, 2));
+        assert_eq!(out, "Hello red\n100%\nExit code 2");
+
+        // 256 KB cap with multibyte UTF-8 characters (3 bytes each) never panics and keeps start + end.
+        let mut big_stream = ToolOutputStream::default();
+        let mut big_out = String::new();
+        let chunk = "가".repeat(4000); // 12,000 bytes
+        big_stream.push_chunk(&mut big_out, "START_MARKER\n");
+        for _ in 0..30 {
+            big_stream.push_chunk(&mut big_out, &chunk);
+        }
+        big_stream.push_chunk(&mut big_out, "\nEND_MARKER");
+        assert!(big_out.starts_with("START_MARKER\n"));
+        assert!(big_out.contains("omitted"));
+        assert!(big_out.ends_with("\nEND_MARKER"));
+        assert!(big_out.len() <= MAX_TOOL_OUTPUT_BYTES + 256);
+    }
+
+    #[test]
+    fn derives_readable_content_from_raw_output_variants() {
+        // MCP text + structuredContent -> text only (no structuredContent JSON).
+        let mcp_text = derive_raw_output(&json!({
+            "result": {
+                "content": [{ "type": "text", "text": "Hello MCP" }],
+                "structuredContent": { "ignored": true }
+            },
+            "error": null
+        }));
+        assert_eq!(mcp_text.len(), 1);
+        assert_eq!(mcp_text[0].as_text(), Some("Hello MCP"));
+
+        // MCP structuredContent with no text -> pretty JSON.
+        let mcp_structured = derive_raw_output(&json!({
+            "result": { "content": [], "structuredContent": { "ok": true, "n": 2 } },
+            "error": null
+        }));
+        assert_eq!(mcp_structured.len(), 1);
+        // The order of the keys depends on the features serde_json is built with.
+        let shown = mcp_structured[0].as_text().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(shown).unwrap(), json!({ "ok": true, "n": 2 }));
+        assert_eq!(shown.lines().count(), 4);
+
+        // MCP image + resource_link.
+        let mcp_media = derive_raw_output(&json!({
+            "result": {
+                "content": [
+                    { "type": "image", "mimeType": "image/png", "data": "SGVsbG8=" },
+                    { "type": "resource_link", "name": "doc.md", "uri": "file:///work/doc.md" }
+                ]
+            },
+            "error": null
+        }));
+        assert_eq!(mcp_media.len(), 2);
+        assert_eq!(tool_content_image(&mcp_media[0]).unwrap().mime_type, Some("image/png"));
+        assert!(matches!(
+            &mcp_media[1],
+            ToolCallContent::Content { content: Some(b), .. } if b.block_type == "resource_link"
+        ));
+
+        // MCP error message.
+        let mcp_err = derive_raw_output(&json!({ "result": null, "error": { "message": "Timeout" } }));
+        assert_eq!(mcp_err.len(), 1);
+        assert_eq!(mcp_err[0].as_text(), Some("Timeout"));
+
+        // Plain string, other object, zero/absent exit code, non-zero exit code.
+        assert_eq!(derive_raw_output(&json!("plain text"))[0].as_text(), Some("plain text"));
+        assert_eq!(derive_raw_output(&json!({ "a": 1 }))[0].as_text(), Some("{\n  \"a\": 1\n}"));
+        assert!(derive_raw_output(&json!({ "exit_code": 0 })).is_empty());
+        assert!(derive_raw_output(&json!({ "exit_code": null })).is_empty());
+        assert!(derive_raw_output(&json!({})).is_empty());
+        assert_eq!(derive_raw_output(&json!({ "exit_code": 1 }))[0].as_text(), Some("Exit code 1"));
+
+        // Saved image path from image generation.
+        let raw_img = json!({ "status": "completed", "revisedPrompt": null, "fileId": "f1", "savedPath": "/work/cat.png" });
+        let img_out = derive_raw_output(&raw_img);
+        assert_eq!(img_out.len(), 1);
+        assert!(matches!(
+            &img_out[0],
+            ToolCallContent::Content { content: Some(b), .. }
+            if b.block_type == "resource_link" && b.extra.get("uri").and_then(Value::as_str) == Some("/work/cat.png")
+        ));
+        let mut locs = Vec::new();
+        add_saved_image_location(&mut locs, &raw_img);
+        assert_eq!(locs, [ToolLocation { path: "/work/cat.png".into(), line: None }]);
+    }
+
+    #[test]
+    fn enrich_item_derives_raw_output_on_load_without_replacing_real_content() {
+        let session = Session::from_saved_value(json!({
+            "key": "codex:s1",
+            "agentId": "codex",
+            "sessionId": "s1",
+            "cwd": "/work",
+            "items": [
+                {
+                    "kind": "tool",
+                    "id": "t1",
+                    "toolCallId": "c1",
+                    "title": "docs: search",
+                    "toolKind": "execute",
+                    "status": "completed",
+                    "content": [],
+                    "locations": [],
+                    "rawOutput": { "result": { "content": [{ "type": "text", "text": "loaded ok" }] }, "error": null }
+                },
+                {
+                    "kind": "tool",
+                    "id": "t2",
+                    "toolCallId": "c2",
+                    "title": "docs: keep",
+                    "toolKind": "execute",
+                    "status": "completed",
+                    "content": [{ "type": "content", "content": { "type": "text", "text": "agent text" } }],
+                    "locations": [],
+                    "rawOutput": { "result": { "content": [{ "type": "text", "text": "should not replace" }] }, "error": null }
+                }
+            ]
+        }))
+        .unwrap();
+
+        match &session.items[0] {
+            ChatItem::Tool { content, .. } => assert_eq!(content[0].as_text(), Some("loaded ok")),
+            other => panic!("unexpected {other:?}"),
+        }
+        match &session.items[1] {
+            ChatItem::Tool { content, .. } => {
+                assert_eq!(content.len(), 1);
+                assert_eq!(content[0].as_text(), Some("agent text"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }

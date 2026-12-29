@@ -10,6 +10,7 @@ mod about;
 mod bench;
 mod chat_banners;
 mod chat_heights;
+mod chat_links;
 mod chat_pane;
 mod chat_rows;
 mod chat_search;

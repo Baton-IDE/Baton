@@ -23,7 +23,7 @@ pub use team::{
     AUTO_TEAM, ApplyOutcome, ChangedFile, InboxItem, Lead, MergeReport, MergeState, TaskChanges, TaskInfo, TaskParent, TaskSession,
     TaskStatus, TaskUsage, Team, TeamMember, UnmergedPatch,
 };
-pub use turns::{Turn, group_turns, group_turns_from, regroup_from};
+pub use turns::{Kept, Turn, group_turns, group_turns_from, is_generated_image, regroup_from};
 pub use types::{
     AccountUsage, AgentCommand, AgentInfo, AgentStatus, AgentStatusEntry, Attachment, AuthAccount,
     AuthMethod, AuthPrompt, AuthStatus, ChatItem, ConfigOption, ConfigOptionChoice, ConfigValue,

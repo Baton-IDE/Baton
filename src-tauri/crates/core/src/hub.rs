@@ -1328,10 +1328,15 @@ async fn pump_incoming(
 /// Environment Baton gives an agent unless the user set the variable. Claude
 /// Code and OpenCode fail an MCP tool call after 60 s (and Claude moves one
 /// that runs past 2 min to the background); Baton's `wait` blocks longer than
-/// that on purpose.
+/// that on purpose. Recent Claude models also omit thinking text unless
+/// `CLAUDE_CODE_THINKING_DISPLAY=summarized` is set.
 fn agent_default_env(agent_id: &str) -> &'static [(&'static str, &'static str)] {
     match agent_id {
-        "claude" => &[("MCP_TOOL_TIMEOUT", "330000"), ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0")],
+        "claude" => &[
+            ("MCP_TOOL_TIMEOUT", "330000"),
+            ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
+            ("CLAUDE_CODE_THINKING_DISPLAY", "summarized"),
+        ],
         "opencode" => &[("OPENCODE_CONFIG_CONTENT", r#"{"experimental":{"mcp_timeout":330000}}"#)],
         _ => &[],
     }
@@ -1406,6 +1411,7 @@ mod tests {
         let claude = agent_default_env("claude");
         assert!(claude.contains(&("MCP_TOOL_TIMEOUT", "330000")));
         assert!(claude.contains(&("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0")));
+        assert!(claude.contains(&("CLAUDE_CODE_THINKING_DISPLAY", "summarized")));
         let opencode = agent_default_env("opencode");
         assert_eq!(opencode, &[("OPENCODE_CONFIG_CONTENT", r#"{"experimental":{"mcp_timeout":330000}}"#)]);
         let parsed: serde_json::Value = serde_json::from_str(opencode[0].1).unwrap();

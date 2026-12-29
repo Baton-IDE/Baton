@@ -5,6 +5,38 @@
 
 use crate::types::{ChatItem, is_delivered_tag};
 
+/// An item of a turn's process that stays visible when the process is folded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    /// Non-empty `Assistant` text at this index in `items`.
+    Text(usize),
+    /// Finished generated-image `Tool` call at this index in `items`.
+    Image(usize),
+}
+
+impl Kept {
+    /// Index in the session's `items` slice.
+    pub fn index(self) -> usize {
+        match self {
+            Self::Text(ix) | Self::Image(ix) => ix,
+        }
+    }
+}
+
+/// Whether `item` is a finished tool call that generated an image (Codex's
+/// `ImageGenerationReporter`), as opposed to a tool that merely read or viewed one.
+pub fn is_generated_image(item: &ChatItem) -> bool {
+    let ChatItem::Tool { title, tool_kind, status, content, .. } = item else {
+        return false;
+    };
+    status == "completed"
+        && (tool_kind.is_empty() || tool_kind == "other")
+        && title.trim().eq_ignore_ascii_case("image generation")
+        && content
+            .iter()
+            .any(|part| crate::tool_input::tool_content_image(part).is_some_and(|img| img.data.is_some()))
+}
+
 /// One grouped turn referencing indices into the session's `items` slice.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Turn {
@@ -21,6 +53,9 @@ pub struct Turn {
     pub replies: Vec<usize>,
     /// Indices of interim thoughts, tool calls, plans, and non-trailing assistant text.
     pub process: Vec<usize>,
+    /// Subset of `process` that stays visible when folded: non-empty `Assistant` texts and
+    /// finished generated-image tool calls, in the order written.
+    pub kept: Vec<Kept>,
     /// Index of the trailing `Assistant` item in this turn, if any.
     pub answer: Option<usize>,
     /// Indices of `Notice` items; shown where they happened: before the answer when their index is lower.
@@ -264,6 +299,15 @@ fn finish_turn(turns: &mut Vec<Turn>, mut turn: Turn, items: &[ChatItem], first_
             turn.process.retain(|idx| !turn.replies.contains(idx));
         }
     }
+    turn.kept = turn
+        .process
+        .iter()
+        .filter_map(|&idx| match items.get(idx)? {
+            ChatItem::Assistant { text, .. } if !text.trim().is_empty() => Some(Kept::Text(idx)),
+            item if is_generated_image(item) => Some(Kept::Image(idx)),
+            _ => None,
+        })
+        .collect();
     turns.push(turn);
 }
 
@@ -680,5 +724,136 @@ mod tests {
         regroup_from(&items, &mut turns, 3);
         assert_eq!(turns, group_turns(&items));
         assert_eq!(turns[1].replies, vec![3, 4, 6]);
+    }
+
+    fn image_tool(id: &str, title: &str, tool_kind: &str, status: &str, has_image: bool) -> ChatItem {
+        let mut content = vec![crate::types::ToolCallContent::text("Revised prompt: a cat")];
+        if has_image {
+            let mut extra = Map::new();
+            extra.insert("mimeType".to_owned(), json!("image/png"));
+            extra.insert("data".to_owned(), json!("iVBORw0KGgo="));
+            content.push(crate::types::ToolCallContent::Content {
+                content: Some(crate::types::ContentBlock {
+                    block_type: "image".to_owned(),
+                    text: None,
+                    extra,
+                }),
+                extra: Map::new(),
+            });
+        }
+        ChatItem::Tool {
+            id: id.to_owned(),
+            tool_call_id: id.to_owned(),
+            title: title.to_owned(),
+            tool_kind: tool_kind.to_owned(),
+            status: status.to_owned(),
+            content,
+            locations: Vec::new(),
+            raw_input: None,
+            extra: Map::new(),
+        }
+    }
+
+    #[test]
+    fn kept_collects_non_empty_process_texts_in_order() {
+        // text-tool-text-tool-text
+        let items = vec![
+            user("u1", "q"),
+            assistant("a1", "first note"),
+            tool("t1", "Read a.rs"),
+            assistant("a2", "second note"),
+            tool("t2", "Edit a.rs"),
+            assistant("a3", "final answer"),
+        ];
+        let turns = group_turns(&items);
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].process, vec![1, 2, 3, 4]);
+        assert_eq!(turns[0].kept, vec![Kept::Text(1), Kept::Text(3)]);
+        assert_eq!(turns[0].answer, Some(5));
+
+        // Turn ending with a tool has no answer, but keeps its texts.
+        let items = vec![
+            user("u1", "q"),
+            assistant("a1", "first"),
+            tool("t1", "Read a.rs"),
+            assistant("a2", "second"),
+            tool("t2", "Edit a.rs"),
+        ];
+        let turns = group_turns(&items);
+        assert_eq!(turns[0].answer, None);
+        assert_eq!(turns[0].process, vec![1, 2, 3, 4]);
+        assert_eq!(turns[0].kept, vec![Kept::Text(1), Kept::Text(3)]);
+
+        // Whitespace-only texts stay in process but are omitted from kept.
+        let items = vec![
+            user("u1", "q"),
+            assistant("a0", ""),
+            tool("t1", "Read"),
+            assistant("a1", "  \n\t "),
+            tool("t2", "Edit"),
+            assistant("a2", "visible"),
+            tool("t3", "Test"),
+            assistant("a3", "done"),
+        ];
+        let turns = group_turns(&items);
+        assert_eq!(turns[0].kept, vec![Kept::Text(5)]);
+        assert_eq!(turns[0].answer, Some(7));
+    }
+
+    #[test]
+    fn recognises_only_finished_generated_images() {
+        let generated = image_tool("g1", "Image generation", "other", "completed", true);
+        let generating = image_tool("g2", "Image generation", "other", "in_progress", true);
+        let failed = image_tool("g3", "Image generation", "other", "failed", true);
+        let no_image = image_tool("g4", "Image generation", "other", "completed", false);
+        let read_img = image_tool("r1", "Read a.png", "read", "completed", true);
+        let viewed_img = image_tool("v1", "View Image a.png", "read", "completed", true);
+        let wrong_kind = image_tool("w1", "Image generation", "read", "completed", true);
+
+        assert!(is_generated_image(&generated));
+        for no in [&generating, &failed, &no_image, &read_img, &viewed_img, &wrong_kind, &assistant("a", "hi")] {
+            assert!(!is_generated_image(no), "{no:?}");
+        }
+
+        let items = vec![
+            user("u1", "draw"),
+            assistant("a1", "Making an image."),
+            read_img,
+            generated,
+            assistant("a2", "Here it is."),
+        ];
+        let turns = group_turns(&items);
+        assert_eq!(turns[0].kept, vec![Kept::Text(1), Kept::Image(3)]);
+        assert_eq!(turns[0].kept[1].index(), 3);
+        assert_eq!(turns[0].answer, Some(4));
+
+        // Delivered turn: replies stay in replies, later process text goes to kept.
+        let items = vec![
+            delivered("u1", "ping"),
+            assistant("a1", "ack"),
+            tool("w1", "mcp__baton__wait"),
+            assistant("a2", "after wait"),
+            tool("t1", "Read"),
+            assistant("a3", "done"),
+        ];
+        let turns = group_turns(&items);
+        assert_eq!(turns[0].replies, vec![1]);
+        assert_eq!(turns[0].kept, vec![Kept::Text(3)]);
+        assert_eq!(turns[0].answer, Some(5));
+    }
+
+    #[test]
+    fn regroup_from_tracks_generated_image_completing_in_place() {
+        let mut items = vec![
+            user("u1", "draw"),
+            image_tool("g1", "Image generation", "other", "in_progress", false),
+        ];
+        let mut turns = group_turns(&items);
+        assert!(turns[0].kept.is_empty());
+
+        items[1] = image_tool("g1", "Image generation", "other", "completed", true);
+        regroup_from(&items, &mut turns, 1);
+        assert_eq!(turns, group_turns(&items));
+        assert_eq!(turns[0].kept, vec![Kept::Image(1)]);
     }
 }

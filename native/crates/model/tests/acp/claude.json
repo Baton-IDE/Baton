@@ -1,0 +1,96 @@
+{
+  "agent": "claude",
+  "cwd": "/work/app",
+  "updates": [
+    {
+      "sessionUpdate": "agent_thought_chunk",
+      "content": { "type": "text", "text": "Checking files and running tests." }
+    },
+    {
+      "sessionUpdate": "plan",
+      "entries": [
+        { "content": "Inspect code", "status": "completed", "priority": "medium" },
+        { "content": "Run test suite", "status": "in_progress", "priority": "medium" }
+      ]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "cl-cmd",
+      "kind": "execute",
+      "title": "Run tests",
+      "status": "in_progress",
+      "rawInput": { "command": "cargo test", "description": "Run tests" }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "cl-cmd",
+      "status": "completed",
+      "content": [{ "type": "content", "content": { "type": "text", "text": "test result: ok. 3 passed" } }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "cl-edit",
+      "kind": "edit",
+      "title": "Edit src/lib.rs",
+      "status": "in_progress",
+      "locations": [{ "path": "/work/app/src/lib.rs", "line": 4 }]
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "cl-edit",
+      "status": "completed",
+      "content": [{ "type": "diff", "path": "/work/app/src/lib.rs", "oldText": "let x = 1;", "newText": "let x = 2;" }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "cl-mcp",
+      "kind": "other",
+      "title": "mcp__docs__lookup",
+      "status": "completed",
+      "content": [
+        { "type": "content", "content": { "type": "text", "text": "Found 1 entry" } },
+        { "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": "SGVsbG8=" } }
+      ]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "cl-web",
+      "kind": "search",
+      "title": "WebSearch: rust acp",
+      "status": "completed",
+      "content": [{ "type": "content", "content": { "type": "text", "text": "ACP Spec (https://example.com/acp)" } }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "cl-sub",
+      "kind": "other",
+      "title": "Agent: inspect docs",
+      "status": "completed",
+      "content": [{ "type": "content", "content": { "type": "text", "text": "Sub-agent summary" } }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "cl-err",
+      "kind": "execute",
+      "title": "false",
+      "status": "failed",
+      "content": [{ "type": "content", "content": { "type": "text", "text": "```\nExit code 1\n```" } }]
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "content": { "type": "text", "text": "All done." }
+    }
+  ],
+  "expected": [
+    { "kind": "thought", "text": "Checking files and running tests." },
+    { "kind": "plan", "todos": ["[completed] Inspect code", "[in_progress] Run test suite"] },
+    { "kind": "tool", "toolKind": "execute", "title": "Run tests", "status": "completed", "text": ["test result: ok. 3 passed"] },
+    { "kind": "tool", "toolKind": "edit", "title": "Edit src/lib.rs", "status": "completed", "locations": ["/work/app/src/lib.rs:4"], "diffs": ["/work/app/src/lib.rs"] },
+    { "kind": "tool", "toolKind": "other", "title": "mcp__docs__lookup", "status": "completed", "text": ["Found 1 entry"], "images": ["Image (PNG, 5 B)"] },
+    { "kind": "tool", "toolKind": "search", "title": "WebSearch: rust acp", "status": "completed", "text": ["ACP Spec (https://example.com/acp)"] },
+    { "kind": "tool", "toolKind": "other", "title": "Agent: inspect docs", "status": "completed", "text": ["Sub-agent summary"] },
+    { "kind": "tool", "toolKind": "execute", "title": "false", "status": "failed", "text": ["```\nExit code 1\n```"] },
+    { "kind": "assistant", "text": "All done." }
+  ],
+  "expectedLogs": []
+}

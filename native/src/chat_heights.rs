@@ -459,6 +459,8 @@ pub struct RowContext {
     pub first: bool,
     /// The next row is a step of the same process.
     pub before_step: bool,
+    /// The previous row is a kept text of the same turn, so a text row uses paragraph distance.
+    pub after_note: bool,
     /// The user opened the step or summary.
     pub open: bool,
     /// How many tasks the row's card lists.
@@ -469,7 +471,11 @@ pub struct RowContext {
 pub fn row_shape(row: Row, item: Option<&ChatItem>, at: RowContext, look: &Look) -> Shape {
     let mut shape = Shape::default();
     if !at.first && !matches!(row, Row::Step(..)) {
-        shape.fixed += ROW_GAP;
+        shape.fixed += if at.after_note && matches!(row, Row::Note(..) | Row::Answer(_)) {
+            9. / 14. * look.rem
+        } else {
+            ROW_GAP
+        };
     }
     match (row, item) {
         (Row::User(_), Some(ChatItem::User { text, tag, attachments, .. })) => {
@@ -490,6 +496,17 @@ pub fn row_shape(row: Row, item: Option<&ChatItem>, at: RowContext, look: &Look)
         (Row::Answer(_) | Row::Reply(..), Some(item)) => {
             shape.fixed += 34.; // the copy button
             shape.markdown(item.text().unwrap_or_default(), 15., 0., look);
+        }
+        (Row::Note(..), Some(item)) => {
+            shape.markdown(item.text().unwrap_or_default(), 15., 0., look);
+        }
+        (Row::Image(..), Some(ChatItem::Tool { content, .. })) => {
+            let count = content
+                .iter()
+                .filter(|part| baton_model::tool_input::tool_content_image(part).is_some())
+                .count()
+                .max(1);
+            shape.fixed += count as f32 * (286. + look.text(11.5));
         }
         (Row::Step(..), Some(item)) => {
             shape.fixed += if at.before_step { 6. } else { 8. };
@@ -537,8 +554,11 @@ fn step(shape: &mut Shape, item: &ChatItem, open: bool, look: &Look) {
 
 /// A first idea of a row's height, from no more than the length of its text.
 fn guess(row: Row, item: Option<&ChatItem>, width: f32) -> f32 {
+    if matches!(row, Row::Image(..)) {
+        return 300.;
+    }
     let text = match (row, item) {
-        (Row::User(_) | Row::Answer(_) | Row::Reply(..), Some(item)) => item.text(),
+        (Row::User(_) | Row::Answer(_) | Row::Reply(..) | Row::Note(..), Some(item)) => item.text(),
         (Row::Step(..), Some(ChatItem::Assistant { text, .. })) => Some(text.as_str()),
         _ => None,
     };
@@ -947,6 +967,17 @@ mod tests {
         assert_eq!(height(Row::Answer(1), &answer, false), 14. + 26. + 34.);
         assert_eq!(height(Row::Reply(1, 2), &answer, false), height(Row::Answer(1), &answer, false));
         assert_eq!(guess(Row::Reply(1, 2), Some(&answer), 700.), guess(Row::Answer(1), Some(&answer), 700.));
+        assert_eq!(height(Row::Note(1, 1), &answer, false), 14. + 26.);
+        let after_note = RowContext { after_note: true, ..RowContext::default() };
+        assert_eq!(row_shape(Row::Note(1, 2), Some(&answer), after_note, &look()).height(700.), 9. + 26.);
+        assert_eq!(row_shape(Row::Answer(1), Some(&answer), after_note, &look()).height(700.), 9. + 26. + 34.);
+        let gen_img = item(json!({
+            "kind": "tool", "id": "g", "toolCallId": "g", "title": "Image generation", "toolKind": "other",
+            "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" } }]
+        }));
+        assert_eq!(height(Row::Image(1, 3), &gen_img, false), 14. + 286. + look().text(11.5));
+        assert_eq!(guess(Row::Image(1, 3), Some(&gen_img), 700.), 300.);
         let thought = item(json!({ "kind": "thought", "id": "t", "text": "생각\n둘" }));
         assert_eq!(height(Row::Step(1, 1), &thought, false), 8. + 22. + 4.);
         assert_eq!(height(Row::Step(1, 1), &thought, true), 8. + 26. + 10. + 2. * 22.);

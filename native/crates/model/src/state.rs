@@ -13,7 +13,7 @@ use crate::types::{
     account_key, now_ms, profile_of, session_key, value_as_u64,
 };
 use crate::usage::{account_limit, quotas_from_update};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -404,6 +404,10 @@ pub struct AppState {
     early: Vec<(String, Vec<Value>)>,
     /// Un-enriched fields of in-flight raw tool calls (e.g. `dsh`) so later updates re-derive cleanly.
     raw_tools: BTreeMap<(String, String), RawTool>,
+    /// Incremental output buffers for in-flight tool calls streaming via `_meta`.
+    tool_streams: BTreeMap<(String, String), crate::tool_input::ToolOutputStream>,
+    /// `(agent_id, sessionUpdate)` kinds already logged as unknown.
+    unknown_updates: HashSet<(String, String)>,
     run_prefix: String,
     id_counter: u64,
 }
@@ -457,6 +461,8 @@ impl AppState {
             parked: BTreeMap::new(),
             early: Vec::new(),
             raw_tools: BTreeMap::new(),
+            tool_streams: BTreeMap::new(),
+            unknown_updates: HashSet::new(),
             run_prefix: make_run_prefix(),
             id_counter: 0,
         }
@@ -658,13 +664,7 @@ impl AppState {
                 changes.agents_changed = true;
             }
             Action::Log { agent_id, line } => {
-                *changes.logs.entry(agent_id.clone()).or_default() += 1;
-                let lines = self.logs.entry(agent_id).or_default();
-                lines.push(line);
-                if lines.len() > MAX_LOG_LINES {
-                    let drop_count = lines.len() - MAX_LOG_LINES;
-                    lines.drain(..drop_count);
-                }
+                self.push_log(agent_id, line, &mut changes);
             }
             Action::WorkspaceAdd { path } => {
                 self.add_folder(&path);
@@ -923,6 +923,7 @@ impl AppState {
                 let prev_len = self.sessions.len();
                 self.sessions.retain(|s| s.key != key);
                 self.raw_tools.retain(|(k, _), _| k != &key);
+                self.tool_streams.retain(|(k, _), _| k != &key);
                 if self.sessions.len() != prev_len {
                     changes.session_list_changed = true;
                 }
@@ -1256,6 +1257,16 @@ impl AppState {
         }
     }
 
+    fn push_log(&mut self, agent_id: String, line: String, changes: &mut Changes) {
+        *changes.logs.entry(agent_id.clone()).or_default() += 1;
+        let lines = self.logs.entry(agent_id).or_default();
+        lines.push(line);
+        if lines.len() > MAX_LOG_LINES {
+            let drop_count = lines.len() - MAX_LOG_LINES;
+            lines.drain(..drop_count);
+        }
+    }
+
     fn focus(&mut self, window: WindowId, place: Place, changes: &mut Changes) {
         self.focused = window;
         (self.workspace, self.active_key) = (place.workspace, place.active_key);
@@ -1337,6 +1348,24 @@ impl AppState {
             }
             "agent_message_chunk" | "agent_thought_chunk" => {
                 let is_assistant = kind == "agent_message_chunk";
+                // Claude's sub-agents stream along with it: their words go to the tool call that started them
+                // (until its result replaces them) and never among the agent's own.
+                if let Some(parent) = u.pointer("/_meta/claudeCode/parentToolUseId").and_then(Value::as_str) {
+                    let known = s.items.iter().any(|i| matches!(i, ChatItem::Tool { tool_call_id, status, .. }
+                        if tool_call_id == parent && status != "completed" && status != "failed"));
+                    if is_assistant && known {
+                        let patch = json!({
+                            "toolCallId": parent,
+                            "_meta": { "terminal_output": { "data": content_chunk_text(obj.get("content")) } },
+                        });
+                        if let Some(change) =
+                            upsert_tool(s, patch.as_object().unwrap(), &mut self.raw_tools, &mut self.tool_streams, String::new)
+                        {
+                            changes.session_item(&s.key, change);
+                        }
+                    }
+                    return;
+                }
                 let chunk = content_chunk_text(obj.get("content"));
                 let item_change = append_text(s, is_assistant, &chunk, || self.next_id());
                 changes.session_item(&s.key, item_change);
@@ -1348,7 +1377,7 @@ impl AppState {
                     *id_counter += 1;
                     format!("{run_prefix}-{}", *id_counter)
                 };
-                if let Some(item_change) = upsert_tool(s, obj, &mut self.raw_tools, next_id) {
+                if let Some(item_change) = upsert_tool(s, obj, &mut self.raw_tools, &mut self.tool_streams, next_id) {
                     changes.session_item(&s.key, item_change);
                 }
             }
@@ -1501,7 +1530,12 @@ impl AppState {
                 });
                 changes.session_item(&s.key, ItemChange::From(added_idx));
             }
-            _ => {}
+            other => {
+                let agent_id = s.agent_id.clone();
+                if self.unknown_updates.insert((agent_id.clone(), other.to_owned())) {
+                    self.push_log(agent_id, format!("Unknown ACP sessionUpdate: {other}"), changes);
+                }
+            }
         }
     }
 }
@@ -1575,6 +1609,7 @@ fn upsert_tool(
     s: &mut Session,
     obj: &Map<String, Value>,
     raw_tools: &mut BTreeMap<(String, String), RawTool>,
+    tool_streams: &mut BTreeMap<(String, String), crate::tool_input::ToolOutputStream>,
     next_id: impl FnOnce() -> String,
 ) -> Option<ItemChange> {
     let tool_call_id = obj.get("toolCallId").and_then(Value::as_str)?;
@@ -1596,8 +1631,9 @@ fn upsert_tool(
             ..
         } = &mut s.items[idx]
         {
+            let has_stream_output = tool_streams.get(&raw_key).is_some_and(|st| st.has_text_block);
             if let Some(mut raw) = raw_tools.remove(&raw_key) {
-                apply_tool_patch(
+                let patch = apply_tool_patch(
                     obj,
                     &mut raw.title,
                     &mut raw.tool_kind,
@@ -1606,6 +1642,16 @@ fn upsert_tool(
                     &mut raw.locations,
                     raw_input,
                     extra,
+                    has_stream_output,
+                );
+                apply_tool_stream_and_output(
+                    &raw_key,
+                    status,
+                    &mut raw.content,
+                    &mut raw.locations,
+                    extra,
+                    patch,
+                    tool_streams,
                 );
                 let track = status != "completed"
                     && status != "failed"
@@ -1626,7 +1672,26 @@ fn upsert_tool(
                     raw_input.as_ref(),
                 );
             } else {
-                apply_tool_patch(obj, title, tool_kind, status, content, locations, raw_input, extra);
+                let patch = apply_tool_patch(
+                    obj,
+                    title,
+                    tool_kind,
+                    status,
+                    content,
+                    locations,
+                    raw_input,
+                    extra,
+                    has_stream_output,
+                );
+                apply_tool_stream_and_output(
+                    &raw_key,
+                    status,
+                    content,
+                    locations,
+                    extra,
+                    patch,
+                    tool_streams,
+                );
                 if crate::tool_input::needs_enrichment(tool_kind, title) {
                     if status != "completed" && status != "failed" {
                         raw_tools.insert(
@@ -1662,7 +1727,7 @@ fn upsert_tool(
     let mut locations = Vec::new();
     let mut raw_input = None;
     let mut extra = Map::new();
-    apply_tool_patch(
+    let patch = apply_tool_patch(
         obj,
         &mut title,
         &mut tool_kind,
@@ -1671,6 +1736,16 @@ fn upsert_tool(
         &mut locations,
         &mut raw_input,
         &mut extra,
+        false,
+    );
+    apply_tool_stream_and_output(
+        &raw_key,
+        &status,
+        &mut content,
+        &mut locations,
+        &extra,
+        patch,
+        tool_streams,
     );
     if crate::tool_input::needs_enrichment(&tool_kind, &title) {
         if status != "completed" && status != "failed" {
@@ -1709,9 +1784,26 @@ fn upsert_tool(
     Some(ItemChange::From(idx))
 }
 
+#[derive(Default)]
+struct PatchMeta<'a> {
+    real_content_arrived: bool,
+    terminal_delta: Option<&'a str>,
+    terminal_output: Option<&'a str>,
+    mcp_delta: Option<&'a str>,
+    terminal_exit_code: Option<i64>,
+}
+
+fn meta_chunk_data(v: Option<&Value>) -> Option<&str> {
+    let v = v?;
+    v.as_object()
+        .and_then(|o| o.get("data"))
+        .and_then(Value::as_str)
+        .or_else(|| v.as_str())
+}
+
 #[allow(clippy::too_many_arguments)]
-fn apply_tool_patch(
-    obj: &Map<String, Value>,
+fn apply_tool_patch<'a>(
+    obj: &'a Map<String, Value>,
     title: &mut String,
     tool_kind: &mut String,
     status: &mut String,
@@ -1719,7 +1811,9 @@ fn apply_tool_patch(
     locations: &mut Vec<ToolLocation>,
     raw_input: &mut Option<Value>,
     extra: &mut Map<String, Value>,
-) {
+    has_stream_output: bool,
+) -> PatchMeta<'a> {
+    let mut patch = PatchMeta::default();
     for (k, v) in obj {
         if v.is_null() {
             continue;
@@ -1743,11 +1837,17 @@ fn apply_tool_patch(
             }
             "content" => {
                 if let Some(arr) = v.as_array() {
-                    *content = arr
+                    let parsed: Vec<ToolCallContent> = arr
                         .iter()
                         .cloned()
                         .map(ToolCallContent::from_saved_value)
                         .collect();
+                    if crate::tool_input::has_real_tool_content(&parsed) {
+                        *content = parsed;
+                        patch.real_content_arrived = true;
+                    } else if !has_stream_output && !crate::tool_input::has_real_tool_content(content) {
+                        *content = parsed;
+                    }
                 }
             }
             "locations" => {
@@ -1761,8 +1861,174 @@ fn apply_tool_patch(
             "rawInput" => {
                 *raw_input = Some(v.clone());
             }
+            "_meta" => {
+                if let Some(m) = v.as_object() {
+                    patch.terminal_delta = meta_chunk_data(m.get("terminal_output_delta"));
+                    patch.terminal_output = meta_chunk_data(m.get("terminal_output"));
+                    patch.mcp_delta = meta_chunk_data(m.get("mcp_output_delta"));
+                    patch.terminal_exit_code = crate::tool_input::terminal_exit_code_from_meta(Some(v));
+                    let mut kept = Map::new();
+                    for (mk, mv) in m {
+                        if !matches!(mk.as_str(), "terminal_output_delta" | "terminal_output" | "mcp_output_delta") {
+                            kept.insert(mk.clone(), mv.clone());
+                        }
+                    }
+                    if !kept.is_empty() {
+                        if let Some(Value::Object(existing)) = extra.get_mut("_meta") {
+                            existing.remove("terminal_output_delta");
+                            existing.remove("terminal_output");
+                            existing.remove("mcp_output_delta");
+                            for (mk, mv) in kept {
+                                existing.insert(mk, mv);
+                            }
+                        } else {
+                            extra.insert("_meta".to_owned(), Value::Object(kept));
+                        }
+                    }
+                } else {
+                    extra.insert("_meta".to_owned(), v.clone());
+                }
+            }
             other => {
                 extra.insert(other.to_owned(), v.clone());
+            }
+        }
+    }
+    patch
+}
+
+fn stream_text_mut(content: &mut [ToolCallContent]) -> Option<&mut String> {
+    content.iter_mut().find_map(|part| match part {
+        ToolCallContent::Content {
+            content: Some(block),
+            ..
+        } if block.block_type == "text" => block.text.as_mut(),
+        _ => None,
+    })
+}
+
+fn install_stream_text(content: &mut Vec<ToolCallContent>, text: String) {
+    let first_terminal = content
+        .iter()
+        .position(|part| matches!(part, ToolCallContent::Terminal { .. }));
+    content.retain(|part| !matches!(part, ToolCallContent::Terminal { .. }));
+    let item = ToolCallContent::text(text);
+    match first_terminal {
+        Some(pos) if pos <= content.len() => content.insert(pos, item),
+        _ => content.push(item),
+    }
+}
+
+fn apply_tool_stream_and_output(
+    raw_key: &(String, String),
+    status: &str,
+    content: &mut Vec<ToolCallContent>,
+    locations: &mut Vec<ToolLocation>,
+    extra: &Map<String, Value>,
+    patch: PatchMeta<'_>,
+    tool_streams: &mut BTreeMap<(String, String), crate::tool_input::ToolOutputStream>,
+) {
+    if patch.real_content_arrived {
+        tool_streams.remove(raw_key);
+    } else if patch.terminal_delta.is_some()
+        || patch.terminal_output.is_some()
+        || patch.mcp_delta.is_some()
+    {
+        let stream = tool_streams.entry(raw_key.clone()).or_default();
+        if patch.terminal_delta.is_some() || patch.terminal_output.is_some() {
+            stream.from_terminal = true;
+        }
+        if patch.mcp_delta.is_some() {
+            stream.from_mcp_progress = true;
+        }
+        let push_all = |stream: &mut crate::tool_input::ToolOutputStream, dst: &mut String| {
+            if let Some(chunk) = patch.terminal_delta {
+                stream.push_chunk(dst, chunk);
+            }
+            if let Some(chunk) = patch.terminal_output {
+                stream.push_chunk(dst, chunk);
+            }
+            if let Some(line) = patch.mcp_delta {
+                stream.push_progress_line(dst, line);
+            }
+        };
+        if stream.has_text_block
+            && let Some(dst) = stream_text_mut(content)
+        {
+            push_all(stream, dst);
+        } else {
+            let mut buf = String::new();
+            push_all(stream, &mut buf);
+            if !buf.is_empty() {
+                install_stream_text(content, buf);
+                stream.has_text_block = true;
+            }
+        }
+    }
+
+    if !patch.real_content_arrived
+        && let Some(code) = patch.terminal_exit_code
+        && code != 0
+    {
+        let stream = tool_streams.entry(raw_key.clone()).or_default();
+        stream.from_terminal = true;
+        if stream.has_text_block
+            && let Some(dst) = stream_text_mut(content)
+        {
+            stream.push_exit_code(dst, code);
+        } else if !crate::tool_input::has_real_tool_content(content) {
+            let mut buf = String::new();
+            if stream.push_exit_code(&mut buf, code) {
+                install_stream_text(content, buf);
+                stream.has_text_block = true;
+            }
+        }
+    }
+
+    if status == "completed" || status == "failed" {
+        let raw_output = extra.get("rawOutput");
+        if let Some(raw_output) = raw_output {
+            crate::tool_input::add_saved_image_location(locations, raw_output);
+        }
+        let finished_stream = tool_streams.remove(raw_key);
+        if !patch.real_content_arrived {
+            let exit_code = patch
+                .terminal_exit_code
+                .or_else(|| crate::tool_input::terminal_exit_code_from_meta(extra.get("_meta")))
+                .or_else(|| crate::tool_input::exit_code_from_raw_output(raw_output));
+
+            if !crate::tool_input::has_real_tool_content(content) {
+                let derived = raw_output
+                    .map(crate::tool_input::derive_raw_output)
+                    .unwrap_or_default();
+                if !derived.is_empty() {
+                    *content = derived;
+                } else if let Some(code) = exit_code {
+                    if code != 0 {
+                        *content = vec![ToolCallContent::text(t!("Exit code {code}", code))];
+                    } else if content.iter().all(|c| matches!(c, ToolCallContent::Terminal { .. })) {
+                        content.clear();
+                    }
+                }
+            } else if let Some(mut stream) = finished_stream {
+                if stream.from_mcp_progress && !stream.from_terminal {
+                    if let Some(raw_output) = raw_output {
+                        let derived = crate::tool_input::derive_raw_output(raw_output);
+                        let existing_text = content.first().and_then(ToolCallContent::as_text).map(str::to_owned);
+                        for part in derived {
+                            if existing_text.as_deref().is_some() && part.as_text() == existing_text.as_deref() {
+                                continue;
+                            }
+                            content.push(part);
+                        }
+                    }
+                } else if stream.from_terminal
+                    && let Some(code) = exit_code
+                    && code != 0
+                    && let Some(dst) = stream_text_mut(content)
+                {
+                    stream.push_exit_code(dst, code);
+                }
             }
         }
     }
@@ -3163,6 +3429,42 @@ mod tests {
     }
 
     #[test]
+    fn words_of_a_sub_agent_stay_in_its_tool_call() {
+        let mut state = AppState::new();
+        state.apply(Action::SessionCreated {
+            agent_id: "claude".into(),
+            session_id: "s1".into(),
+            cwd: "/w".into(),
+            title: String::new(),
+            launch: Launch::new(),
+            config_options: vec![],
+            modes: None,
+            lead: None,
+        });
+        let mut update = |update: Value| {
+            state.apply_event(BackendEvent::AcpUpdate(AgentUpdate {
+                agent_id: "claude".into(),
+                profile_id: "default".into(),
+                session_id: "s1".into(),
+                update,
+            }));
+        };
+        let meta = json!({ "claudeCode": { "parentToolUseId": "a1" } });
+        let chunk = |kind: &str, text: &str| json!({ "sessionUpdate": kind, "content": { "type": "text", "text": text }, "_meta": meta });
+        update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "I ask " } }));
+        update(json!({ "sessionUpdate": "tool_call", "toolCallId": "a1", "title": "Look around", "kind": "think", "status": "in_progress" }));
+        update(chunk("agent_thought_chunk", "hm"));
+        update(chunk("agent_message_chunk", "Found "));
+        update(chunk("agent_message_chunk", "it."));
+        update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Done." } }));
+        let items = &state.session("claude:s1").unwrap().items;
+        assert_eq!(items.len(), 3);
+        assert_eq!((items[0].text(), items[2].text()), (Some("I ask "), Some("Done.")));
+        let ChatItem::Tool { content, title, .. } = &items[1] else { panic!("{:?}", items[1]) };
+        assert_eq!((title.as_str(), content[0].as_text()), ("Look around", Some("Found it.")));
+    }
+
+    #[test]
     fn agent_notice_splits_streamed_text_and_thought_items() {
         let mut state = AppState::new();
         state.apply(Action::SessionCreated {
@@ -3263,5 +3565,91 @@ mod tests {
             "content": { "type": "image", "mimeType": "image/png", "data": "SGVsbG8=" }
         })));
         assert_eq!(state.session("dsh:s1").unwrap().items[1].text(), Some("\n[Image (PNG, 5 B)]\n"));
+    }
+
+    #[test]
+    fn streams_terminal_and_mcp_meta_chunks_without_duplicating_or_leaking_meta() {
+        let mut state = AppState::new();
+        state.apply(Action::SessionCreated {
+            lead: None,
+            agent_id: "codex".into(),
+            session_id: "s1".into(),
+            cwd: "/work".into(),
+            title: "Codex".into(),
+            launch: Launch::new(),
+            config_options: Vec::new(),
+            modes: None,
+        });
+        let upd = |u: Value| Action::Update(AgentUpdate {
+            agent_id: "codex".into(),
+            profile_id: "default".into(),
+            session_id: "s1".into(),
+            update: u,
+        });
+
+        // 1. Terminal command streams ANSI + \r chunks, ends with non-zero exit code; no _meta chunks saved.
+        state.apply(upd(json!({
+            "sessionUpdate": "tool_call", "toolCallId": "cmd1", "kind": "execute", "title": "cargo test",
+            "status": "in_progress", "content": [{ "type": "terminal", "terminalId": "cmd1" }],
+            "_meta": { "terminal_info": { "cwd": "/work", "terminal_id": "cmd1" } }
+        })));
+        state.apply(upd(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "cmd1",
+            "_meta": { "terminal_output_delta": { "data": "run \x1b", "terminal_id": "cmd1" } }
+        })));
+        state.apply(upd(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "cmd1",
+            "_meta": { "terminal_output_delta": { "data": "[31mfail\x1b[0m\n10%\r100%\n", "terminal_id": "cmd1" } }
+        })));
+        state.apply(upd(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "cmd1", "status": "failed",
+            "_meta": { "terminal_exit": { "exit_code": 1, "signal": null, "terminal_id": "cmd1" } }
+        })));
+
+        // 2. Real content at the end replaces collected stream output (never duplicated).
+        state.apply(upd(json!({
+            "sessionUpdate": "tool_call", "toolCallId": "cmd2", "kind": "execute", "title": "echo hi",
+            "status": "in_progress", "content": [{ "type": "terminal", "terminalId": "cmd2" }]
+        })));
+        state.apply(upd(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "cmd2",
+            "_meta": { "terminal_output": { "data": "hi\n", "terminal_id": "cmd2" } }
+        })));
+        state.apply(upd(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "cmd2", "status": "completed",
+            "content": [{ "type": "content", "content": { "type": "text", "text": "hi\n" } }]
+        })));
+
+        // 3. Unknown sessionUpdate is logged once per kind.
+        let c1 = state.apply(upd(json!({ "sessionUpdate": "brand_new_event", "x": 1 })));
+        let c2 = state.apply(upd(json!({ "sessionUpdate": "brand_new_event", "x": 2 })));
+        assert_eq!(c1.logs.get("codex"), Some(&1));
+        assert!(c2.logs.is_empty());
+        assert_eq!(state.logs.get("codex").map(Vec::as_slice), Some(&["Unknown ACP sessionUpdate: brand_new_event".to_owned()][..]));
+
+        let session = state.session("codex:s1").unwrap();
+        match &session.items[0] {
+            ChatItem::Tool { content, extra, .. } => {
+                assert_eq!(content.len(), 1);
+                assert_eq!(content[0].as_text(), Some("run fail\n100%\nExit code 1"));
+                let meta = extra.get("_meta").and_then(Value::as_object).unwrap();
+                assert!(!meta.contains_key("terminal_output_delta"));
+                assert!(!meta.contains_key("terminal_output"));
+                assert!(!meta.contains_key("mcp_output_delta"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        match &session.items[1] {
+            ChatItem::Tool { content, .. } => {
+                assert_eq!(content.len(), 1);
+                assert_eq!(content[0].as_text(), Some("hi\n"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        // Saved JSON also contains no _meta chunk keys.
+        let saved = session.to_saved_string().unwrap();
+        assert!(!saved.contains("terminal_output_delta"));
+        assert!(!saved.contains("terminal_output"));
     }
 }

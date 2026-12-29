@@ -1,0 +1,169 @@
+{
+  "agent": "codex",
+  "cwd": "/work/app",
+  "updates": [
+    {
+      "sessionUpdate": "agent_thought_chunk",
+      "content": { "type": "text", "text": "Planning the command and patch." }
+    },
+    {
+      "sessionUpdate": "plan",
+      "entries": [
+        { "content": "Run check", "status": "completed" },
+        { "content": "Apply patch", "status": "in_progress" }
+      ]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "cx-cmd",
+      "kind": "execute",
+      "title": "cargo check",
+      "status": "in_progress",
+      "content": [{ "type": "terminal", "terminalId": "cx-cmd" }],
+      "rawInput": { "command": "cargo check", "cwd": "/work/app" },
+      "_meta": { "terminal_info": { "cwd": "/work/app", "terminal_id": "cx-cmd" } }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "cx-cmd",
+      "_meta": { "terminal_output_delta": { "data": "Checking \u001b", "terminal_id": "cx-cmd" } }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "cx-cmd",
+      "_meta": { "terminal_output_delta": { "data": "[32mapp\u001b[0m\n10%\r100%\n", "terminal_id": "cx-cmd" } }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "cx-cmd",
+      "status": "failed",
+      "_meta": { "terminal_exit": { "exit_code": 1, "signal": null, "terminal_id": "cx-cmd" } }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "cx-search",
+      "kind": "search",
+      "title": "Search for 'main'",
+      "status": "in_progress"
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "cx-search",
+      "status": "completed",
+      "rawOutput": { "exit_code": 0 },
+      "_meta": { "terminal_output_delta": { "data": "src/main.rs:1:fn main()\n", "terminal_id": "cx-search" } }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "cx-edit",
+      "kind": "edit",
+      "title": "Editing files",
+      "status": "in_progress",
+      "locations": [{ "path": "/work/app/src/main.rs" }],
+      "content": [{ "type": "diff", "path": "/work/app/src/main.rs", "oldText": "a", "newText": "b" }]
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "cx-edit",
+      "status": "completed"
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "cx-mcp",
+      "kind": "execute",
+      "title": "docs: search",
+      "status": "in_progress",
+      "_meta": { "is_mcp_tool_call": true }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "cx-mcp",
+      "_meta": { "mcp_output_delta": { "data": "Fetching index..." } }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "cx-mcp",
+      "status": "completed",
+      "rawOutput": {
+        "result": {
+          "content": [{ "type": "text", "text": "2 matches" }],
+          "structuredContent": { "count": 2 }
+        },
+        "error": null
+      }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "cx-mcp-err",
+      "kind": "execute",
+      "title": "docs: broken",
+      "status": "failed",
+      "_meta": { "is_mcp_tool_call": true },
+      "rawOutput": { "result": null, "error": { "message": "Server unreachable" } }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "cx-img-b64",
+      "kind": "other",
+      "title": "Image generation",
+      "status": "completed",
+      "content": [
+        { "type": "content", "content": { "type": "text", "text": "Revised prompt: a lighthouse" } },
+        { "type": "content", "content": { "type": "image", "mimeType": "image/png", "data": "SGVsbG8=" } }
+      ],
+      "rawOutput": { "status": "completed", "revisedPrompt": "a lighthouse", "result": "SGVsbG8=", "savedPath": "/work/app/out.png" }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "cx-img-path",
+      "kind": "other",
+      "title": "Image generation",
+      "status": "completed",
+      "content": [],
+      "rawOutput": { "status": "completed", "revisedPrompt": null, "fileId": "file_1", "savedPath": "/work/app/saved.png" }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "cx-web",
+      "kind": "search",
+      "title": "Web search: acp protocol",
+      "status": "completed",
+      "rawInput": { "type": "webSearch", "id": "cx-web", "query": "acp protocol" }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "cx-sub",
+      "kind": "other",
+      "title": "spawnAgent",
+      "status": "completed",
+      "rawInput": { "prompt": "Audit tests", "status": "completed" }
+    },
+    {
+      "sessionUpdate": "future_codex_update",
+      "payload": 1
+    },
+    {
+      "sessionUpdate": "future_codex_update",
+      "payload": 2
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "content": { "type": "text", "text": "Finished with Codex." }
+    }
+  ],
+  "expected": [
+    { "kind": "thought", "text": "Planning the command and patch." },
+    { "kind": "plan", "todos": ["[completed] Run check", "[in_progress] Apply patch"] },
+    { "kind": "tool", "toolKind": "execute", "title": "cargo check", "status": "failed", "text": ["Checking app\n100%\nExit code 1"] },
+    { "kind": "tool", "toolKind": "search", "title": "Search for 'main'", "status": "completed", "text": ["src/main.rs:1:fn main()\n"] },
+    { "kind": "tool", "toolKind": "edit", "title": "Editing files", "status": "completed", "locations": ["/work/app/src/main.rs"], "diffs": ["/work/app/src/main.rs"] },
+    { "kind": "tool", "toolKind": "execute", "title": "docs: search", "status": "completed", "text": ["Fetching index...", "2 matches"] },
+    { "kind": "tool", "toolKind": "execute", "title": "docs: broken", "status": "failed", "text": ["Server unreachable"] },
+    { "kind": "tool", "toolKind": "other", "title": "Image generation", "status": "completed", "text": ["Revised prompt: a lighthouse"], "locations": ["/work/app/out.png"], "images": ["Image (PNG, 5 B)"] },
+    { "kind": "tool", "toolKind": "other", "title": "Image generation", "status": "completed", "text": ["saved.png (/work/app/saved.png)"], "locations": ["/work/app/saved.png"] },
+    { "kind": "tool", "toolKind": "search", "title": "Web search: acp protocol", "status": "completed" },
+    { "kind": "tool", "toolKind": "other", "title": "spawnAgent", "status": "completed" },
+    { "kind": "assistant", "text": "Finished with Codex." }
+  ],
+  "expectedLogs": ["Unknown ACP sessionUpdate: future_codex_update"]
+}

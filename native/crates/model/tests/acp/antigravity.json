@@ -1,0 +1,113 @@
+{
+  "agent": "antigravity",
+  "cwd": "/private/var/x/proj",
+  "updates": [
+    {
+      "sessionUpdate": "agent_thought_chunk",
+      "content": { "type": "text", "text": "Inspecting workspace file." }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "ag-todo",
+      "kind": "other",
+      "title": "Run update_steps",
+      "status": "completed",
+      "rawInput": {
+        "steps": [
+          { "title": "Read file", "status": "done" },
+          { "title": "Edit file", "status": "in_progress" },
+          { "title": "Run tests", "status": "pending" }
+        ]
+      }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "ag-read",
+      "kind": "read",
+      "title": "File ../../../../../var/x/proj/hello.txt",
+      "status": "completed",
+      "locations": [{ "path": "/private/var/x/proj/hello.txt" }],
+      "content": [{ "type": "content", "content": { "type": "text", "text": "hello world" } }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "ag-cmd",
+      "kind": "other",
+      "title": "Run run_command",
+      "status": "completed",
+      "rawInput": { "CommandLine": "cargo test", "toolSummary": "Run unit tests" },
+      "content": [{ "type": "content", "content": { "type": "text", "text": "ok" } }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "ag-edit",
+      "kind": "edit",
+      "title": "Edit ../../../../../var/x/proj/hello.txt",
+      "status": "completed",
+      "locations": [{ "path": "/private/var/x/proj/hello.txt" }],
+      "content": [{ "type": "diff", "path": "/private/var/x/proj/hello.txt", "oldText": "hello", "newText": "hi" }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "ag-mcp",
+      "kind": "other",
+      "title": "Run custom_mcp_tool",
+      "status": "completed",
+      "rawOutput": { "structuredContent": { "ok": true } }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "ag-img",
+      "kind": "other",
+      "title": "Generate image",
+      "status": "completed",
+      "content": [{ "type": "content", "content": { "type": "image", "mimeType": "image/webp", "data": "SGVsbG8=" } }]
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "ag-web",
+      "kind": "search",
+      "title": "Search web: acp",
+      "status": "completed"
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "ag-sub",
+      "kind": "other",
+      "title": "Run invoke_subagent",
+      "status": "completed"
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "ag-err",
+      "kind": "execute",
+      "title": "Run failing command",
+      "status": "failed",
+      "rawOutput": { "error": "Permission denied" }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "content": { "type": "text", "text": "Updated hello.txt." }
+    }
+  ],
+  "expected": [
+    { "kind": "thought", "text": "Inspecting workspace file." },
+    {
+      "kind": "tool",
+      "toolKind": "think",
+      "title": "Update todos (1/3)",
+      "status": "completed",
+      "todos": ["[completed] Read file", "[in_progress] Edit file", "[pending] Run tests"]
+    },
+    { "kind": "tool", "toolKind": "read", "title": "File hello.txt", "status": "completed", "text": ["hello world"], "locations": ["/private/var/x/proj/hello.txt"] },
+    { "kind": "tool", "toolKind": "execute", "title": "cargo test", "status": "completed", "text": ["ok"] },
+    { "kind": "tool", "toolKind": "edit", "title": "Edit hello.txt", "status": "completed", "locations": ["/private/var/x/proj/hello.txt"], "diffs": ["/private/var/x/proj/hello.txt"] },
+    { "kind": "tool", "toolKind": "other", "title": "Run custom_mcp_tool", "status": "completed", "text": ["{\n  \"ok\": true\n}"] },
+    { "kind": "tool", "toolKind": "other", "title": "Generate image", "status": "completed", "images": ["Image (WebP, 5 B)"] },
+    { "kind": "tool", "toolKind": "search", "title": "Search web: acp", "status": "completed" },
+    { "kind": "tool", "toolKind": "other", "title": "Run invoke_subagent", "status": "completed" },
+    { "kind": "tool", "toolKind": "execute", "title": "Run failing command", "status": "failed", "text": ["Permission denied"] },
+    { "kind": "assistant", "text": "Updated hello.txt." }
+  ],
+  "expectedLogs": []
+}
