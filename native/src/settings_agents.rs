@@ -73,7 +73,14 @@ fn version_summary(v: &AgentVersion) -> String {
     match v.runtime {
         AgentRuntime::Baton => match &v.version {
             Some(ver) => t!("Baton's copy · {ver}", ver),
-            None => t!("Baton's copy · not downloaded yet").to_owned(),
+            // Until Baton has its own, `dsh` and `opencode` run the installed one.
+            None => match &v.system {
+                Some(sys) if !matches!(v.agent_id.as_str(), "claude" | "codex") => match &sys.version {
+                    Some(ver) => t!("Using the one installed on this computer for now · {ver}", ver),
+                    None => t!("Using the one installed on this computer for now").to_owned(),
+                },
+                _ => t!("Not downloaded yet").to_owned(),
+            },
         },
         AgentRuntime::System => {
             let system = match &v.system {
@@ -451,8 +458,16 @@ impl AgentsPanel {
     fn versions_section(&self, t: &Tokens, cx: &mut Context<Self>) -> Option<Div> {
         let updates_entity = self.frame.read(cx).agent_updates.clone();
         let au = updates_entity.read(cx);
-        let installed: Vec<AgentVersion> =
-            au.versions().iter().filter(|v| v.version.is_some() || v.system.is_some()).cloned().collect();
+        // Claude Code and Codex count as installed before anything is downloaded; the others have their
+        // "Install" button in the list below until then.
+        let agents = &self.frame.read(cx).store.read(cx).state.agents;
+        let is_installed = |id: &str| agents.iter().any(|a| a.id == id && a.installed);
+        let installed: Vec<AgentVersion> = au
+            .versions()
+            .iter()
+            .filter(|v| v.version.is_some() || v.system.is_some() || is_installed(&v.agent_id))
+            .cloned()
+            .collect();
         if installed.is_empty() {
             return None;
         }
@@ -483,7 +498,9 @@ impl AgentsPanel {
         let rows: Vec<Div> = installed
             .into_iter()
             .map(|v| {
-                let busy = au.installing(&v.agent_id).is_some() || au.is_updating(&v.agent_id);
+                let busy = au.installing(&v.agent_id).is_some()
+                    || au.is_updating(&v.agent_id)
+                    || au.is_user_installing(&v.agent_id);
                 let offer = au.available(&v.agent_id).and_then(|u| u.latest.clone());
                 let old_running = au.is_old_running(&v.agent_id);
                 let saving_runtime = au.is_saving_runtime(&v.agent_id);
@@ -518,6 +535,21 @@ impl AgentsPanel {
                             .label(t!("Update to {latest}", latest))
                             .disabled(!connected)
                             .on_click(move |_, _, cx| target.update(cx, |au, cx| au.update(&aid, cx)))
+                            .into_any_element(),
+                    )
+                } else if v.version.is_none() && uses_baton_copy(&v.agent_id, v.runtime) {
+                    let sel = format!("version-download-{}", v.agent_id);
+                    let aid = v.agent_id.clone();
+                    let target = updates_entity.clone();
+                    Some(
+                        Button::new(SharedString::from(format!("version-download-{}", v.agent_id)))
+                            .debug_selector(move || sel.clone())
+                            .small()
+                            .icon(Icon::new(IconName::Download))
+                            .label(t!("Download"))
+                            .tooltip(t!("Baton downloads it into its own folder"))
+                            .disabled(!connected)
+                            .on_click(move |_, _, cx| target.update(cx, |au, cx| au.install(&aid, cx)))
                             .into_any_element(),
                     )
                 } else if checked && v.version.is_some() && uses_baton_copy(&v.agent_id, v.runtime) {
@@ -870,6 +902,38 @@ mod tests {
             tested: "0.2.1".into(),
         };
         assert_eq!(version_summary(&system_dsh), "Installed on this computer · 0.2.0 · /usr/local/bin/dsh");
+
+        let global_dsh = AgentVersion { runtime: AgentRuntime::Baton, version: None, ..system_dsh };
+        assert_eq!(version_summary(&global_dsh), "Using the one installed on this computer for now · 0.2.0");
+        let new_claude = AgentVersion { version: None, ..baton_claude };
+        assert_eq!(version_summary(&new_claude), "Not downloaded yet");
+    }
+
+    #[gpui::test]
+    fn an_agent_without_a_copy_can_be_downloaded(cx: &mut TestAppContext) {
+        let (_, _, updates_api, _, cx) = setup(cx);
+        let version = |id: &str, version: Option<&str>, system: Option<&str>| AgentVersion {
+            agent_id: id.into(),
+            name: id.into(),
+            runtime: AgentRuntime::Baton,
+            version: version.map(Into::into),
+            system: system.map(|v| SystemAgent { path: format!("/bin/{id}"), version: Some(v.into()) }),
+            tested: "0.2.1".into(),
+        };
+        // Claude Code is neither downloaded nor on the computer, dsh only on the computer.
+        updates_api.versions.borrow()[0].give(Ok(vec![version("claude", None, None), version("dsh", None, Some("0.2.0"))]));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("version-download-claude").is_some());
+
+        click("version-download-dsh", cx);
+        assert_eq!(updates_api.installs.borrow()[0].0, "dsh");
+        assert!(cx.debug_bounds("version-download-dsh").is_none() && cx.debug_bounds("version-installing-dsh").is_some());
+        updates_api.installs.borrow()[0].1.give(Ok(()));
+        cx.run_until_parked();
+        let reply = updates_api.versions.borrow().last().unwrap().clone();
+        reply.give(Ok(vec![version("claude", None, None), version("dsh", Some("0.2.1"), Some("0.2.0"))]));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("version-download-dsh").is_none() && cx.debug_bounds("version-installing-dsh").is_none());
     }
 
     #[gpui::test]
