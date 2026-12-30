@@ -732,7 +732,7 @@ dependencies = [
 
 [[package]]
 name = "baton-native"
-version = "0.3.9"
+version = "0.3.10"
 dependencies = [
  "baton-bridge",
  "baton-core",

@@ -348,6 +348,8 @@ pub fn fake() -> Rc<FakeApi> {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let name = format!("baton-store-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
     let dir = std::env::temp_dir().join(name);
+    // An earlier run may have had the same process id.
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut api = FakeApi::default();
     api.dir = dir;
