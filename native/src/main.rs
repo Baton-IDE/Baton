@@ -7,6 +7,7 @@
 extern crate baton_i18n;
 
 mod about;
+mod agent_updates;
 mod bench;
 mod chat_banners;
 mod chat_heights;
@@ -67,6 +68,7 @@ mod lsp;
 mod mcp_edit;
 mod move_in;
 mod move_in_ui;
+mod notices;
 mod notify;
 mod panel_views;
 mod panes;

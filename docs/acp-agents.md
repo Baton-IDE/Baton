@@ -4,11 +4,13 @@ How each supported ACP agent encodes chat updates, how Baton turns them into UI 
 
 ## Checked versions
 
-- **Claude Code**: `@agentclientprotocol/claude-agent-acp@0.117.1`
-- **Codex**: `@agentclientprotocol/codex-acp@2.14.0` (bundling `@openai/codex@0.176.1`)
+In the native app (`Options::managed_agents = true`), Baton installs the four npm-packaged agents into `<data dir>/agents/<id>/<version>/` (tested version constants live in `src-tauri/crates/core/src/agent_install.rs`) and starts them directly (`node <script>` for `claude`, `codex`, `dsh`; native binary directly for `opencode`), falling back to `npx` / global `PATH` when no Baton copy exists yet or when the user selects the `"system"` runtime. `antigravity` (`agy`) and custom user entries in `agents.json` always start from their configured command.
+
+- **Claude Code**: `@agentclientprotocol/claude-agent-acp@0.120.1` (`node <script>`; `"system"` sets `CLAUDE_CODE_EXECUTABLE`)
+- **Codex**: `@agentclientprotocol/codex-acp@2.18.0` (`node <script>`, bundling `@openai/codex/bin/codex.js` for login and usage; `"system"` sets `CODEX_PATH`)
 - **Antigravity**: `agy 1.6.5` (`agy acp --process-per-session`)
-- **DeepSeek (`dsh`)**: `@deepseek-ai/dsh 0.2.1-rc.2` (`dsh --profile acp` + Baton's `--patch` streaming plugin; see `src-tauri/crates/core/src/dsh.rs`)
-- **OpenCode**: `opencode-ai 1.19.6` (`opencode acp`)
+- **DeepSeek (`dsh`)**: `@deepseek-ai/dsh 0.2.1-rc.2` (`node <script> --profile acp` + Baton's `--patch` streaming plugin; see `src-tauri/crates/core/src/dsh.rs`)
+- **OpenCode**: `opencode-ai 1.19.6` (`<bin/opencode.exe> acp`)
 
 ## What comes how
 
@@ -38,7 +40,7 @@ How each supported ACP agent encodes chat updates, how Baton turns them into UI 
 
 ## Checking after an adapter update
 
-1. Inspect the new adapter build (read-only) under `~/.npm/_npx/*/node_modules/@agentclientprotocol/{claude-agent-acp,codex-acp}/dist/` (or the updated `agy` / `dsh` / `opencode` release):
+1. Inspect the new adapter build (read-only) under `<data dir>/agents/{claude,codex}/<version>/node_modules/@agentclientprotocol/{claude-agent-acp,codex-acp}/dist/` (or `~/.npm/_npx/*/…`, or the updated `agy` / `dsh` / `opencode` release):
    - Search for `sessionUpdate` literals and tool-call reporters (`CommandReporter`, `McpToolReporter`, `ImageGenerationReporter`, `FileChangeReporter`, `session-env.js`, `tool-calls/`).
    - Check whether `_meta`, `rawOutput`, `rawInput`, `content`, or env vars (such as `CLAUDE_CODE_THINKING_DISPLAY`) changed shape.
 2. Compare findings row-by-row with this document and update the table and checked versions.

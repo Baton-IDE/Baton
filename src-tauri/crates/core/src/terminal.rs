@@ -312,8 +312,12 @@ pub struct TermCommand {
 
 impl TermCommand {
     fn builder(&self, cwd: &str) -> CommandBuilder {
-        // npm's launchers are `.cmd` files, which only cmd.exe can start; Windows shells run directly.
-        let mut cmd = if cfg!(windows) && !is_windows_shell(&self.program) {
+        // npm's launchers are `.cmd` files, which only cmd.exe can start; Windows shells
+        // and absolute `.exe` paths run directly so paths with spaces aren't mangled.
+        let mut cmd = if cfg!(windows)
+            && !is_windows_shell(&self.program)
+            && !crate::acp::spawn_directly_on_windows(&self.program)
+        {
             let mut cmd = CommandBuilder::new("cmd.exe");
             cmd.args(["/C", &self.program]);
             cmd

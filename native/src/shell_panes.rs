@@ -28,7 +28,7 @@ pub(super) enum PaneBody {
     Chat(String),
     Doc(Doc),
     /// Connecting a new conversation; `compact` uses a small spinner inside a split pane.
-    Connecting { agent: SharedString, compact: bool },
+    Connecting { agent: SharedString, downloading: bool, compact: bool },
     NoDoc,
     NoChat,
 }
@@ -371,11 +371,16 @@ impl Shell {
             PaneBody::Connecting { compact: true, .. } => {
                 div().flex().size_full().items_center().justify_center().child(Spinner::new()).into_any_element()
             }
-            PaneBody::Connecting { agent, compact: false } => middle()
+            PaneBody::Connecting { agent, downloading, compact: false } => middle()
+                .debug_selector(move || if *downloading { "pane-downloading".into() } else { "pane-connecting".into() })
                 .gap(px(12.))
                 .text_color(t.muted)
                 .child(Spinner::new().large())
-                .child(t!("Connecting to {agent}…", agent))
+                .child(if *downloading {
+                    t!("Downloading {agent}… The first time can take a minute.", agent)
+                } else {
+                    t!("Connecting to {agent}…", agent)
+                })
                 .into_any_element(),
             PaneBody::NoDoc => middle().debug_selector(|| "no-doc".into()).child(empty_logo(cx)).into_any_element(),
             PaneBody::NoChat => no_chat_view(self.frame.clone(), cx),
@@ -647,6 +652,8 @@ impl Shell {
         let store = frame.store.read(cx);
         let state = &store.state;
         let agent_name = |id: &str| state.agents.iter().find(|a| a.id == id).map_or(id, |a| &a.name).to_owned();
+        let agent_updates = frame.agent_updates.read(cx);
+        let is_downloading = |id: &str| agent_updates.installing(id).is_some() || store.is_installing(id);
         let connecting = store.connecting_in(frame.open_folder(cx));
         let collapsed = frame.collapsed();
         let Some(layout) = frame.layout() else {
@@ -657,7 +664,11 @@ impl Shell {
         let mut bodies = std::collections::HashMap::new();
         if collapsed {
             let body = if let Some(agent) = connecting {
-                PaneBody::Connecting { agent: agent_name(agent).into(), compact: false }
+                PaneBody::Connecting {
+                    agent: agent_name(agent).into(),
+                    downloading: is_downloading(agent),
+                    compact: false,
+                }
             } else {
                 match layout.active_item() {
                     Some(Item::Chat(key)) if state.session(key).is_some() => PaneBody::Chat(key.clone()),
@@ -680,7 +691,11 @@ impl Shell {
             let body = if let Some(agent) = connecting
                 && connecting_group == Some(group.id)
             {
-                PaneBody::Connecting { agent: agent_name(agent).into(), compact }
+                PaneBody::Connecting {
+                    agent: agent_name(agent).into(),
+                    downloading: is_downloading(agent),
+                    compact,
+                }
             } else {
                 match &group.front {
                     Some(Item::Chat(key)) if state.session(key).is_some() => PaneBody::Chat(key.clone()),

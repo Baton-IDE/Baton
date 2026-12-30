@@ -659,7 +659,7 @@ fn requests_are_each_answered_once_and_foreign_views_and_bad_paths_refused(cx: &
         let logs = host.logs("todo-ext");
         assert!(logs.last().unwrap().text.starts_with("Didn't show a notification because"), "{logs:?}");
     });
-    assert!(events.borrow().iter().any(|ev| matches!(ev, ExtHostEvent::Toast { text, tone: Tone::Warn } if text == "TODO 모아보기: 알림 10")));
+    assert!(events.borrow().iter().any(|ev| matches!(ev, ExtHostEvent::Toast { text, tone: Tone::Warn, .. } if text == "TODO 모아보기: 알림 10")));
     clock.advance(Duration::from_secs(11));
     host.update(cx, |h, cx| {
         h.on_event(

@@ -984,7 +984,7 @@ mod tests {
             "0.1.0",
             Arc::<Recorder>::default(),
             rt.handle().clone(),
-            Options { migrate_legacy: false, sessions_dir: "native-sessions" },
+            Options { migrate_legacy: false, sessions_dir: "native-sessions", managed_agents: false },
         )
         .unwrap();
 

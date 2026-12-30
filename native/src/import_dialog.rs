@@ -9,7 +9,6 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     dialog::DialogId,
-    notification::Notification,
     spinner::Spinner,
 };
 
@@ -19,7 +18,7 @@ use crate::{
     shell_menu::tip,
     shell_tabs::base_name,
     theme::{Tokens, text, tokens},
-    toast,
+    toast::{self, Toast},
 };
 
 actions!(baton_import, [OpenImport]);
@@ -158,14 +157,14 @@ pub fn outcome(done: &Imported) -> (String, Vec<String>) {
 }
 
 /// The toast about an import that ended.
-pub fn note(result: &Result<Imported, String>) -> Notification {
+pub fn note(result: &Result<Imported, String>) -> Toast {
     match result {
-        Ok(done) if done.failed.is_empty() => Notification::success(outcome(done).0),
+        Ok(done) if done.failed.is_empty() => Toast::success(outcome(done).0),
         Ok(done) => {
             let failed = done.failed.len();
-            Notification::warning(tn!(failed, "{title} Couldn't import {n} item.", "{title} Couldn't import {n} items.", title = outcome(done).0))
+            Toast::warning(tn!(failed, "{title} Couldn't import {n} item.", "{title} Couldn't import {n} items.", title = outcome(done).0))
         }
-        Err(error) => Notification::error(error.clone()),
+        Err(error) => Toast::error(error.clone()),
     }
 }
 
@@ -240,7 +239,7 @@ impl ImportDialog {
                 Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
                 Ok(Err(error)) => {
                     let message = t!("Couldn't open the folder picker: {error}", error);
-                    let _ = cx.update(|window, cx| toast::push(window, Notification::error(message), cx));
+                    let _ = cx.update(|window, cx| toast::push(window, Toast::error(message), cx));
                     return;
                 }
                 Err(_) => return,

@@ -280,22 +280,37 @@ fn route_message(msg: Value, tx: &mpsc::UnboundedSender<Incoming>) {
 /// The agent's own children (node → claude) inherit the hidden console.
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Whether a Windows program is an absolute path to an `.exe`, which
+/// `CreateProcess` can spawn directly without `cmd /C` (avoiding `cmd /C`
+/// quote mangling on paths with spaces).
+pub(crate) fn spawn_directly_on_windows(program: &str) -> bool {
+    let bytes = program.as_bytes();
+    let is_abs = (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/'))
+        || program.starts_with(r"\\");
+    is_abs && program.len() > 4 && program[program.len() - 4..].eq_ignore_ascii_case(".exe")
+}
+
 /// On Windows, `npx` and friends are `.cmd` shims that `CreateProcess` cannot
-/// launch directly, so route everything through `cmd /C`, without a window.
+/// launch directly, so route them through `cmd /C`, without a window.
+/// Absolute paths to `.exe` files are spawned directly so paths with spaces
+/// are never mangled by `cmd /C`.
 pub(crate) fn platform_command(command: &str, args: &[String]) -> Command {
-    if cfg!(windows) {
+    let mut cmd = if cfg!(windows) && !spawn_directly_on_windows(command) {
         let mut cmd = Command::new("cmd");
         cmd.arg("/C").arg(command).args(args);
-        #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        crate::shell_env::clean_command(cmd.as_std_mut());
         cmd
     } else {
         let mut cmd = Command::new(command);
         cmd.args(args);
-        crate::shell_env::clean_command(cmd.as_std_mut());
         cmd
-    }
+    };
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    crate::shell_env::clean_command(cmd.as_std_mut());
+    cmd
 }
 
 #[cfg(test)]
@@ -379,5 +394,18 @@ mod tests {
             lines.push(line);
         }
         assert_eq!(lines, ["first", "bad \u{FFFD}\u{FFFD} line", "last"]);
+    }
+
+    #[test]
+    fn windows_direct_spawn_only_for_absolute_exe_paths() {
+        assert!(spawn_directly_on_windows(r"C:\Program Files\nodejs\node.exe"));
+        assert!(spawn_directly_on_windows(r"C:\Users\A B\AppData\Local\opencode.EXE"));
+        assert!(spawn_directly_on_windows(r"C:/Program Files/nodejs/node.exe"));
+        assert!(spawn_directly_on_windows(r"\\server\share\node.exe"));
+        assert!(!spawn_directly_on_windows("npx"));
+        assert!(!spawn_directly_on_windows("node.exe"));
+        assert!(!spawn_directly_on_windows(r"C:\Users\A B\npm.cmd"));
+        assert!(!spawn_directly_on_windows("/usr/local/bin/node"));
+        assert!(!spawn_directly_on_windows(".exe"));
     }
 }

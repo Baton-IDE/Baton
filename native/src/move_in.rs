@@ -18,7 +18,7 @@ use baton_core::{
     move_in::{self, Marker, Opened},
 };
 use gpui::{prelude::*, *};
-use gpui_component::{Sizable as _, WindowExt as _, notification::Notification, spinner::Spinner};
+use gpui_component::{Sizable as _, WindowExt as _, spinner::Spinner};
 use serde_json::{Map, Value};
 
 use crate::{
@@ -26,7 +26,7 @@ use crate::{
     shell_frame::Frame,
     store::Store,
     theme::{text, tokens},
-    toast,
+    toast::{self, Toast},
 };
 
 const TITLE: &str = mark!("Moving from the previous Baton");
@@ -257,11 +257,11 @@ fn tell(result: &Result<Imported, String>, window: &mut Window, cx: &mut App) {
             }
             let Some((title, more)) = summary(done) else { return };
             let complete = !more.iter().any(|line| line == baton_i18n::text(HINT));
-            let note = if complete { Notification::success(more.join(" ")) } else { Notification::warning(more.join(" ")) };
+            let note = if complete { Toast::success(more.join(" ")) } else { Toast::warning(more.join(" ")) };
             // Stays until it was read if something is missing.
             note.title(title).autohide(complete)
         }
-        Err(error) => Notification::error(format!("{error} {}", baton_i18n::text(HINT))).title(t!("Couldn't move from the previous Baton.")).autohide(false),
+        Err(error) => Toast::error(format!("{error} {}", baton_i18n::text(HINT))).title(t!("Couldn't move from the previous Baton.")).autohide(false),
     };
     toast::push(window, note, cx);
 }

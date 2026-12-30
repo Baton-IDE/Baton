@@ -19,6 +19,15 @@ pub struct AgentUpdate {
     pub update: Value,
 }
 
+/// Progress state of a Baton-managed agent install (`agent-install`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentInstallState {
+    Installing,
+    Done,
+    Failed,
+}
+
 /// Typed single-chat events parsed from `(event_name, payload)` pairs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BackendEvent {
@@ -33,6 +42,12 @@ pub enum BackendEvent {
         agent_id: String,
         status: AgentStatus,
         message: Option<String>,
+    },
+    AgentInstall {
+        agent_id: String,
+        state: AgentInstallState,
+        version: String,
+        error: Option<String>,
     },
     AgentNotice {
         key: String,
@@ -97,6 +112,16 @@ struct AgentStatusPayload {
     status: AgentStatus,
     #[serde(default)]
     message: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentInstallPayload {
+    agent_id: String,
+    state: AgentInstallState,
+    version: String,
+    #[serde(default)]
+    error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -170,6 +195,15 @@ impl BackendEvent {
                     agent_id: p.agent_id,
                     status: p.status,
                     message: p.message,
+                })
+            }
+            "agent-install" => {
+                let p: AgentInstallPayload = serde_json::from_value(payload).ok()?;
+                (!p.agent_id.is_empty()).then_some(Self::AgentInstall {
+                    agent_id: p.agent_id,
+                    state: p.state,
+                    version: p.version,
+                    error: p.error,
                 })
             }
             "agent-notice" => {
@@ -364,6 +398,34 @@ mod tests {
             Some(BackendEvent::AgentLog {
                 agent_id: "claude".to_owned(),
                 line: "started".to_owned()
+            })
+        );
+
+        let install_ok = BackendEvent::parse(
+            "agent-install",
+            json!({ "agentId": "claude", "state": "installing", "version": "0.120.1", "error": null }),
+        );
+        assert_eq!(
+            install_ok,
+            Some(BackendEvent::AgentInstall {
+                agent_id: "claude".to_owned(),
+                state: AgentInstallState::Installing,
+                version: "0.120.1".to_owned(),
+                error: None,
+            })
+        );
+
+        let install_fail = BackendEvent::parse(
+            "agent-install",
+            json!({ "agentId": "dsh", "state": "failed", "version": "0.2.1-rc.2", "error": "boom" }),
+        );
+        assert_eq!(
+            install_fail,
+            Some(BackendEvent::AgentInstall {
+                agent_id: "dsh".to_owned(),
+                state: AgentInstallState::Failed,
+                version: "0.2.1-rc.2".to_owned(),
+                error: Some("boom".to_owned()),
             })
         );
 

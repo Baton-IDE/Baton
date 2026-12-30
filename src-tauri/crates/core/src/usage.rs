@@ -20,13 +20,22 @@ use serde_json::{json, Value};
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A std `Command` for an agent program. On Windows, `npx` and friends are
-/// `.cmd` shims that need `cmd /C`, and no console window may flash up.
+/// `.cmd` shims that need `cmd /C`, while absolute `.exe` paths are spawned
+/// directly so spaces aren't mangled; no console window may flash up.
 pub fn command(program: &str, args: &[String]) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let mut cmd = Command::new("cmd");
-        cmd.arg("/C").arg(program).args(args).creation_flags(crate::acp::CREATE_NO_WINDOW);
+        let mut cmd = if crate::acp::spawn_directly_on_windows(program) {
+            let mut cmd = Command::new(program);
+            cmd.args(args);
+            cmd
+        } else {
+            let mut cmd = Command::new("cmd");
+            cmd.arg("/C").arg(program).args(args);
+            cmd
+        };
+        cmd.creation_flags(crate::acp::CREATE_NO_WINDOW);
         crate::shell_env::clean_command(&mut cmd);
         cmd
     }

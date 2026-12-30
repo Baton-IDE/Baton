@@ -21,17 +21,28 @@ pub async fn refresh_agents(core: &Core) -> Result<Vec<AgentInfo>, HubError> {
     Ok(hub.list().await)
 }
 
-/// Run the agent's official install command in a terminal, where the user
-/// sees what runs.
-pub fn install_agent(core: &Core, agent_id: &str) -> Result<(), HubError> {
+/// Install an agent: into Baton's own data folder when managed agents are enabled,
+/// or by running its official install command in a terminal otherwise.
+pub async fn install_agent(core: &Core, agent_id: &str) -> Result<(), HubError> {
     let hub = core.state::<Hub>();
     let def = hub.def(agent_id)?;
-    let command = def
-        .install
-        .as_ref()
-        .and_then(|i| i.command())
-        .ok_or_else(|| plain_error(t!("This agent has no automatic install command. See its installation page.")))?;
-    login::open_in_terminal(command).map_err(plain_error)
+    if core.options().managed_agents && crate::agent_install::is_managed_def(&def).is_some() {
+        crate::agent_install::install_initial(core, &def)
+            .await
+            .map(|_| ())
+            .map_err(plain_error)
+    } else {
+        let command = def
+            .install
+            .as_ref()
+            .and_then(|i| i.command())
+            .ok_or_else(|| plain_error(t!("This agent has no automatic install command. See its installation page.")))?
+            .to_string();
+        core.spawn_blocking(move || login::open_in_terminal(&command))
+            .await
+            .map_err(|e| plain_error(e.to_string()))?
+            .map_err(plain_error)
+    }
 }
 
 pub async fn mcp_agent_support(core: &Core) -> Result<Vec<mcp::McpAgentSupport>, HubError> {
@@ -115,6 +126,29 @@ pub async fn set_agent_use_system_cli(core: &Core, agent_id: String, enabled: bo
     tokio::task::spawn_blocking(move || agents::set_use_system_cli(&dir, &agent_id, enabled))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Choose Baton's own copy or the system-installed program for a managed agent.
+/// Updates `agents.json`, updates the running Hub, and stops idle processes of that agent.
+pub async fn set_agent_runtime(
+    core: &Core,
+    agent_id: String,
+    runtime: crate::agent_install::AgentRuntime,
+) -> Result<(), String> {
+    let hub = core.state::<Hub>();
+    let def = hub.def(&agent_id).map_err(|e| e.message)?;
+    if crate::agent_install::is_managed_def(&def).is_none() {
+        return Err(t!("This agent isn't managed by Baton.").to_string());
+    }
+    let dir = core.config_dir().to_path_buf();
+    let id = agent_id.clone();
+    let setting = runtime.as_setting();
+    tokio::task::spawn_blocking(move || agents::set_runtime(&dir, &id, setting))
+        .await
+        .map_err(|e| e.to_string())??;
+    hub.set_runtime(&agent_id, setting.map(str::to_owned));
+    let _ = hub.stop_idle(&agent_id).await;
+    Ok(())
 }
 
 /// `[package, version]` of the agent's pinned adapter, or null.
@@ -429,7 +463,7 @@ fn plain_error(message: impl Into<String>) -> HubError {
 /// Env that points a login at a profile's own home folder (empty for default).
 fn profile_env(hub: &Hub, agent_id: &str, profile_id: Option<&str>) -> Result<Vec<(String, String)>, HubError> {
     let def = hub.def(agent_id)?;
-    let Some((var, home)) = hub.profile_env(def, profile_id.unwrap_or(DEFAULT_PROFILE)) else {
+    let Some((var, home)) = hub.profile_env(&def, profile_id.unwrap_or(DEFAULT_PROFILE)) else {
         return Ok(Vec::new());
     };
     std::fs::create_dir_all(&home).map_err(|e| plain_error(e.to_string()))?;
@@ -446,14 +480,13 @@ pub fn login_command(
 ) -> Result<TermCommand, HubError> {
     let hub = core.state::<Hub>();
     let def = hub.def(agent_id)?;
-    let args = match extra_args {
-        Some(extra) => def.args.iter().chain(extra).cloned().collect(),
-        None if def.login_args.is_empty() => {
-            return Err(plain_error(t!("This agent has no sign-in command")));
-        }
-        None => def.login_args.clone(),
-    };
-    Ok(TermCommand { program: def.command.clone(), args, env: profile_env(&hub, agent_id, profile_id)? })
+    if extra_args.is_none() && def.login_args.is_empty() {
+        return Err(plain_error(t!("This agent has no sign-in command")));
+    }
+    let resolved = hub.resolve_command(&def, crate::agent_install::CommandKind::Login { extra_args });
+    let mut env = resolved.extra_env;
+    env.extend(profile_env(&hub, agent_id, profile_id)?);
+    Ok(TermCommand { program: resolved.program, args: resolved.args, env })
 }
 
 fn login_in_system_terminal(c: TermCommand) -> Result<(), HubError> {

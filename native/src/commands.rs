@@ -18,7 +18,7 @@ use crate::{
     quick_open,
     run_commands,
     settings::{self, SettingsTab},
-    shell_frame::{Frame, PanelTab, RunAction, SideView},
+    shell_frame::{Frame, PanelTab, RunAction, ShowNotifications, SideView},
     shell_menu::Quit,
     shell_tabs::{FINISHED_TASKS, base_name},
     themes::{self, Mode},
@@ -247,6 +247,10 @@ fn all(frame: &Frame, cx: &App) -> Vec<Command> {
         on_frame("view.extensions", t!("View"), mark!("Show Extensions"), |frame, cx| frame.go_to_side(SideView::Extensions, cx))
             .words(mark!("extensions plugins themes language server"))
             .keys("⌘⇧X", "Ctrl+Shift+X"),
+        on_frame("view.notifications", t!("View"), mark!("Show notifications"), |_, cx| {
+            cx.emit(ShowNotifications);
+        })
+        .words(mark!("notifications alerts bell inbox")),
         Command::new("extensions.create", t!("Extensions"), extension_dev::CREATE, extension_dev::open_create)
             .words(mark!("new extension create make plugin develop"))
             .when(has_extensions),
@@ -392,6 +396,12 @@ fn all(frame: &Frame, cx: &App) -> Vec<Command> {
             frame.updates.update(cx, |updates, cx| updates.check(true, cx));
         })
         .words("update version"),
+        Command::new("help.checkAgentUpdates", t!("Help"), mark!("Check for agent updates"), |frame, window, cx| {
+            let updates = frame.read(cx).agent_updates.clone();
+            updates.update(cx, |updates, cx| updates.check(true, cx));
+            settings::open(frame, SettingsTab::Agents, window, cx);
+        })
+        .words(mark!("agent update version check")),
         Command::new("help.github", t!("Help"), mark!("GitHub page"), |_, _, cx| cx.open_url(REPO_URL)).words("github repository help"),
     ]);
     for entry in frame.ext_host.read(cx).commands() {

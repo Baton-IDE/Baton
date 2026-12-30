@@ -7,6 +7,7 @@
 extern crate baton_i18n;
 
 pub mod acp;
+pub mod agent_install;
 pub mod agents;
 pub mod atomic;
 pub mod attachments;
@@ -64,6 +65,12 @@ pub fn start(
 ) -> std::io::Result<Core> {
     if options.migrate_legacy {
         legacy::migrate(&dirs.config, &dirs.data);
+    }
+    if options.managed_agents {
+        let stale = agent_install::retire_stale(&dirs.data);
+        if !stale.is_empty() {
+            std::thread::spawn(move || agent_install::delete_all(&stale));
+        }
     }
     let core = Core::new(dirs, version, sink, handle, options);
     let dir = core.config_dir();
@@ -141,7 +148,7 @@ mod tests {
 
         let app_dir = root.join("app.baton.native");
         let dirs = Dirs { config: app_dir.clone(), data: app_dir.clone() };
-        let options = Options { migrate_legacy: false, sessions_dir: "native-sessions" };
+        let options = Options { migrate_legacy: false, sessions_dir: "native-sessions", managed_agents: false };
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let core = start(dirs, "0.1.0", Arc::<Recorder>::default(), rt.handle().clone(), options).unwrap();
 

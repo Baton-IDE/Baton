@@ -14,7 +14,6 @@ use gpui_component::{
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::DialogId,
     input::{Input, InputState},
-    notification::Notification,
 };
 use gpui_kit_assets::IconName;
 use serde_json::Value;
@@ -192,7 +191,7 @@ struct Shell {
     window_title: String,
     auth: Option<(AuthPrompt, DialogId)>,
     ext_dialog: Option<(u64, DialogId)>,
-    _subscriptions: [Subscription; 17],
+    _subscriptions: [Subscription; 19],
 }
 
 impl Shell {
@@ -210,6 +209,7 @@ impl Shell {
         let extensions = frame.read(cx).extensions.clone();
         let ext_host = frame.read(cx).ext_host.clone();
         let updates = frame.read(cx).updates.clone();
+        let agent_updates = frame.read(cx).agent_updates.clone();
         let import_offer = frame.read(cx).import_offer.clone();
         let language_offer = frame.read(cx).language_offer.clone();
         let closing = frame.downgrade();
@@ -254,7 +254,7 @@ impl Shell {
                         this.frame.update(cx, |frame, cx| frame.finish_login(tab, cx));
                     } else {
                         let text = t!("Sign-in didn't finish. Press Enter in the terminal to try again.");
-                        toast::push(window, Notification::warning(text), cx);
+                        toast::push(window, toast::Toast::warning(text), cx);
                     }
                 }
                 TerminalsEvent::RunStarted { folder } => {
@@ -269,7 +269,7 @@ impl Shell {
             }),
             cx.observe_in(&frame, window, |this, _, window, cx| this.refresh(window, cx)),
             cx.subscribe_in(&frame, window, |_, _, Problem(message), window, cx| {
-                toast::push(window, Notification::error(message.clone()), cx);
+                toast::push(window, toast::Toast::error(message.clone()), cx);
             }),
             cx.observe(&updates, |_, _, cx| cx.notify()),
             cx.observe(&import_offer, |_, _, cx| cx.notify()),
@@ -282,6 +282,12 @@ impl Shell {
             cx.subscribe_in(&updates, window, |this, _, event, window, cx| {
                 if windows::is_current(this.frame.read(cx).window, cx) {
                     update::on_event(&this.frame, event, window, cx);
+                }
+            }),
+            cx.observe_in(&agent_updates, window, |this, _, window, cx| this.refresh(window, cx)),
+            cx.subscribe_in(&agent_updates, window, |this, _, event, window, cx| {
+                if windows::is_current(this.frame.read(cx).window, cx) {
+                    crate::agent_updates::on_event(&this.frame, event, window, cx);
                 }
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
@@ -350,8 +356,8 @@ impl Shell {
 
     fn on_code(&mut self, _code: &Entity<Code>, event: &CodeEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            CodeEvent::Problem(message) => toast::push(window, Notification::error(message.clone()), cx),
-            CodeEvent::Note(message) => toast::push(window, Notification::info(message.clone()), cx),
+            CodeEvent::Problem(message) => toast::push(window, toast::Toast::error(message.clone()), cx),
+            CodeEvent::Note(message) => toast::brief(window, toast::Toast::info(message.clone()), cx),
             CodeEvent::Places(places) => crate::quick_open::open_places(&self.frame, places.clone(), window, cx),
             CodeEvent::RevealInTree { .. } => self.frame.update(cx, |frame, cx| frame.reveal_side(SideView::Files, cx)),
             CodeEvent::Moved { from, to, .. } => {
@@ -391,13 +397,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ExtHostEvent::Toast { text, tone } => {
+            ExtHostEvent::Toast { ext, text, tone } => {
                 let note = match tone {
-                    Tone::Danger => Notification::error(text.clone()),
-                    Tone::Warn => Notification::warning(text.clone()),
-                    Tone::Ok => Notification::success(text.clone()),
-                    _ => Notification::info(text.clone()),
-                };
+                    Tone::Danger => toast::Toast::error(text.clone()),
+                    Tone::Warn => toast::Toast::warning(text.clone()),
+                    Tone::Ok => toast::Toast::success(text.clone()),
+                    _ => toast::Toast::info(text.clone()),
+                }
+                .target(crate::notices::Target::Extension(ext.clone()));
                 toast::push(window, note, cx);
             }
             ExtHostEvent::ShowDialog(req) => self.open_ext_dialog(req.clone(), window, cx),
@@ -1374,18 +1381,19 @@ pub fn run() {
         eprintln!("Couldn't start the backend: {error}");
         exit(1)
     };
-    let (backend, writer, prefs) = if demo.is_some() {
+    let (backend, writer, prefs, notices_path) = if demo.is_some() {
         let prefs = std::env::var_os(baton_bridge::HOME_ENV)
             .and_then(|_| Backend::default_dirs().ok())
             .map(|dirs| dirs.config.join("prefs.json"));
-        (None, None, prefs)
+        (None, None, prefs, None)
     } else {
         let dirs = Backend::default_dirs().unwrap_or_else(|error| fail(error));
         let writer = Writer::new(dirs.config.join("shell.json"));
         let prefs = dirs.config.join("prefs.json");
+        let notices_path = dirs.config.join("notifications.json");
         move_in::before_backend(baton_bridge::desktop_source(), &dirs);
         let started = Backend::start(dirs, env!("CARGO_PKG_VERSION")).unwrap_or_else(|error| fail(error));
-        (Some(started), Some(writer), Some(prefs))
+        (Some(started), Some(writer), Some(prefs), Some(notices_path))
     };
     gpui_platform::application().with_assets(ShellAssets).run(move |cx: &mut App| {
         gpui_component::init(cx);
@@ -1415,6 +1423,7 @@ pub fn run() {
         if let Some(path) = prefs {
             Prefs::load(path, cx);
         }
+        crate::notices::install(notices_path, cx);
         theme::apply_font_size(cx);
         let is_demo = demo.is_some();
         let store = cx.new(|cx| match backend {
@@ -1441,7 +1450,9 @@ pub fn run() {
         if let Some(admin) = admin.clone() {
             // In the background; until it is done, the colours come from the cache.
             let extensions = frame.read(cx).extensions.clone();
-            extensions.update(cx, |extensions, cx| extensions.connect(Rc::new(admin), cx));
+            extensions.update(cx, |extensions, cx| extensions.connect(Rc::new(admin.clone()), cx));
+            let agent_updates = frame.read(cx).agent_updates.clone();
+            agent_updates.update(cx, |agent_updates, cx| agent_updates.connect(Rc::new(admin), cx));
         }
         frame.update(cx, |frame, _| frame.admin = admin);
         shell_menu::install(&frame, cx);

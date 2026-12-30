@@ -11,19 +11,20 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogId,
     input::{Input, InputEvent, InputState},
-    notification::Notification,
 };
 use serde_json::Value;
 
 use crate::{
     ext_host::valid_ext_id,
     ext_permissions::Question,
+    notices::Target,
     prefs::Prefs,
     recent_folders::same_folder,
     shell_frame::Frame,
     shell_menu::tip,
     theme::{MONO_FONT, text, tokens},
-    themes, toast,
+    themes,
+    toast::{self, Toast},
 };
 
 pub const CREATE: &str = mark!("New extension…");
@@ -228,8 +229,8 @@ impl CreateDialog {
                 let page = loaded.as_ref().ok().cloned();
                 frame.update(cx, |frame, cx| frame.open_new_extension(folder, page.as_deref(), cx));
                 let note = match loaded {
-                    Ok(_) => Notification::success(t!("Extension created. Changes apply when you save.")),
-                    Err(error) => Notification::error(t!("Created the extension but couldn't load it: {error}", error)),
+                    Ok(id) => Toast::success(t!("Extension created. Changes apply when you save.")).target(Target::Extension(id)),
+                    Err(error) => Toast::error(t!("Created the extension but couldn't load it: {error}", error)),
                 };
                 toast::push(window, note, cx);
             });
@@ -376,7 +377,7 @@ pub fn pick_and_load(frame: &Entity<Frame>, window: &mut Window, cx: &mut App) {
                 Ok(Some(folder)) => folder,
                 Ok(None) => return,
                 Err(error) => {
-                    let _ = cx.update(|window, cx| toast::push(window, Notification::error(error), cx));
+                    let _ = cx.update(|window, cx| toast::push(window, Toast::error(error), cx));
                     return;
                 }
             };
@@ -424,10 +425,14 @@ fn load(frame: &Entity<Frame>, folder: String, grant: Option<(String, Permission
             let _ = cx.update(|window, cx| match loaded {
                 Ok(id) => {
                     if !frame.update(cx, |frame, cx| frame.open_extension_page(&id, cx)) {
-                        toast::push(window, Notification::success(t!("Extension loaded. Changes apply when you save.")), cx);
+                        toast::push(
+                            window,
+                            Toast::success(t!("Extension loaded. Changes apply when you save.")).target(Target::Extension(id)),
+                            cx,
+                        );
                     }
                 }
-                Err(error) => toast::push(window, Notification::error(t!("Couldn't load the extension: {error}", error)), cx),
+                Err(error) => toast::push(window, Toast::error(t!("Couldn't load the extension: {error}", error)), cx),
             });
         })
         .detach();

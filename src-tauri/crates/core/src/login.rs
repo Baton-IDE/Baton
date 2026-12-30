@@ -3,9 +3,11 @@
 
 use std::process::Command;
 
-fn shell_quote(arg: &str) -> String {
-    if cfg!(windows) {
-        if arg.chars().any(|c| c.is_whitespace() || c == '"') {
+fn shell_quote_for(arg: &str, windows: bool) -> String {
+    if windows {
+        if arg.is_empty()
+            || arg.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '&' | '|' | '<' | '>' | '^' | '(' | ')'))
+        {
             format!("\"{}\"", arg.replace('"', "\\\""))
         } else {
             arg.to_string()
@@ -17,23 +19,27 @@ fn shell_quote(arg: &str) -> String {
     }
 }
 
-/// A shell line that runs `command args…` with `env` set for that command only.
-pub fn command_line(command: &str, args: &[String], env: &[(String, String)]) -> String {
+fn command_line_for(windows: bool, command: &str, args: &[String], env: &[(String, String)]) -> String {
     let cmd = std::iter::once(command)
         .chain(args.iter().map(String::as_str))
-        .map(shell_quote)
+        .map(|a| shell_quote_for(a, windows))
         .collect::<Vec<_>>()
         .join(" ");
     if env.is_empty() {
         return cmd;
     }
-    if cfg!(windows) {
+    if windows {
         let sets: Vec<String> = env.iter().map(|(k, v)| format!("set \"{k}={v}\"")).collect();
         format!("{} && {cmd}", sets.join(" && "))
     } else {
-        let vars: Vec<String> = env.iter().map(|(k, v)| format!("{k}={}", shell_quote(v))).collect();
+        let vars: Vec<String> = env.iter().map(|(k, v)| format!("{k}={}", shell_quote_for(v, false))).collect();
         format!("{} {cmd}", vars.join(" "))
     }
+}
+
+/// A shell line that runs `command args…` with `env` set for that command only.
+pub fn command_line(command: &str, args: &[String], env: &[(String, String)]) -> String {
+    command_line_for(cfg!(windows), command, args, env)
 }
 
 /// Linux terminal emulators to try, after `$TERMINAL`.
@@ -76,7 +82,10 @@ pub fn open_in_terminal(cmdline: &str) -> Result<(), String> {
             ])
             .spawn()
     } else if cfg!(windows) {
-        with_path(Command::new("cmd")).args(["/C", "start", "", "cmd", "/K", cmdline]).spawn()
+        // Wrap in outer quotes if `cmdline` starts with `"` so `cmd /K` doesn't strip the
+        // executable's quotes when arguments are also quoted.
+        let arg = if cmdline.starts_with('"') { format!("\"{cmdline}\"") } else { cmdline.to_string() };
+        with_path(Command::new("cmd")).args(["/C", "start", "", "cmd", "/K", &arg]).spawn()
     } else {
         // Quoted for the shell: a translation may have an apostrophe too.
         let wait = t!("Press Enter when you're done…").replace('\'', r"'\''");
@@ -98,9 +107,9 @@ pub fn open_in_terminal(cmdline: &str) -> Result<(), String> {
     result.map(|_| ()).map_err(|e| e.to_string())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use super::{command_line, terminal_args};
+    use super::{command_line_for, terminal_args};
 
     #[test]
     fn terminal_argument_forms() {
@@ -119,12 +128,36 @@ mod tests {
     #[test]
     fn quotes_env_paths_with_spaces() {
         let env = vec![("CLAUDE_CONFIG_DIR".to_string(), "/Users/me/Library/Application Support/x".to_string())];
-        let line = command_line("npx", &["-y".into(), "pkg@1.0".into(), "--cli".into()], &env);
+        let line = command_line_for(false, "npx", &["-y".into(), "pkg@1.0".into(), "--cli".into()], &env);
         assert_eq!(line, "CLAUDE_CONFIG_DIR='/Users/me/Library/Application Support/x' npx -y pkg@1.0 --cli");
     }
 
     #[test]
+    fn quotes_program_and_arg_paths_with_spaces_on_unix_and_windows() {
+        let unix_bin = "/Users/me/Library/Application Support/app.baton.native/agents/opencode/1.19.6/node_modules/opencode-ai/bin/opencode.exe";
+        assert_eq!(
+            command_line_for(false, unix_bin, &["auth".into(), "login".into()], &[]),
+            format!("'{unix_bin}' auth login")
+        );
+
+        let unix_script = "/Users/me/Library/Application Support/app.baton.native/agents/claude/0.120.1/index.js";
+        assert_eq!(
+            command_line_for(false, "/usr/local/bin/node", &[unix_script.into(), "--cli".into()], &[]),
+            format!("/usr/local/bin/node '{unix_script}' --cli")
+        );
+
+        let win_node = r"C:\Program Files\nodejs\node.exe";
+        let win_script = r"C:\Users\A B\AppData\Local\app.baton.native\agents\codex\2.18.0\codex.js";
+        let win_env = vec![("CODEX_HOME".to_string(), r"C:\Users\A B\profiles\work".to_string())];
+        assert_eq!(
+            command_line_for(true, win_node, &[win_script.into(), "login".into()], &win_env),
+            format!("set \"CODEX_HOME=C:\\Users\\A B\\profiles\\work\" && \"{win_node}\" \"{win_script}\" login")
+        );
+    }
+
+    #[test]
     fn no_env_is_plain_command() {
-        assert_eq!(command_line("dsh", &["web".into()], &[]), "dsh web");
+        assert_eq!(command_line_for(false, "dsh", &["web".into()], &[]), "dsh web");
+        assert_eq!(command_line_for(true, "dsh", &["web".into()], &[]), "dsh web");
     }
 }

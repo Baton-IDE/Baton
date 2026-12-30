@@ -16,7 +16,6 @@ use gpui::{
 };
 use gpui_component::{
     Icon, h_flex,
-    notification::Notification,
     text::{
         MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
         markdown_ast::Node,
@@ -639,7 +638,7 @@ pub fn activate_link(
         LinkAction::OpenPicture(path) => cx.open_with_system(&path),
         LinkAction::Reveal(path) => cx.reveal_path(&path),
         LinkAction::Missing(name) => {
-            toast::push(window, Notification::warning(t!("Couldn't find “{name}”.", name)), cx);
+            toast::push(window, toast::Toast::warning(t!("Couldn't find “{name}”.", name)), cx);
         }
         LinkAction::Ignore => {}
     }

@@ -157,7 +157,7 @@ const MAX_ARCHIVE_ENTRIES: usize = 10_000;
 const MAX_DOWNLOAD_ARGS: usize = 64;
 const MAX_DOWNLOAD_ARG_BYTES: usize = 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
-const INSTALL_CMD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+pub(crate) const INSTALL_CMD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(60);
 const STDERR_TAIL_BYTES: usize = 4096;
 const PLATFORMS: &[&str] = &["macos-aarch64", "macos-x86_64", "linux-x86_64", "linux-aarch64", "windows-x86_64"];
@@ -534,7 +534,7 @@ fn remove_server_cache(data_dir: &Path, extension: &str, server: &str) {
     let _ = std::fs::remove_dir(&ext_cache);
 }
 
-fn random_hex() -> String {
+pub(crate) fn random_hex() -> String {
     let mut bytes = [0u8; 8];
     getrandom::fill(&mut bytes).expect("OS random source");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -684,7 +684,7 @@ fn pathext_list(pathext_override: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-fn candidates_on_path_with(program: &str, path_env: Option<&OsStr>, windows_mode: bool, pathext: Option<&str>) -> Vec<PathBuf> {
+pub(crate) fn candidates_on_path_with(program: &str, path_env: Option<&OsStr>, windows_mode: bool, pathext: Option<&str>) -> Vec<PathBuf> {
     let Some(dirs) = path_env else { return Vec::new() };
     let mut out = Vec::new();
     let exts = if windows_mode { pathext_list(pathext) } else { Vec::new() };
@@ -733,11 +733,11 @@ fn candidates_on_path(program: &str, path_env: Option<&OsStr>) -> Vec<PathBuf> {
     candidates_on_path_with(program, path_env, cfg!(windows), None)
 }
 
-fn find_first_on_path(program: &str, path_env: Option<&OsStr>) -> Option<PathBuf> {
+pub(crate) fn find_first_on_path(program: &str, path_env: Option<&OsStr>) -> Option<PathBuf> {
     candidates_on_path(program, path_env).into_iter().next()
 }
 
-fn is_cmd_or_bat(path: &Path) -> bool {
+pub(crate) fn is_cmd_or_bat(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
@@ -784,7 +784,7 @@ fn unwrap_npm_cmd_shim(cmd_path: &Path) -> Option<PathBuf> {
 /// Resolves how to spawn a Windows PATH executable (`.exe`, npm `.cmd` shim, or arbitrary `.cmd`/`.bat`).
 /// Preferentially unwraps npm `.cmd` shims to `node <js>` (no `cmd.exe /c`); falls back to `cmd.exe /D /C`
 /// for generic batch files that Windows `CreateProcess` cannot run directly.
-fn resolve_windows_command(
+pub(crate) fn resolve_windows_command(
     program_path: PathBuf,
     args: &[OsString],
     path_env: Option<&OsStr>,
@@ -819,7 +819,7 @@ fn resolve_windows_command(
     (PathBuf::from("cmd.exe"), full_args)
 }
 
-enum CmdError {
+pub(crate) enum CmdError {
     Spawn(std::io::Error),
     Timeout,
 }
@@ -845,7 +845,7 @@ async fn read_tail<R: tokio::io::AsyncRead + Unpin>(mut reader: R, cap: usize) -
     buf
 }
 
-async fn run_command(
+pub(crate) async fn run_command(
     program: &Path,
     args: &[OsString],
     cwd: Option<&Path>,
@@ -909,7 +909,7 @@ async fn run_command(
     }
 }
 
-fn format_stderr_tail(stderr: &[u8]) -> String {
+pub(crate) fn format_stderr_tail(stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
     let lines: Vec<&str> = text.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect();
     if lines.is_empty() {
@@ -1165,7 +1165,7 @@ fn copy_capped<R: Read, W: Write>(reader: &mut R, writer: &mut W, total: &mut u6
     }
 }
 
-fn set_executable_if_unix(path: &Path) -> Result<(), FsError> {
+pub(crate) fn set_executable_if_unix(path: &Path) -> Result<(), FsError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1386,7 +1386,7 @@ fn extract_zip(downloaded: &Path, dest_root: &Path, unpacked_limit: u64) -> Resu
 
 // ---------- npm & go installers ----------
 
-fn normalize_npm_bin_rel(pkg_name: &str, raw_bin: &str) -> Result<String, FsError> {
+pub(crate) fn normalize_npm_bin_rel(pkg_name: &str, raw_bin: &str) -> Result<String, FsError> {
     if raw_bin.is_empty() || raw_bin.starts_with('/') || raw_bin.contains('\\') || raw_bin.contains('\0') {
         return Err(FsError::invalid_path(t!("The npm bin path isn't valid: {raw_bin}", raw_bin)));
     }
@@ -1408,7 +1408,7 @@ fn normalize_npm_bin_rel(pkg_name: &str, raw_bin: &str) -> Result<String, FsErro
     Ok(joined)
 }
 
-fn resolve_npm_bin(tmp_dir: &Path, packages: &BTreeMap<String, String>, bin: &str) -> Result<String, FsError> {
+pub(crate) fn resolve_npm_bin(tmp_dir: &Path, packages: &BTreeMap<String, String>, bin: &str) -> Result<String, FsError> {
     let canon_root = std::fs::canonicalize(tmp_dir)
         .map_err(|e| FsError::io(t!("Couldn't check the temporary folder: {e}", e)))?;
     for pkg in packages.keys() {
@@ -1441,12 +1441,13 @@ fn resolve_npm_bin(tmp_dir: &Path, packages: &BTreeMap<String, String>, bin: &st
     Err(FsError::not_found(t!("Couldn't find the executable “{bin}” in the installed npm package.", bin)))
 }
 
-async fn install_npm(
+pub(crate) async fn install_npm(
     tmp_dir: &Path,
     packages: &BTreeMap<String, String>,
     bin: &str,
+    ignore_scripts: bool,
     path_env: Option<&OsStr>,
-) -> Result<InstalledMeta, FsError> {
+) -> Result<String, FsError> {
     let _node = find_first_on_path("node", path_env)
         .ok_or_else(|| FsError::not_found(t!("Node.js is required. Install Node.js (node, npm) first.")))?;
     let npm = find_first_on_path("npm", path_env)
@@ -1460,10 +1461,11 @@ async fn install_npm(
     write_atomic_bytes(&tmp_dir.join("package.json"), &pkg_bytes)
         .map_err(|e| FsError::io(t!("Couldn't write package.json: {e}", e)))?;
 
-    let npm_args: Vec<OsString> = ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--omit=dev"]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
+    let mut npm_args: Vec<OsString> = vec![OsString::from("install")];
+    if ignore_scripts {
+        npm_args.push(OsString::from("--ignore-scripts"));
+    }
+    npm_args.extend(["--no-audit", "--no-fund", "--omit=dev"].into_iter().map(OsString::from));
     let (program, args) = resolve_windows_command(npm, &npm_args, path_env, cfg!(windows));
 
     let out = run_command(&program, &args, Some(tmp_dir), path_env, &[], INSTALL_CMD_TIMEOUT)
@@ -1485,10 +1487,18 @@ async fn install_npm(
     let tmp_owned = tmp_dir.to_path_buf();
     let pkgs_owned = packages.clone();
     let bin_owned = bin.to_string();
-    let script = tokio::task::spawn_blocking(move || resolve_npm_bin(&tmp_owned, &pkgs_owned, &bin_owned))
+    tokio::task::spawn_blocking(move || resolve_npm_bin(&tmp_owned, &pkgs_owned, &bin_owned))
         .await
-        .map_err(|e| FsError::io(e.to_string()))??;
+        .map_err(|e| FsError::io(e.to_string()))?
+}
 
+async fn install_npm_server(
+    tmp_dir: &Path,
+    packages: &BTreeMap<String, String>,
+    bin: &str,
+    path_env: Option<&OsStr>,
+) -> Result<InstalledMeta, FsError> {
+    let script = install_npm(tmp_dir, packages, bin, true, path_env).await?;
     Ok(InstalledMeta {
         version: spec_version(&ServerInstall::Npm { packages: packages.clone(), bin: bin.to_string() }),
         kind: InstalledKind::Node { script },
@@ -1650,7 +1660,7 @@ async fn install_server_inner(
 
     let prepared = match install {
         ServerInstall::Download { version, targets } => install_download(&tmp_dir, version, targets, platform).await,
-        ServerInstall::Npm { packages, bin } => install_npm(&tmp_dir, packages, bin, path_env).await,
+        ServerInstall::Npm { packages, bin } => install_npm_server(&tmp_dir, packages, bin, path_env).await,
         ServerInstall::Go { module, version, bin } => install_go(&tmp_dir, module, version, bin, path_env).await,
     };
 

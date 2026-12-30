@@ -44,7 +44,10 @@ mod watch;
 mod work;
 
 pub use admin::Admin;
-pub use admin::agents::{AdapterCheck, AgentCliInfo, MigrateCandidate, MigrateOrphan, MigrateScan, MigrateSummary};
+pub use admin::agents::{
+    AgentRuntime, AgentUpdate, AgentVersion, MigrateCandidate, MigrateOrphan, MigrateScan, MigrateSummary,
+    SystemAgent, UpdateOutcome,
+};
 pub use ext::{ExtBackend, ExtEvent, ExtReceiver};
 pub use ext_ask::{Answer, Ask, Key, Secret};
 pub use lsp::{LspBackend, LspEvent, LspReceiver};
@@ -187,6 +190,7 @@ impl Backend {
         let options = Options {
             migrate_legacy: false,
             sessions_dir: NATIVE_SESSIONS_DIR,
+            managed_agents: true,
         };
         let core = match baton_core::start(
             dirs,

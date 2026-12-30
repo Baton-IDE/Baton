@@ -8,18 +8,23 @@ use baton_model::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Icon,
+    Icon, Sizable as _,
+    button::{Button, ButtonVariants as _},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
+    popover::{Popover, PopoverState},
 };
 use gpui_kit_assets::IconName;
 
 use crate::{
+    composer_menu,
     ext_view::icon_by_name,
-    settings::OpenSettings,
-    shell_frame::{Frame, SideView},
+    notices::{self, InstalledNotices, Notice, Notices, Target, Tone},
+    settings::{self, OpenSettings, SettingsTab},
+    shell_frame::{Frame, ShowNotifications, SideView},
     shell_menu::{agent_menu, confirm_delete, folder_menu, folder_waits, icon_button, side_label},
     shell_tabs::{parent_key, waiting_keys},
-    theme::{Tokens, tokens},
+    theme::{Tokens, text, tokens},
+    windows,
 };
 
 pub const WIDTH: Pixels = px(48.);
@@ -191,14 +196,21 @@ pub struct Rail {
     unfolded: Unfolded,
     /// The row under the pointer, whose name is shown beside it.
     hovered: Option<usize>,
+    unread: usize,
+    notices_open: bool,
+    _notices_sub: Option<Subscription>,
     #[cfg(test)]
     pub renders: usize,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 3],
 }
 
 impl Rail {
     pub fn new(frame: Entity<Frame>, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.observe(&frame, |this, _, cx| this.refresh(cx));
+        let subscriptions = [
+            cx.observe(&frame, |this, _, cx| this.refresh(cx)),
+            cx.subscribe(&frame, |this, _, _: &ShowNotifications, cx| this.open_notices(cx)),
+            cx.observe_global::<InstalledNotices>(|this, cx| this.watch_notices(cx)),
+        ];
         let mut this = Self {
             frame,
             rows: Vec::new(),
@@ -208,12 +220,52 @@ impl Rail {
             side_entries: Vec::new(),
             unfolded: Unfolded::new(),
             hovered: None,
+            unread: 0,
+            notices_open: false,
+            _notices_sub: None,
             #[cfg(test)]
             renders: 0,
-            _subscription: subscription,
+            _subscriptions: subscriptions,
         };
+        this.watch_notices(cx);
         this.refresh(cx);
         this
+    }
+
+    fn watch_notices(&mut self, cx: &mut Context<Self>) {
+        self._notices_sub = notices::global(cx).map(|entity| {
+            cx.observe(&entity, |this, _, cx| this.refresh_notices(cx))
+        });
+        self.refresh_notices(cx);
+    }
+
+    fn refresh_notices(&mut self, cx: &mut Context<Self>) {
+        let unread = notices::global(cx).map_or(0, |n| n.read(cx).unread());
+        if self.notices_open || unread != self.unread {
+            self.unread = unread;
+            cx.notify();
+        }
+    }
+
+    fn open_notices(&mut self, cx: &mut Context<Self>) {
+        if !self.notices_open {
+            self.notices_open = true;
+            cx.notify();
+        }
+    }
+
+    fn on_notices_open_change(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.notices_open == open {
+            return;
+        }
+        self.notices_open = open;
+        if !open
+            && let Some(entity) = notices::global(cx)
+        {
+            entity.update(cx, Notices::mark_all_read);
+        }
+        self.unread = notices::global(cx).map_or(0, |n| n.read(cx).unread());
+        cx.notify();
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -502,6 +554,21 @@ impl Render for Rail {
                     .occlude(true),
             )
         });
+        let bell = icon_button("notifications", IconName::Bell, 18., 34., cx)
+            .relative()
+            .rounded(px(9.))
+            .cursor_pointer()
+            .named(t!("Notifications"))
+            .when(self.unread > 0 && !self.notices_open, |d| d.child(unread_badge(self.unread, t)));
+        let popover_frame = self.frame.clone();
+        let notices_button = Popover::new("notifications-popover")
+            .anchor(Anchor::LeftCenter)
+            .offset(px(10.))
+            .appearance(false)
+            .open(self.notices_open)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| this.on_notices_open_change(*open, cx)))
+            .trigger(bell)
+            .content(move |_, window, cx| notifications_card(&popover_frame, window, cx));
         let app_button = icon_button("app-menu", IconName::Settings, 18., 34., cx)
             .rounded(px(9.))
             .cursor_pointer()
@@ -539,7 +606,340 @@ impl Render for Rail {
                         .children(add_chat)
                     }),
             )
-            .child(column().flex_none().pt(px(4.)).child(app_button))
+            .child(column().flex_none().pt(px(4.)).gap(px(4.)).child(notices_button).child(app_button))
+    }
+}
+
+fn unread_badge(count: usize, t: Tokens) -> Div {
+    let label = if count > 9 { "9+".to_owned() } else { count.to_string() };
+    div()
+        .debug_selector(|| "notifications-badge".into())
+        .absolute()
+        .top(px(2.))
+        .right(px(2.))
+        .min_w(px(15.))
+        .h(px(15.))
+        .px(px(3.))
+        .rounded_full()
+        .border_1()
+        .border_color(t.bg)
+        .bg(t.accent)
+        .text_color(t.on_accent)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(text(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .line_height(px(12.))
+        .child(label)
+}
+
+fn notice_tone_icon(tone: Tone, t: Tokens) -> AnyElement {
+    let (icon, color) = match tone {
+        Tone::Info => (IconName::Info, t.accent),
+        Tone::Success => (IconName::CircleCheck, t.ok),
+        Tone::Warning => (IconName::TriangleAlert, t.warn),
+        Tone::Error => (IconName::CircleX, t.danger),
+    };
+    Icon::new(icon).size(px(15.)).text_color(color).flex_none().mt(px(2.)).into_any_element()
+}
+
+fn notifications_card(frame: &Entity<Frame>, window: &mut Window, cx: &mut Context<PopoverState>) -> impl IntoElement + use<> {
+    let t = tokens(cx);
+    let max_h = (window.viewport_size().height * 0.6).max(px(180.));
+    let entity = notices::global(cx);
+    let items: Vec<Notice> = entity.as_ref().map(|n| n.read(cx).iter().cloned().collect()).unwrap_or_default();
+    let now = notices::now_ms();
+    let clear_entity = entity.clone();
+
+    let header = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .px(px(12.))
+        .py(px(9.))
+        .border_b_1()
+        .border_color(t.border)
+        .child(div().text_size(text(13.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text).child(t!("Notifications")))
+        .when(!items.is_empty(), |d| {
+            let clear_entity = clear_entity.clone();
+            d.child(
+                Button::new("notifications-clear")
+                    .debug_selector(|| "notifications-clear".into())
+                    .ghost()
+                    .xsmall()
+                    .label(t!("Clear all"))
+                    .on_click(move |_, _, cx| {
+                        if let Some(entity) = &clear_entity {
+                            entity.update(cx, Notices::clear);
+                        }
+                    }),
+            )
+        });
+
+    let body: AnyElement = if items.is_empty() {
+        div()
+            .debug_selector(|| "notifications-empty".into())
+            .px(px(16.))
+            .py(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(text(12.5))
+            .text_color(t.muted)
+            .child(t!("No notifications yet"))
+            .into_any_element()
+    } else {
+        let rows = items.into_iter().map(|notice| notice_row(frame, entity.clone(), notice, now, t, cx));
+        div()
+            .id("notifications-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .py(px(4.))
+            .children(rows)
+            .into_any_element()
+    };
+
+    div()
+        .debug_selector(|| "notifications-popover".into())
+        .flex()
+        .flex_col()
+        .w(px(380.))
+        .max_h(max_h)
+        .rounded(px(12.))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.surface)
+        .shadow(composer_menu::shadow(cx))
+        .text_color(t.text)
+        .overflow_hidden()
+        .child(header)
+        .child(body)
+}
+
+enum ResolvedTarget {
+    Chat(String),
+    Settings(SettingsTab),
+    Extension(String),
+}
+
+fn resolve_target(frame: &Entity<Frame>, target: &Target, cx: &App) -> Option<ResolvedTarget> {
+    match target {
+        Target::None => None,
+        Target::Chat(key) => {
+            let store = frame.read(cx).store.read(cx);
+            let resolved = store.current_key(key);
+            store.state.session(resolved).map(|_| ResolvedTarget::Chat(resolved.to_owned()))
+        }
+        Target::Settings(tab_id) => SettingsTab::from_id(tab_id).map(ResolvedTarget::Settings),
+        Target::Extension(ext_id) if !ext_id.is_empty() => Some(ResolvedTarget::Extension(ext_id.clone())),
+        Target::Extension(_) => None,
+    }
+}
+
+fn open_resolved_target(frame: &Entity<Frame>, target: ResolvedTarget, window: &mut Window, cx: &mut App) {
+    match target {
+        ResolvedTarget::Chat(key) => {
+            let store = frame.read(cx).store.clone();
+            let (resolved, target_window) = {
+                let store = store.read(cx);
+                let resolved = store.current_key(&key).to_owned();
+                let target_window = store.state.session(&resolved).map(|_| store.state.window_of_chat(&resolved));
+                (resolved, target_window)
+            };
+            let Some(target_window) = target_window else { return };
+            if target_window != frame.read(cx).window
+                && let Some((handle, other_frame)) = windows::frame_and_handle(target_window, cx)
+            {
+                if let Some(handle) = handle {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                }
+                other_frame.update(cx, |frame, cx| frame.open(&resolved, cx));
+                return;
+            }
+            frame.update(cx, |frame, cx| frame.open(&resolved, cx));
+        }
+        ResolvedTarget::Settings(tab) => {
+            let frame = frame.clone();
+            window.defer(cx, move |window, cx| settings::open(&frame, tab, window, cx));
+        }
+        ResolvedTarget::Extension(ext_id) => {
+            frame.update(cx, |frame, cx| {
+                if !frame.open_extension_page(&ext_id, cx) {
+                    frame.go_to_side(SideView::Extensions, cx);
+                }
+            });
+        }
+    }
+}
+
+fn notice_row(
+    frame: &Entity<Frame>,
+    entity: Option<Entity<Notices>>,
+    notice: Notice,
+    now: u64,
+    t: Tokens,
+    cx: &mut Context<PopoverState>,
+) -> AnyElement {
+    let id = notice.id;
+    let unread = !notice.read;
+    let resolved = resolve_target(frame, &notice.target, cx);
+    let clickable = resolved.is_some();
+    let group_name: SharedString = format!("notice-row-{id}").into();
+    let row_selector = format!("notice-row-{id}");
+    let remove_selector = format!("notice-remove-{id}");
+    let time = notices::format_time(notice.at, now);
+    let has_title = notice.title.is_some();
+
+    let meta = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .mt(px(3.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .when(unread, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(move || format!("notice-unread-{id}"))
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(t.accent),
+                    )
+                })
+                .child(div().text_size(text(11.)).text_color(t.muted).child(time))
+                .when(notice.count > 1, |d| {
+                    d.child(
+                        div()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(t.surface_3)
+                            .text_size(text(11.))
+                            .text_color(t.text_2)
+                            .child(format!("× {}", notice.count)),
+                    )
+                }),
+        )
+        .children(notice.action.map(|action| {
+            let run = action.run.clone();
+            let action_selector = format!("notice-action-{id}");
+            Button::new(("notice-action", id))
+                .debug_selector(move || action_selector.clone())
+                .xsmall()
+                .primary()
+                .label(action.label)
+                .on_click(cx.listener(move |card, _, window, cx| {
+                    cx.stop_propagation();
+                    run(window, cx);
+                    card.dismiss(window, cx);
+                }))
+        }));
+
+    let content = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(px(2.))
+        .children(notice.title.map(|title| {
+            div()
+                .text_size(text(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .line_height(relative(1.35))
+                .text_color(t.text)
+                .line_clamp(2)
+                .child(title)
+        }))
+        .when(!notice.body.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_size(text(if has_title { 12. } else { 12.5 }))
+                    .line_height(relative(1.4))
+                    .text_color(if has_title { t.text_2 } else { t.text })
+                    .line_clamp(4)
+                    .child(notice.body),
+            )
+        })
+        .child(meta);
+
+    let remove = div()
+        .id(("notice-remove", id))
+        .debug_selector(move || remove_selector.clone())
+        .tab_index(0)
+        .role(Role::Button)
+        .aria_label(t!("Remove notification"))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(20.))
+        .rounded(px(4.))
+        .cursor_pointer()
+        .text_color(t.muted)
+        .opacity(0.)
+        .group_hover(group_name.clone(), |s| s.opacity(1.))
+        .focus_visible(|s| s.opacity(1.).bg(t.hover).text_color(t.text))
+        .hover(move |s| s.bg(t.hover).text_color(t.text))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            if let Some(entity) = &entity {
+                entity.update(cx, |notices, cx| {
+                    notices.remove(id, cx);
+                });
+            }
+        })
+        .child(Icon::new(IconName::Close).size(px(12.)));
+
+    let row = div()
+        .id(("notice-row", id))
+        .debug_selector(move || row_selector.clone())
+        .group(group_name)
+        .flex()
+        .flex_none()
+        .items_start()
+        .gap(px(9.))
+        .mx(px(4.))
+        .px(px(8.))
+        .py(px(8.))
+        .rounded(px(8.))
+        .when(unread, |d| d.bg(t.accent_soft))
+        .when(clickable, |d| {
+            d.cursor_pointer()
+                .tab_index(0)
+                .hover(move |s| s.bg(t.hover))
+                .focus_visible(move |s| s.bg(t.hover))
+        })
+        .child(notice_tone_icon(notice.tone, t))
+        .child(content)
+        .child(remove);
+
+    if let Some(target) = resolved {
+        let frame = frame.clone();
+        row.on_click(cx.listener(move |card, _, window, cx| {
+            open_resolved_target(
+                &frame,
+                match &target {
+                    ResolvedTarget::Chat(k) => ResolvedTarget::Chat(k.clone()),
+                    ResolvedTarget::Settings(tab) => ResolvedTarget::Settings(*tab),
+                    ResolvedTarget::Extension(ext) => ResolvedTarget::Extension(ext.clone()),
+                },
+                window,
+                cx,
+            );
+            card.dismiss(window, cx);
+        }))
+        .into_any_element()
+    } else {
+        row.into_any_element()
     }
 }
 

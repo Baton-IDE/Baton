@@ -58,22 +58,26 @@ fn click(selector: &'static str, cx: &mut VisualTestContext) {
 #[test]
 fn placeholder_matches_each_conversation_state() {
     let base = Session::default();
-    assert_eq!(placeholder(&base, Some("Claude Code")), "Connecting to Claude Code…");
-    assert_eq!(placeholder(&Session { archived: true, ..base.clone() }, None), "This task is finished, so you can't reply");
+    assert_eq!(placeholder(&base, Some("Claude Code"), false), "Connecting to Claude Code…");
     assert_eq!(
-        placeholder(&Session { attach_error: Some("err".into()), ..base.clone() }, None),
+        placeholder(&base, Some("Claude Code"), true),
+        "Downloading Claude Code… The first time can take a minute."
+    );
+    assert_eq!(placeholder(&Session { archived: true, ..base.clone() }, None, false), "This task is finished, so you can't reply");
+    assert_eq!(
+        placeholder(&Session { attach_error: Some("err".into()), ..base.clone() }, None, false),
         "Chat not connected · use “Try again” above"
     );
-    assert_eq!(placeholder(&Session { busy: true, ..base.clone() }, None), "Add a follow-up while it responds");
+    assert_eq!(placeholder(&Session { busy: true, ..base.clone() }, None, false), "Add a follow-up while it responds");
     assert_eq!(
-        placeholder(&Session { parent: Some(TaskParent { key: "claude:1".into(), task_id: "t1".into() }), ..base.clone() }, None),
+        placeholder(&Session { parent: Some(TaskParent { key: "claude:1".into(), task_id: "t1".into() }), ..base.clone() }, None, false),
         "Message this task (the lead sees it too)"
     );
     assert_eq!(
-        placeholder(&Session { lead: Some(Lead { team_id: "auto".into() }), ..base.clone() }, None),
+        placeholder(&Session { lead: Some(Lead { team_id: "auto".into() }), ..base.clone() }, None, false),
         "Message the lead"
     );
-    assert_eq!(placeholder(&base, None), "Message the agent");
+    assert_eq!(placeholder(&base, None, false), "Message the agent");
 }
 
 #[test]
@@ -345,4 +349,41 @@ fn insert_in_chat_keeps_typed_text_and_respects_ime_composition(cx: &mut TestApp
     cx.run_until_parked();
     assert_eq!(value(&composer, cx), "앞 ㅎ");
     assert!(input.read_with(cx, |i, _| i.is_composing()));
+}
+
+#[gpui::test]
+fn attaching_composer_shows_downloading_placeholder_during_install(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    let api = fake();
+    crate::store::tests::put(&api, "s1", serde_json::json!({ "cwd": api.folder() }));
+    let store = open(&api, None, cx);
+    let key = "claude:s1".to_owned();
+    // Activate triggers attach; api.opens holds the pending resume reply.
+    store.update(cx, |s, cx| s.activate(key.clone(), cx));
+    cx.run_until_parked();
+    assert!(store.read_with(cx, |s, _| s.is_attaching(&key)));
+
+    let (view_store, view_key) = (store.clone(), key.clone());
+    let mut composer = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| Composer::new(view_store, view_key, window, cx));
+        composer = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let composer = composer.unwrap();
+    cx.run_until_parked();
+    assert_eq!(composer.read_with(cx, |c, _| c.placeholder.clone()), "Connecting to claude…");
+
+    let installing = serde_json::json!({ "agentId": "claude", "state": "installing", "version": "0.120.1" });
+    store.update(cx, |s, cx| s.receive(vec![("agent-install".into(), installing)], cx));
+    cx.run_until_parked();
+    assert_eq!(
+        composer.read_with(cx, |c, _| c.placeholder.clone()),
+        "Downloading claude… The first time can take a minute."
+    );
+
+    let done = serde_json::json!({ "agentId": "claude", "state": "done", "version": "0.120.1" });
+    store.update(cx, |s, cx| s.receive(vec![("agent-install".into(), done)], cx));
+    cx.run_until_parked();
+    assert_eq!(composer.read_with(cx, |c, _| c.placeholder.clone()), "Connecting to claude…");
 }

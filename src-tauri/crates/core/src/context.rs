@@ -37,11 +37,13 @@ pub struct Options {
     pub migrate_legacy: bool,
     /// Subfolder under `<workspace>/.baton/` where chat transcripts live.
     pub sessions_dir: &'static str,
+    /// Install and run npm-packaged agents from Baton's own data folder.
+    pub managed_agents: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { migrate_legacy: true, sessions_dir: "sessions" }
+        Self { migrate_legacy: true, sessions_dir: "sessions", managed_agents: false }
     }
 }
 

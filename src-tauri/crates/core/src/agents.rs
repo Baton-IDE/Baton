@@ -64,6 +64,10 @@ pub struct AgentDef {
     /// `CLAUDE_CODE_EXECUTABLE`) instead of the copy bundled with the adapter.
     #[serde(default = "default_true")]
     pub use_system_cli: bool,
+    /// Managed agents only: `"baton"` (or absent) runs Baton's own copy;
+    /// `"system"` uses the program installed on the computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -232,6 +236,7 @@ pub fn default_agents() -> Vec<AgentDef> {
             usage_args: Vec::new(),
             usage_app_server: Vec::new(),
             use_system_cli: true,
+            runtime: None,
             install: via_npx(CLAUDE_INSTALL_NOTE),
         },
         AgentDef {
@@ -279,6 +284,7 @@ pub fn default_agents() -> Vec<AgentDef> {
             usage_args: Vec::new(),
             usage_app_server: Vec::new(),
             use_system_cli: true,
+            runtime: None,
             install: Some(Install {
                 unix: Some("npm install -g @deepseek-ai/dsh".into()),
                 windows: Some("npm install -g @deepseek-ai/dsh".into()),
@@ -310,6 +316,7 @@ pub fn default_agents() -> Vec<AgentDef> {
             usage_args: ["-p", "/usage", "--output-format", "json", "--print-timeout", "30s"].map(String::from).to_vec(),
             usage_app_server: Vec::new(),
             use_system_cli: true,
+            runtime: None,
             install: Some(Install {
                 unix: Some("curl -fsSL https://antigravity.google/cli/install.sh | bash".into()),
                 // The official CMD installer, run from %TEMP%. No quotes: the
@@ -345,6 +352,7 @@ pub fn default_agents() -> Vec<AgentDef> {
             // The adapter keeps Codex's limits to itself; ask the same Codex version directly.
             usage_app_server: vec!["-y".into(), "@openai/codex@0.176.1".into(), "app-server".into()],
             use_system_cli: true,
+            runtime: None,
             install: via_npx(CODEX_INSTALL_NOTE),
         },
         AgentDef {
@@ -383,6 +391,7 @@ pub fn default_agents() -> Vec<AgentDef> {
             usage_args: Vec::new(),
             usage_app_server: Vec::new(),
             use_system_cli: true,
+            runtime: None,
             install: Some(Install {
                 unix: Some("npm install -g opencode-ai".into()),
                 windows: Some("npm install -g opencode-ai".into()),
@@ -518,6 +527,17 @@ pub fn set_use_system_cli(config_dir: &Path, agent_id: &str, enabled: bool) -> R
     let mut agents: Vec<AgentDef> = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let agent = agents.iter_mut().find(|a| a.id == agent_id).ok_or_else(|| t!("Unknown agent.").to_string())?;
     agent.use_system_cli = enabled;
+    let out = serde_json::to_string_pretty(&agents).map_err(|e| e.to_string())?;
+    crate::atomic::write_atomic_bytes(&path, out.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Set `runtime` (`None` / `"baton"` or `"system"`) for one agent in agents.json (atomic write).
+pub fn set_runtime(config_dir: &Path, agent_id: &str, runtime: Option<&str>) -> Result<(), String> {
+    let path = config_path(config_dir);
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut agents: Vec<AgentDef> = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let agent = agents.iter_mut().find(|a| a.id == agent_id).ok_or_else(|| t!("Unknown agent.").to_string())?;
+    agent.runtime = runtime.map(str::to_owned);
     let out = serde_json::to_string_pretty(&agents).map_err(|e| e.to_string())?;
     crate::atomic::write_atomic_bytes(&path, out.as_bytes()).map_err(|e| e.to_string())
 }

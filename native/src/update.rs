@@ -9,18 +9,19 @@ use gpui::{prelude::*, *};
 use gpui_component::{
     Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    notification::Notification,
     spinner::Spinner,
 };
 
 use crate::{
     edition::RELEASES_URL,
+    notices::{self, NewNotice, Target},
+    settings::SettingsTab,
     shell_frame::Frame,
     shell_menu::unsaved_note_all,
     shell_tabs::parent_key,
     store_api::Reply,
     theme::{text, tokens},
-    toast,
+    toast::{self, Toast},
     windows,
 };
 
@@ -157,9 +158,30 @@ impl Updates {
             return;
         }
         match result {
-            Ok(Some(release)) => self.found = Some((release, Step::Available)),
+            Ok(Some(release)) => {
+                let same_available = self
+                    .found
+                    .as_ref()
+                    .is_some_and(|(old, step)| old.version == release.version && *step == Step::Available);
+                let version = format_version(&release.version);
+                let notes = release.notes.clone().filter(|n| !n.trim().is_empty());
+                let is_package = self.api.as_ref().is_some_and(|api| api.kind() == InstallKind::Package);
+                self.found = Some((release, Step::Available));
+                if !same_available || by_user {
+                    let headline = t!("Version {version} is available", version);
+                    let entry = if is_package {
+                        NewNotice::info(t!("Update with the package you installed.")).title(headline)
+                    } else if let Some(notes) = notes {
+                        NewNotice::info(notes).title(headline)
+                    } else {
+                        NewNotice::info(headline)
+                    };
+                    notices::post(entry.key("app-update").target(Target::Settings(SettingsTab::About.id())), cx);
+                }
+            }
             Ok(None) => {
                 self.found = None;
+                notices::withdraw("app-update", cx);
                 if by_user {
                     cx.emit(UpdateEvent::Latest);
                 }
@@ -303,8 +325,10 @@ pub fn restart(frame: &Entity<Frame>, window: &mut Window, cx: &mut App) {
 /// Follows [`Updates`] for the window.
 pub fn on_event(frame: &Entity<Frame>, event: &UpdateEvent, window: &mut Window, cx: &mut App) {
     match event {
-        UpdateEvent::Latest => toast::push(window, Notification::success(t!("Up to date")), cx),
-        UpdateEvent::CheckFailed(error) => toast::push(window, Notification::error(error.clone()), cx),
+        UpdateEvent::Latest => toast::brief(window, Toast::success(t!("Up to date")), cx),
+        UpdateEvent::CheckFailed(error) => {
+            toast::push(window, Toast::error(error.clone()).target(Target::Settings(SettingsTab::About.id())), cx);
+        }
         UpdateEvent::Downloaded => restart(frame, window, cx),
     }
 }

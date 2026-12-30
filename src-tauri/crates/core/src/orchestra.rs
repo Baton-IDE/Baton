@@ -2166,7 +2166,7 @@ fn task_attachments(args: &Value) -> Result<Vec<String>, String> {
 /// Whether a member's agent program exists here (teams may list agents the
 /// user never installed, e.g. the auto team's Antigravity members).
 fn installed(hub: &Hub, agent_id: &str) -> bool {
-    hub.def(agent_id).is_ok_and(|d| crate::agents::command_exists(&d.command))
+    hub.def(agent_id).is_ok_and(|d| hub.is_installed(&d))
 }
 
 fn fail(orch: &Orchestra, task_id: &str, message: &str) {

@@ -37,8 +37,8 @@ pub async fn refresh_agents(core: State<'_, Core>) -> Result<Vec<AgentInfo>, Hub
 }
 
 #[tauri::command]
-pub fn install_agent(core: State<'_, Core>, agent_id: String) -> Result<(), HubError> {
-    ops::install_agent(&core, &agent_id)
+pub async fn install_agent(core: State<'_, Core>, agent_id: String) -> Result<(), HubError> {
+    ops::install_agent(&core, &agent_id).await
 }
 
 #[tauri::command]

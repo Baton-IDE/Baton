@@ -273,7 +273,7 @@ mod tests {
         write_atomic(&legacy_file, &json!({ "key": "claude:old", "cwd": ws })).unwrap();
 
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let options = Options { migrate_legacy: false, sessions_dir: "sessions" };
+        let options = Options { migrate_legacy: false, sessions_dir: "sessions", managed_agents: false };
         let core = Core::new(
             Dirs { config: root.join("config"), data },
             "0.1.0",
@@ -303,7 +303,7 @@ mod tests {
         write_atomic(&desktop_file, &json!({ "key": "claude:same", "origin": "desktop" })).unwrap();
 
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let options = Options { migrate_legacy: false, sessions_dir: "native-sessions" };
+        let options = Options { migrate_legacy: false, sessions_dir: "native-sessions", managed_agents: false };
         let core = Core::new(
             Dirs { config: root.join("config"), data: root.join("data") },
             "0.1.0",

@@ -123,6 +123,8 @@ pub struct InstallInfo {
     pub note: String,
     #[serde(default)]
     pub missing: Vec<String>,
+    #[serde(default)]
+    pub managed: bool,
 }
 
 /// One choice of a [`LaunchOption`].

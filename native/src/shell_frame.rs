@@ -20,6 +20,7 @@ use gpui::{
 use serde_json::Value;
 
 use crate::{
+    agent_updates::AgentUpdates,
     code::{Code, CodeEvent, Doc, DocKind, Place},
     ext_host::{ExtHost, ExtHostEvent, valid_ext_id, valid_view_id},
     extension_dev::MAIN,
@@ -219,6 +220,8 @@ pub struct Frame {
     pub ext_host: Entity<ExtHost>,
     /// A newer version of the app. Looks for one once `shell::run` has connected it.
     pub updates: Entity<Updates>,
+    /// Baton-managed agent versions, updates and in-progress downloads.
+    pub agent_updates: Entity<AgentUpdates>,
     /// Chats of the open folder that are still only in the other app. Looks for them once `move_in` is done.
     pub import_offer: Entity<ImportOffer>,
     /// The language pack for the system's language. Looks for one once `language_offer::start` says so.
@@ -299,6 +302,11 @@ pub enum RunAction {
 
 impl EventEmitter<RunAction> for Frame {}
 
+/// Opens the notification centre popover in the window's rail.
+pub struct ShowNotifications;
+
+impl EventEmitter<ShowNotifications> for Frame {}
+
 /// Whether anything besides transcripts and usage numbers changed.
 fn matters(changes: &Changes) -> bool {
     changes.session_list_changed
@@ -344,13 +352,15 @@ impl Frame {
     ) -> Self {
         let shared = shared.map(|frame| {
             let frame = frame.read(cx);
-            let (terminals, updates) = (frame.terminals.clone(), frame.updates.clone());
-            (frame.extensions.clone(), terminals, updates, frame.language_offer.clone())
+            let (terminals, updates, agent_updates) =
+                (frame.terminals.clone(), frame.updates.clone(), frame.agent_updates.clone());
+            (frame.extensions.clone(), terminals, updates, agent_updates, frame.language_offer.clone())
         });
-        let (extensions, terminals, updates, language_offer) = shared.unwrap_or_else(|| {
+        let (extensions, terminals, updates, agent_updates, language_offer) = shared.unwrap_or_else(|| {
             let extensions = cx.new(|_| ExtensionsStore::default());
             let offer = cx.new(|cx| LanguageOffer::new(extensions.clone(), cx));
-            (extensions, cx.new(|_| Terminals::default()), cx.new(|_| Updates::default()), offer)
+            let agent_updates = cx.new(|cx| AgentUpdates::new(store.clone(), cx));
+            (extensions, cx.new(|_| Terminals::default()), cx.new(|_| Updates::default()), agent_updates, offer)
         });
         let code = cx.new(|_| Code::default());
         let history = cx.new(|cx| {
@@ -432,6 +442,7 @@ impl Frame {
             extensions,
             ext_host,
             updates,
+            agent_updates,
             admin: None,
             panel_open: saved.panel_open,
             panel_tab: saved.panel_tab,
@@ -2360,7 +2371,12 @@ mod tests {
         let (_, a, b) = two_frames(cx);
         let ids = |frame: &Entity<Frame>, cx: &TestAppContext| {
             frame.read_with(cx, |frame, _| {
-                let shared = [frame.terminals.entity_id(), frame.extensions.entity_id(), frame.updates.entity_id()];
+                let shared = [
+                    frame.terminals.entity_id(),
+                    frame.extensions.entity_id(),
+                    frame.updates.entity_id(),
+                    frame.agent_updates.entity_id(),
+                ];
                 let own = [frame.code.entity_id(), frame.history.entity_id(), frame.ext_host.entity_id()];
                 (shared, frame.language_offer.entity_id(), own)
             })

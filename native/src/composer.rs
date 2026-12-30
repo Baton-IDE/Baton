@@ -17,7 +17,7 @@ use crate::{
     composer_menu::icon,
     pickers::ComposerPickers,
     shell_menu::{Trigger, tip},
-    store::{Store, StoreEvent},
+    store::{AgentInstall, Store, StoreEvent},
     team_picker::mode_switch,
     theme::{Tokens, text, tokens},
 };
@@ -57,7 +57,7 @@ pub struct Composer {
     docked: bool,
     other_work: Entity<OtherWork>,
     pickers: Entity<ComposerPickers>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 /// The buttons at the end of the message box.
@@ -76,9 +76,14 @@ fn buttons(busy: bool, connecting: bool, has_draft: bool, can_send: bool) -> But
 }
 
 /// `connecting`: the name of the agent the conversation waits for.
-fn placeholder(session: &Session, connecting: Option<&str>) -> String {
+/// `downloading`: whether Baton is currently downloading that agent.
+fn placeholder(session: &Session, connecting: Option<&str>, downloading: bool) -> String {
     if let Some(agent) = connecting {
-        return t!("Connecting to {agent}…", agent);
+        return if downloading {
+            t!("Downloading {agent}… The first time can take a minute.", agent)
+        } else {
+            t!("Connecting to {agent}…", agent)
+        };
     }
     let text = if Store::is_read_only(session) {
         t!("This task is finished, so you can't reply")
@@ -183,6 +188,12 @@ impl Composer {
             this.follow_store(window, cx);
             cx.notify();
         });
+        let installing = cx.subscribe_in(&store, window, |this, _, event: &AgentInstall, window, cx| {
+            if this.session(cx).is_some_and(|s| s.agent_id == event.agent_id) {
+                this.update_placeholder(window, cx);
+                cx.notify();
+            }
+        });
         let asked = cx.observe_global_in::<AttachRequests>(window, Self::take_requests);
         let session = store.read(cx).state.session(&key);
         let (folder, draft) = session.map(|s| (s.cwd.clone(), s.draft)).unwrap_or_default();
@@ -199,7 +210,7 @@ impl Composer {
             command: 0,
             commands_closed: false,
             docked: false,
-            _subscriptions: [typed, changed, asked],
+            _subscriptions: [typed, changed, installing, asked],
         };
         if draft
             && let Some((text, attachments)) = this.store.update(cx, |store, _| store.take_unsent(&this.folder))
@@ -283,7 +294,9 @@ impl Composer {
 
     fn update_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.session(cx) else { return };
-        let text = placeholder(session, self.connecting(cx).as_deref());
+        let connecting = self.connecting(cx);
+        let downloading = connecting.is_some() && self.store.read(cx).is_installing(&session.agent_id);
+        let text = placeholder(session, connecting.as_deref(), downloading);
         if self.placeholder != text {
             self.placeholder.clone_from(&text);
             self.input.update(cx, |input, cx| input.set_placeholder(text, window, cx));

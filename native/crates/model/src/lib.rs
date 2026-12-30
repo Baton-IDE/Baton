@@ -14,7 +14,7 @@ pub mod turns;
 pub mod types;
 pub mod usage;
 
-pub use event::{AgentUpdate, BackendEvent};
+pub use event::{AgentInstallState, AgentUpdate, BackendEvent};
 pub use state::{
     Action, AppState, Changes, ItemChange, SessionChange, WindowId, has_late_questions, is_async_question,
     path_from_file_uri,

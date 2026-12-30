@@ -47,7 +47,7 @@ impl Part {
                 if let Err(error) = host.open_own_view(ext, open.clone(), cx) {
                     let name = host.ext_name(ext).unwrap_or(ext);
                     let text = format!("{name}: {error}");
-                    cx.emit(ExtHostEvent::Toast { text, tone: baton_ext::page::Tone::Danger });
+                    cx.emit(ExtHostEvent::Toast { ext: ext.to_owned(), text, tone: baton_ext::page::Tone::Danger });
                 }
             }
         });

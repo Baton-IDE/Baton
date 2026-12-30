@@ -1655,7 +1655,7 @@ mod tests {
             "0.3.4",
             Arc::new(NoopSink),
             tokio::runtime::Handle::current(),
-            Options { migrate_legacy: false, sessions_dir: "native-sessions" },
+            Options { migrate_legacy: false, sessions_dir: "native-sessions", managed_agents: false },
         )
         .unwrap()
     }

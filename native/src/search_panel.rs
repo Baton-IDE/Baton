@@ -17,7 +17,6 @@ use gpui_component::{
     button::ButtonVariant,
     input::{self, Enter, Input, InputEvent, InputState, MoveDown, MoveUp},
     menu::ContextMenuExt as _,
-    notification::Notification,
     v_virtual_list,
 };
 use gpui_kit_assets::IconName;
@@ -492,14 +491,14 @@ impl SearchPanel {
                 }
                 cx.notify();
                 match reply {
-                    Err(err) => toast::push(window, Notification::error(err.message), cx),
+                    Err(err) => toast::push(window, toast::Toast::error(err.message), cx),
                     Ok(preview) if preview.files == 0 || preview.matches == 0 => {
-                        let note = if preview.skipped_dirty > 0 {
-                            Notification::warning(tn!(preview.skipped_dirty, "Nothing to replace. Skipped {n} unsaved file.", "Nothing to replace. Skipped {n} unsaved files."))
+                        if preview.skipped_dirty > 0 {
+                            let note = toast::Toast::warning(tn!(preview.skipped_dirty, "Nothing to replace. Skipped {n} unsaved file.", "Nothing to replace. Skipped {n} unsaved files."));
+                            toast::push(window, note, cx);
                         } else {
-                            Notification::info(t!("Nothing to replace."))
-                        };
-                        toast::push(window, note, cx);
+                            toast::brief(window, toast::Toast::info(t!("Nothing to replace.")), cx);
+                        }
                     }
                     Ok(preview) => this.confirm_replace_all(folder, request, replacement, preview, window, cx),
                 }
@@ -635,7 +634,7 @@ impl SearchPanel {
         match reply {
             Err(err) => {
                 if same_folder {
-                    toast::push(window, Notification::error(err.message), cx);
+                    toast::push(window, toast::Toast::error(err.message), cx);
                     self.run(cx);
                 }
             }
@@ -663,7 +662,7 @@ impl SearchPanel {
                                 .collect(),
                         });
                     }
-                    toast::push(window, replace_toast(&result), cx);
+                    show_replace_toast(window, &result, cx);
                     if result.files_changed > 0 && self.running.is_none() && self.typing.is_none() {
                         self.run(cx);
                     }
@@ -728,7 +727,7 @@ impl SearchPanel {
         match reply {
             Err(err) => {
                 if same_folder {
-                    toast::push(window, Notification::error(err.message), cx);
+                    toast::push(window, toast::Toast::error(err.message), cx);
                 }
             }
             Ok((result, counts)) => {
@@ -741,7 +740,7 @@ impl SearchPanel {
                     });
                 }
                 if same_folder {
-                    toast::push(window, undo_toast(&result), cx);
+                    show_undo_toast(window, &result, cx);
                     if !result.restored.is_empty() && self.running.is_none() && self.typing.is_none() {
                         self.run(cx);
                     }
@@ -1467,16 +1466,16 @@ fn replace_toast_text(result: &ReplaceResult) -> String {
     parts.join(" ")
 }
 
-fn replace_toast(result: &ReplaceResult) -> Notification {
+fn show_replace_toast(window: &mut Window, result: &ReplaceResult, cx: &mut App) {
     let msg = replace_toast_text(result);
     if !result.failed_files.is_empty() && result.files_changed == 0 {
-        Notification::error(msg)
+        toast::push(window, toast::Toast::error(msg), cx);
     } else if !result.failed_files.is_empty() || result.skipped_dirty > 0 {
-        Notification::warning(msg)
+        toast::push(window, toast::Toast::warning(msg), cx);
     } else if result.files_changed > 0 {
-        Notification::success(msg)
+        toast::push(window, toast::Toast::success(msg), cx);
     } else {
-        Notification::info(msg)
+        toast::brief(window, toast::Toast::info(msg), cx);
     }
 }
 
@@ -1499,16 +1498,16 @@ fn undo_toast_text(result: &UndoResult) -> String {
     parts.join(" ")
 }
 
-fn undo_toast(result: &UndoResult) -> Notification {
+fn show_undo_toast(window: &mut Window, result: &UndoResult, cx: &mut App) {
     let msg = undo_toast_text(result);
     if !result.failed_files.is_empty() && result.restored.is_empty() {
-        Notification::error(msg)
+        toast::push(window, toast::Toast::error(msg), cx);
     } else if !result.failed_files.is_empty() || result.skipped_dirty > 0 || result.skipped_changed > 0 {
-        Notification::warning(msg)
+        toast::push(window, toast::Toast::warning(msg), cx);
     } else if !result.restored.is_empty() {
-        Notification::success(msg)
+        toast::push(window, toast::Toast::success(msg), cx);
     } else {
-        Notification::info(msg)
+        toast::brief(window, toast::Toast::info(msg), cx);
     }
 }
 

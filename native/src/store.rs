@@ -12,14 +12,15 @@ use std::{
 
 use baton_bridge::{Backend, Event, Receiver};
 use baton_model::{
-    Action, AppState, Attachment, AuthPrompt, BackendEvent, Changes, DEFAULT_PROFILE, ElicitationRequest,
-    HubError, ItemChange, Launch, Lead, NoticeTone, Session, SessionChange, TurnStats, WindowId, handoff::is_limit_error,
-    installed_agents, is_async_question, profile_of, session_key,
+    Action, AgentInstallState, AppState, Attachment, AuthPrompt, BackendEvent, Changes, DEFAULT_PROFILE,
+    ElicitationRequest, HubError, ItemChange, Launch, Lead, NoticeTone, Session, SessionChange, TurnStats, WindowId,
+    handoff::is_limit_error, installed_agents, is_async_question, profile_of, session_key,
 };
 use gpui::{AppContext as _, AsyncApp, Context, EventEmitter, Task, WeakEntity};
 use serde_json::Value;
 
 use crate::{
+    notices::{self, Tone},
     notify::{self, NoticeKind, TurnOutcome},
     question_form,
     store_answer,
@@ -39,12 +40,25 @@ pub enum StoreEvent {
     Changed(Changes),
 }
 
-/// Something worth reporting via a desktop notification while the window isn't active.
+/// Progress of a Baton-managed agent install (`agent-install`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentInstall {
+    pub agent_id: String,
+    pub state: AgentInstallState,
+    pub version: String,
+    pub error: Option<String>,
+}
+
+/// Something worth reporting via a desktop notification while the window isn't active,
+/// and recording in the notification centre when the chat isn't visible.
 pub struct StoreNotice {
     pub kind: NoticeKind,
+    pub tone: Tone,
     pub key: String,
     pub agent_id: String,
     pub body: String,
+    /// Optional replacement/read-tracking key in [`crate::notices::Notices`].
+    pub notice_key: Option<String>,
 }
 
 struct NewChat {
@@ -95,6 +109,8 @@ pub struct Store {
     user_cancelled: HashSet<String>,
     /// Tasks being merged, discarded or moved.
     working: HashSet<String>,
+    /// Managed agents currently being downloaded (agent id → version), from `agent-install` events.
+    installing: HashMap<String, String>,
     saver: Saver,
     /// When the next save is due, and the timer waiting for it.
     save_timer: Option<(Instant, Task<()>)>,
@@ -109,6 +125,7 @@ pub struct Store {
 
 impl EventEmitter<StoreEvent> for Store {}
 impl EventEmitter<StoreNotice> for Store {}
+impl EventEmitter<AgentInstall> for Store {}
 
 fn meta_changed(key: &str) -> Changes {
     let change = SessionChange { meta: true, items: ItemChange::None };
@@ -167,6 +184,7 @@ impl Store {
             turns: HashSet::new(),
             user_cancelled: HashSet::new(),
             working: HashSet::new(),
+            installing: HashMap::new(),
             saver: Saver::default(),
             save_timer: None,
             ui: UiState::default(),
@@ -331,6 +349,7 @@ impl Store {
     fn ingest(&mut self, batch: Vec<Event>, cx: &mut Context<Self>) -> Changes {
         let mut changes = Changes::default();
         let mut notices = Vec::new();
+        let mut installs = Vec::new();
         let mut agents_moved = false;
         for (name, payload) in batch {
             let Some(event) = BackendEvent::parse(&name, payload) else { continue };
@@ -338,6 +357,22 @@ impl Store {
                 continue;
             }
             agents_moved |= matches!(event, BackendEvent::AgentStatus { .. });
+            if let BackendEvent::AgentInstall { agent_id, state, version, error } = &event {
+                match state {
+                    AgentInstallState::Installing => {
+                        self.installing.insert(agent_id.clone(), version.clone());
+                    }
+                    AgentInstallState::Done | AgentInstallState::Failed => {
+                        self.installing.remove(agent_id);
+                    }
+                }
+                installs.push(AgentInstall {
+                    agent_id: agent_id.clone(),
+                    state: *state,
+                    version: version.clone(),
+                    error: error.clone(),
+                });
+            }
             self.collect_notice(&event, &mut notices);
             changes.merge(self.state.apply_event(event));
         }
@@ -354,6 +389,9 @@ impl Store {
             .detach();
         }
         self.follow_turns(&mut changes, cx);
+        for install in installs {
+            cx.emit(install);
+        }
         for notice in notices {
             cx.emit(notice);
         }
@@ -371,33 +409,44 @@ impl Store {
                 ));
                 notices.push(StoreNotice {
                     kind: NoticeKind::Permission,
+                    tone: Tone::Warning,
                     key,
                     agent_id: request.agent_id.clone(),
                     body: notify::permission_notice(&resolved),
+                    notice_key: Some(format!("permission:{}", request.key)),
                 });
             }
             BackendEvent::Elicitation(request) => {
                 notices.push(StoreNotice {
                     kind: NoticeKind::Permission,
+                    tone: Tone::Warning,
                     key: session_key(&request.agent_id, &request.session_id),
                     agent_id: request.agent_id.clone(),
                     body: notify::question_notice(&question_form::question_summary(request)),
+                    notice_key: Some(format!("question:{}", request.key)),
                 });
             }
             BackendEvent::TaskUpdate(task) => {
                 let lead_key = task.lead_key();
                 let prev = self.state.task(&lead_key, &task.id);
-                for (kind, body) in [
-                    (NoticeKind::Task, notify::task_transition_notice(prev, task)),
-                    (NoticeKind::Task, notify::task_stalled_notice(prev, task)),
-                    (NoticeKind::Limit, notify::reassign_notice(prev, task)),
+                let transition_tone = if task.status == baton_model::TaskStatus::Failed {
+                    Tone::Error
+                } else {
+                    Tone::Success
+                };
+                for (kind, tone, body) in [
+                    (NoticeKind::Task, transition_tone, notify::task_transition_notice(prev, task)),
+                    (NoticeKind::Task, Tone::Warning, notify::task_stalled_notice(prev, task)),
+                    (NoticeKind::Limit, Tone::Warning, notify::reassign_notice(prev, task)),
                 ] {
                     if let Some(body) = body {
                         notices.push(StoreNotice {
                             kind,
+                            tone,
                             key: lead_key.clone(),
                             agent_id: task.lead_agent_id.clone(),
                             body,
+                            notice_key: None,
                         });
                     }
                 }
@@ -428,6 +477,11 @@ impl Store {
     /// The chat of a task whose worktree is gone can only be read.
     pub fn is_read_only(session: &Session) -> bool {
         session.archived
+    }
+
+    /// Whether a managed agent is currently being downloaded.
+    pub fn is_installing(&self, agent_id: &str) -> bool {
+        self.installing.contains_key(agent_id)
     }
 
     /// Whether the conversation is being reconnected to its agent.
@@ -989,12 +1043,17 @@ impl Store {
         changes.merge(self.send_queued(key, cx));
         self.commit(changes, cx);
         let notice = if limited {
-            Some((NoticeKind::Limit, baton_i18n::text(notify::LEAD_LIMIT_NOTICE).to_owned()))
+            Some((NoticeKind::Limit, Tone::Warning, baton_i18n::text(notify::LEAD_LIMIT_NOTICE).to_owned()))
         } else {
-            notify::turn_notice(&outcome, user_cancelled).map(|body| (NoticeKind::Turn, body))
+            let tone = match &outcome {
+                TurnOutcome::Error(_) => Tone::Error,
+                TurnOutcome::StopReason(reason) if reason == "end_turn" => Tone::Success,
+                TurnOutcome::StopReason(_) => Tone::Warning,
+            };
+            notify::turn_notice(&outcome, user_cancelled).map(|body| (NoticeKind::Turn, tone, body))
         };
-        if let Some((kind, body)) = notice {
-            cx.emit(StoreNotice { kind, key: key.to_owned(), agent_id: agent, body });
+        if let Some((kind, tone, body)) = notice {
+            cx.emit(StoreNotice { kind, tone, key: key.to_owned(), agent_id: agent, body, notice_key: None });
         }
     }
 
@@ -1044,6 +1103,7 @@ impl Store {
         // An error means it was resolved already.
         drop(api.respond_permission(key, option_id));
         self.apply(Action::PermissionRemove { key: key.into() }, cx);
+        notices::mark_read_by_key(&format!("permission:{key}"), cx);
     }
 
     /// `action` is `accept`, `decline` or `cancel`; `content` only with `accept`.
@@ -1055,6 +1115,7 @@ impl Store {
         let answer = content.clone().filter(|_| action == "accept");
         let reply = (!request.late).then(|| api.respond_elicitation(key, action, content));
         self.apply(Action::ElicitationRemove { key: key.into() }, cx);
+        notices::mark_read_by_key(&format!("question:{key}"), cx);
         let Some(answer) = answer else { return };
         let Some(reply) = reply else { return self.answer_late(&request, &answer, cx) };
         cx.spawn(async move |this, cx| {

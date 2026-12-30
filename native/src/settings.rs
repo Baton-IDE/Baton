@@ -69,7 +69,6 @@ impl SettingsTab {
         }
     }
 
-    #[cfg(feature = "snapshot")]
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|tab| tab.id() == id)
     }

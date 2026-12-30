@@ -17,7 +17,7 @@
 //!   - `account-usage`   plan limits read with an agent's `usageArgs` command
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,6 +45,23 @@ pub struct AgentRuntime {
     /// Sessions this process has created or resumed. The webview can reload
     /// while the process lives on, so it may ask to resume one of these.
     active_sessions: std::sync::Mutex<HashSet<String>>,
+    /// Number of `session/prompt` turns currently in flight in this process.
+    busy_turns: AtomicUsize,
+}
+
+struct BusyTurnGuard<'a>(&'a AgentRuntime);
+
+impl<'a> BusyTurnGuard<'a> {
+    fn new(rt: &'a AgentRuntime) -> Self {
+        rt.busy_turns.fetch_add(1, Ordering::AcqRel);
+        Self(rt)
+    }
+}
+
+impl Drop for BusyTurnGuard<'_> {
+    fn drop(&mut self) {
+        self.0.busy_turns.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 type Slot = Arc<Mutex<Option<Arc<AgentRuntime>>>>;
@@ -136,7 +153,7 @@ fn elicitation_result(action: &str, content: Option<Value>) -> Result<Value, &'s
 
 pub struct Hub {
     app: Core,
-    defs: Vec<AgentDef>,
+    defs: std::sync::RwLock<Vec<AgentDef>>,
     profiles: Arc<Profiles>,
     mcp: Arc<crate::mcp::McpStore>,
     /// runtime key → process slot
@@ -220,6 +237,8 @@ pub struct InstallInfo {
     pub note: String,
     /// Required programs that are missing (e.g. "npm").
     pub missing: Vec<String>,
+    /// Baton installs this agent into its own data folder (no terminal).
+    pub managed: bool,
 }
 
 impl Hub {
@@ -230,7 +249,7 @@ impl Hub {
             .unwrap_or_default();
         Self {
             app,
-            defs,
+            defs: std::sync::RwLock::new(defs),
             profiles,
             mcp,
             slots: Default::default(),
@@ -260,7 +279,7 @@ impl Hub {
 
     fn agent_path(&self, agent_id: &str) -> Option<std::ffi::OsString> {
         crate::shell_env::refreshed_path()
-            .or_else(|| self.def(agent_id).ok().and_then(|d| d.env.get("PATH")).map(std::ffi::OsString::from))
+            .or_else(|| self.def(agent_id).ok().and_then(|d| d.env.get("PATH").map(std::ffi::OsString::from)))
             .or_else(|| std::env::var_os("PATH"))
     }
 
@@ -277,20 +296,52 @@ impl Hub {
         seen
     }
 
-    pub fn def(&self, agent_id: &str) -> Result<&AgentDef, HubError> {
+    pub fn def(&self, agent_id: &str) -> Result<AgentDef, HubError> {
         self.defs
+            .read()
+            .unwrap()
             .iter()
             .find(|d| d.id == agent_id)
+            .cloned()
             .ok_or_else(|| HubError::plain(format!("unknown agent: {agent_id}")))
     }
 
+    pub fn defs(&self) -> Vec<AgentDef> {
+        self.defs.read().unwrap().clone()
+    }
+
+    /// Update the in-memory `runtime` setting of one agent after saving it to `agents.json`.
+    pub fn set_runtime(&self, agent_id: &str, runtime: Option<String>) {
+        if let Some(def) = self.defs.write().unwrap().iter_mut().find(|d| d.id == agent_id) {
+            def.runtime = runtime;
+        }
+    }
+
+    /// Resolve how to start `def` (program, args, extra env) taking `Options::managed_agents`
+    /// and Baton-installed copies into account.
+    pub fn resolve_command(
+        &self,
+        def: &AgentDef,
+        kind: crate::agent_install::CommandKind<'_>,
+    ) -> crate::agent_install::ResolvedCommand {
+        crate::agent_install::resolve_command(&self.app, def, kind)
+    }
+
+    /// Whether `def` can be run on this machine (Baton copy or system program).
+    pub fn is_installed(&self, def: &AgentDef) -> bool {
+        crate::agent_install::is_agent_installed(&self.app, def)
+    }
+
     pub async fn list(&self) -> Vec<AgentInfo> {
-        let mut out = Vec::with_capacity(self.defs.len());
-        for def in &self.defs {
+        let defs = self.defs();
+        let managed_on = self.app.options().managed_agents;
+        let mut out = Vec::with_capacity(defs.len());
+        for def in &defs {
             let mut running = false;
             for slot in self.agent_slots(&def.id) {
                 running |= slot.lock().await.is_some();
             }
+            let managed = managed_on && crate::agent_install::is_managed_def(def).is_some();
             out.push(AgentInfo {
                 id: def.id.clone(),
                 name: def.name.clone(),
@@ -301,12 +352,13 @@ impl Hub {
                 multi_account: def.profile_env.is_some(),
                 login_note: crate::agents::shown_text(&def.login_note),
                 can_login: !def.login_args.is_empty(),
-                installed: crate::agents::command_exists(&def.command),
+                installed: self.is_installed(def),
                 install: def.install.as_ref().map(|i| InstallInfo {
                     command: i.command().map(str::to_owned),
                     url: i.url.clone(),
                     note: crate::agents::shown_text(&i.note),
                     missing: i.requires.iter().filter(|r| !crate::agents::command_exists(r)).cloned().collect(),
+                    managed,
                 }),
             });
         }
@@ -362,13 +414,41 @@ impl Hub {
 
     /// Get the runtime for these settings, starting it if needed.
     async fn runtime(&self, agent_id: &str, cwd: &str, launch: &Launch) -> Result<(String, Arc<AgentRuntime>), HubError> {
-        let def = self.def(agent_id)?.clone();
-        let resolved = def.resolve_launch(launch);
+        let def = self.def(agent_id)?;
+        let resolved_launch = def.resolve_launch(launch);
         let key = self.runtime_key(&def, cwd, launch);
         let slot = self.slot(&key);
         let mut guard = slot.lock().await;
         if let Some(rt) = guard.as_ref() {
             return Ok((key, rt.clone()));
+        }
+
+        // Managed claude/codex: install Baton's copy before first launch; on failure fall back to npx.
+        if self.app.options().managed_agents {
+            if let Some(spec) = crate::agent_install::is_managed_def(&def) {
+                if matches!(spec.id, "claude" | "codex")
+                    && crate::agent_install::read_current(self.app.data_dir(), spec.id).is_none()
+                {
+                    if let Err(e) = crate::agent_install::install_initial(&self.app, &def).await {
+                        self.emit_log(
+                            agent_id,
+                            &format!("[hub] couldn't install Baton's copy of {agent_id}, falling back to npx: {e}"),
+                        );
+                    }
+                }
+            }
+        }
+
+        let resolved_cmd = self.resolve_command(&def, crate::agent_install::CommandKind::Acp);
+        if resolved_cmd.install_in_background {
+            let app = self.app.clone();
+            let def_bg = def.clone();
+            let bg_id = def.id.clone();
+            self.app.spawn(async move {
+                if let Err(e) = crate::agent_install::install_initial(&app, &def_bg).await {
+                    app.state::<Hub>().emit_log(&bg_id, &format!("[hub] background install of {bg_id} failed: {e}"));
+                }
+            });
         }
 
         let mut env = def.env.clone();
@@ -377,19 +457,13 @@ impl Hub {
                 env.insert((*var).into(), (*value).into());
             }
         }
-        if def.id == "claude"
-            && def.use_system_cli
-            && !env.contains_key("CLAUDE_CODE_EXECUTABLE")
-            && std::env::var_os("CLAUDE_CODE_EXECUTABLE").is_none()
-        {
-            if let Some(cli) = crate::shell_env::path().and_then(|p| crate::agents::find_system_claude(&p)) {
-                env.insert("CLAUDE_CODE_EXECUTABLE".into(), cli.display().to_string());
-            }
+        for (var, value) in resolved_cmd.extra_env {
+            env.insert(var, value);
         }
         if let Some(path) = crate::shell_env::refreshed_path() {
             env.insert("PATH".into(), path.to_string_lossy().into_owned());
         }
-        for (_, var, value) in &resolved {
+        for (_, var, value) in &resolved_launch {
             env.insert(var.clone(), value.clone());
         }
         let profile_id = self.profile_of(&def, launch);
@@ -398,9 +472,9 @@ impl Hub {
             env.insert(var, home.display().to_string());
         }
 
-        let patched_args = if def.id == "dsh" && crate::dsh::is_acp_args(&def.args) {
+        let patched_args = if def.id == "dsh" && crate::dsh::is_acp_args(&resolved_cmd.args) {
             match crate::dsh::prepare_patch(self.app.data_dir()) {
-                Ok(extra) => Some(crate::dsh::with_patch_args(&def.args, &extra)),
+                Ok(extra) => Some(crate::dsh::with_patch_args(&resolved_cmd.args, &extra)),
                 Err(e) => {
                     self.emit_log(agent_id, &format!("[hub] couldn't write dsh stream plugin: {e}"));
                     None
@@ -413,24 +487,24 @@ impl Hub {
         self.emit_status(agent_id, "starting", None);
         let cwd_opt = def.process_per_workspace.then_some(cwd);
         let (conn, init) = match patched_args.as_deref() {
-            Some(args) => match self.spawn_and_init(agent_id, &def.command, args, &env, cwd_opt, &profile_id, &key).await {
+            Some(args) => match self.spawn_and_init(agent_id, &resolved_cmd.program, args, &env, cwd_opt, &profile_id, &key).await {
                 Ok(pair) => pair,
                 Err(InitFailure::Rpc(e, failed)) if e.is_transport_closed() => {
                     failed.abandon();
                     self.emit_log(agent_id, "[hub] dsh exited with stream patch, retrying without it");
-                    self.spawn_and_init(agent_id, &def.command, &def.args, &env, cwd_opt, &profile_id, &key)
+                    self.spawn_and_init(agent_id, &resolved_cmd.program, &resolved_cmd.args, &env, cwd_opt, &profile_id, &key)
                         .await
                         .map_err(|err| self.finish_init_error(agent_id, err))?
                 }
                 Err(err) => return Err(self.finish_init_error(agent_id, err)),
             },
             None => self
-                .spawn_and_init(agent_id, &def.command, &def.args, &env, cwd_opt, &profile_id, &key)
+                .spawn_and_init(agent_id, &resolved_cmd.program, &resolved_cmd.args, &env, cwd_opt, &profile_id, &key)
                 .await
                 .map_err(|err| self.finish_init_error(agent_id, err))?,
         };
 
-        let rt = Arc::new(AgentRuntime { conn, init, active_sessions: Default::default() });
+        let rt = Arc::new(AgentRuntime { conn, init, active_sessions: Default::default(), busy_turns: AtomicUsize::new(0) });
         *guard = Some(rt.clone());
         self.emit_status(agent_id, "ready", None);
         Ok((key, rt))
@@ -548,11 +622,12 @@ impl Hub {
             // The agent may have reported options by itself between the steps above. A front end holds
             // updates of a session it doesn't know yet and applies them on top of what we return, so
             // send the final options last.
+            let def = self.def(agent_id)?;
             let _ = self.app.emit(
                 "acp-update",
                 json!({
                     "agentId": agent_id,
-                    "profileId": self.profile_of(self.def(agent_id)?, launch),
+                    "profileId": self.profile_of(&def, launch),
                     "sessionId": session_id,
                     "update": { "sessionUpdate": "config_option_update", "configOptions": session["configOptions"] },
                 }),
@@ -562,7 +637,8 @@ impl Hub {
         self.refresh_usage(agent_id, launch);
         // Antigravity names the account's plan when a session opens.
         if let Some(plan) = session.pointer("/_meta/antigravity/tier/name").and_then(Value::as_str) {
-            let profile_id = self.profile_of(self.def(agent_id)?, launch);
+            let def = self.def(agent_id)?;
+            let profile_id = self.profile_of(&def, launch);
             let _ = self.app.emit(
                 "agent-auth",
                 json!({ "agentId": agent_id, "profileId": profile_id, "authStatus": { "kind": "subscription", "label": plan } }),
@@ -757,6 +833,7 @@ impl Hub {
     /// Send a message, with `attachments` (file paths) after the text.
     pub async fn prompt(&self, agent_id: &str, session_id: &str, text: &str, attachments: &[String]) -> Result<Value, HubError> {
         let rt = self.session_runtime(agent_id, session_id).await?;
+        let _busy = BusyTurnGuard::new(&rt);
         let caps = rt.init.pointer("/agentCapabilities/promptCapabilities").cloned().unwrap_or(Value::Null);
         let blocks = crate::attachments::prompt_blocks(text, attachments, &caps).map_err(HubError::plain)?;
         let params = json!({ "sessionId": session_id, "prompt": blocks });
@@ -788,17 +865,16 @@ impl Hub {
 
     /// Whether this agent has a usage reader configured.
     pub fn has_usage_reader(&self, agent_id: &str) -> bool {
-        self.def(agent_id).is_ok_and(has_usage_reader_def)
+        self.def(agent_id).is_ok_and(|d| has_usage_reader_def(&d))
     }
 
     fn start_usage_read(&self, agent_id: &str, launch: &Launch) -> Option<tokio::task::JoinHandle<bool>> {
         let def = self.def(agent_id).ok()?;
         let codex = !def.usage_app_server.is_empty();
-        let args = if codex { &def.usage_app_server } else { &def.usage_args };
-        if args.is_empty() {
+        if !has_usage_reader_def(&def) {
             return None;
         }
-        let profile_id = self.profile_of(def, launch);
+        let profile_id = self.profile_of(&def, launch);
         let account = (agent_id.to_string(), profile_id.clone());
         {
             let mut checked = self.usage_checked.lock().unwrap();
@@ -807,12 +883,16 @@ impl Hub {
             }
             checked.insert(account, std::time::Instant::now());
         }
-        let mut cmd = crate::usage::command(&def.command, args);
+        let resolved = self.resolve_command(&def, crate::agent_install::CommandKind::Usage);
+        let mut cmd = crate::usage::command(&resolved.program, &resolved.args);
         cmd.envs(&def.env);
+        for (k, v) in resolved.extra_env {
+            cmd.env(k, v);
+        }
         if let Some(path) = crate::shell_env::refreshed_path() {
             cmd.env("PATH", path);
         }
-        if let Some((var, home)) = self.profile_env(def, &profile_id) {
+        if let Some((var, home)) = self.profile_env(&def, &profile_id) {
             cmd.env(var, home);
         }
         let app = self.app.clone();
@@ -986,6 +1066,31 @@ impl Hub {
                 rt.conn.kill();
             }
         }
+    }
+
+    /// Stop every idle process of this agent (no turn in flight) so the next
+    /// use starts the new version or runtime. Busy processes keep running;
+    /// returns whether any process of this agent is still running with the old one.
+    pub async fn stop_idle(&self, agent_id: &str) -> bool {
+        let mut old_still_running = false;
+        for slot in self.agent_slots(agent_id) {
+            match slot.try_lock() {
+                Ok(mut guard) => {
+                    if let Some(rt) = guard.as_ref() {
+                        if rt.busy_turns.load(Ordering::Acquire) > 0 {
+                            old_still_running = true;
+                        } else if let Some(rt) = guard.take() {
+                            rt.conn.kill();
+                        }
+                    }
+                }
+                Err(_) => {
+                    // Slot is currently starting or initializing a process.
+                    old_still_running = true;
+                }
+            }
+        }
+        old_still_running
     }
 
     /// Stop every running agent process (e.g. on app exit).

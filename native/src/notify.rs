@@ -8,11 +8,12 @@
 use std::time::Duration;
 
 use baton_model::{AppState, PermissionRequest, TaskInfo, TaskStatus};
-use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, SystemNotification, Task};
+use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, SystemNotification, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    notices::{self, NewNotice, Target},
     prefs::Prefs,
     shell_frame::Frame,
     store::{Store, StoreNotice},
@@ -221,24 +222,50 @@ struct InstalledNotifier(#[allow(dead_code)] Entity<Notifier>);
 impl Global for InstalledNotifier {}
 
 pub struct Notifier {
+    frame: WeakEntity<Frame>,
     pending: Vec<Notice>,
     timer: Option<Task<()>>,
     _subscription: Subscription,
 }
 
 impl Notifier {
-    fn new(store: &Entity<Store>, cx: &mut Context<Self>) -> Self {
+    fn new(frame: &Entity<Frame>, store: &Entity<Store>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.subscribe(store, |this, store, notice: &StoreNotice, cx| {
             this.on_notice(store, notice, cx);
         });
-        Self { pending: Vec::new(), timer: None, _subscription: subscription }
+        Self { frame: frame.downgrade(), pending: Vec::new(), timer: None, _subscription: subscription }
+    }
+
+    fn chat_visible_in_active_window(&self, store: &Entity<Store>, key: &str, cx: &App) -> bool {
+        let Some(active) = cx.active_window() else { return false };
+        let frame = if cx.has_global::<crate::windows::Windows>() {
+            crate::windows::frame_for_handle(active, cx)
+        } else {
+            self.frame.upgrade()
+        };
+        let Some(frame) = frame else { return false };
+        let store = store.read(cx);
+        let target = store.current_key(key);
+        frame.read(cx).visible_chats().iter().any(|shown| store.current_key(shown) == target)
     }
 
     fn on_notice(&mut self, store: Entity<Store>, notice: &StoreNotice, cx: &mut Context<Self>) {
-        if notice.body.is_empty() || cx.active_window().is_some() || !NotifySettings::load(cx).allows(notice.kind) {
+        if notice.body.is_empty() {
             return;
         }
         let title = title_of(&store.read(cx).state, &notice.key, &notice.agent_id);
+        if !self.chat_visible_in_active_window(&store, &notice.key, cx) {
+            let mut entry = NewNotice::new(notice.tone, notice.body.clone())
+                .title(title.clone())
+                .target(Target::Chat(notice.key.clone()));
+            if let Some(key) = &notice.notice_key {
+                entry = entry.key(key.clone());
+            }
+            notices::post(entry, cx);
+        }
+        if cx.active_window().is_some() || !NotifySettings::load(cx).allows(notice.kind) {
+            return;
+        }
         self.pending.push(Notice {
             kind: notice.kind,
             key: notice.key.clone(),
@@ -280,7 +307,7 @@ impl Notifier {
 /// showing the chat's folder, or else the current one.
 pub fn install(frame: &Entity<Frame>, cx: &mut App) {
     let store = frame.read(cx).store.clone();
-    let notifier = cx.new(|cx| Notifier::new(&store, cx));
+    let notifier = cx.new(|cx| Notifier::new(frame, &store, cx));
     let weak_store = store.downgrade();
     let weak_frame = frame.downgrade();
     cx.on_system_notification_response(move |response, cx| {

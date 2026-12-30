@@ -297,7 +297,7 @@ pub enum ExtHostEvent {
     /// An extension asked to open a validated workspace file.
     OpenFile { folder: String, path: String, line: Option<u32> },
     /// An extension asked to show a toast notification (already prefixed with extension name).
-    Toast { text: String, tone: Tone },
+    Toast { ext: String, text: String, tone: Tone },
     /// Show the next extension dialog in the window.
     ShowDialog(ExtDialogRequest),
     /// Close the active dialog with this request id (e.g. extension stopped).
@@ -1506,7 +1506,7 @@ impl ExtHost {
                 if !newer && let Some(spec) = self.setting_specs(ext).iter().find(|spec| spec.id == id) {
                     let title = baton_i18n::data_text("extension", &spec.title);
                     let text = t!("Couldn't save “{title}”: {error}", title, error);
-                    cx.emit(ExtHostEvent::Toast { text, tone: Tone::Danger });
+                    cx.emit(ExtHostEvent::Toast { ext: ext.to_owned(), text, tone: Tone::Danger });
                 }
             }
         }
@@ -1740,11 +1740,12 @@ impl ExtHost {
         let Some(entry) = self.exts.get_mut(ext) else {
             return Task::ready(Err(t!("Couldn't find the extension.").into()));
         };
+        let ext_id = ext.to_owned();
         let ext_name = entry.name.clone();
         if entry.auto_start_blocked && matches!(entry.state, ExtState::Failed(_)) {
             let err = t!("Automatic start is off because the extension kept stopping. Restart it from its view.").to_owned();
             if toast_on_error {
-                cx.emit(ExtHostEvent::Toast { text: format!("{ext_name}: {err}"), tone: Tone::Danger });
+                cx.emit(ExtHostEvent::Toast { ext: ext_id, text: format!("{ext_name}: {err}"), tone: Tone::Danger });
             }
             return Task::ready(Err(err));
         }
@@ -1770,7 +1771,7 @@ impl ExtHost {
             {
                 let text = format!("{ext_name}: {err}");
                 let _ = this.update(cx, |_, cx| {
-                    cx.emit(ExtHostEvent::Toast { text, tone: Tone::Danger });
+                    cx.emit(ExtHostEvent::Toast { ext: ext_id, text, tone: Tone::Danger });
                 });
             }
             result
@@ -1833,9 +1834,14 @@ impl ExtHost {
 
     /// Opens a workspace-relative file after validating it through `Work` (used by `Row.open`).
     pub fn open_workspace_file(&mut self, ext: &str, path: String, line: Option<u32>, cx: &mut Context<Self>) {
+        let ext_id = ext.to_owned();
         let ext_name = self.ext_name(ext).unwrap_or(ext).to_owned();
         let Some(folder) = self.folder.clone() else {
-            cx.emit(ExtHostEvent::Toast { text: t!("{ext_name}: No folder is open.", ext_name), tone: Tone::Danger });
+            cx.emit(ExtHostEvent::Toast {
+                ext: ext_id,
+                text: t!("{ext_name}: No folder is open.", ext_name),
+                tone: Tone::Danger,
+            });
             return;
         };
         let check = self.work.stat_files(&folder, std::slice::from_ref(&path));
@@ -1851,12 +1857,14 @@ impl ExtHost {
                     }
                     Ok(_) => {
                         cx.emit(ExtHostEvent::Toast {
+                            ext: ext_id,
                             text: t!("{ext_name}: Couldn't find the file: {path}", ext_name, path),
                             tone: Tone::Danger,
                         });
                     }
                     Err(err) => {
                         cx.emit(ExtHostEvent::Toast {
+                            ext: ext_id,
                             text: format!("{ext_name}: {}", err.message),
                             tone: Tone::Danger,
                         });
@@ -2129,7 +2137,7 @@ impl ExtHost {
                 }
                 let tone = parse_tone(p.tone.as_deref());
                 let text = format!("{ext_name}: {}", cut_line(&p.text));
-                cx.emit(ExtHostEvent::Toast { text, tone });
+                cx.emit(ExtHostEvent::Toast { ext, text, tone });
                 self.reply_once(id, Ok(Value::Null));
             }
             "ui.confirm" => {

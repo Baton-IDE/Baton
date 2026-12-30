@@ -505,6 +505,11 @@ pub fn frame_and_handle(id: WindowId, cx: &App) -> Option<(Option<AnyWindowHandl
     Some((entry.handle, entry.frame.clone()))
 }
 
+/// Returns the frame whose GPUI handle is `handle`, if tracked by [`Windows`].
+pub fn frame_for_handle(handle: AnyWindowHandle, cx: &App) -> Option<Entity<Frame>> {
+    cx.try_global::<Windows>()?.entries.iter().find(|e| e.handle == Some(handle)).map(|e| e.frame.clone())
+}
+
 /// Finds another frame (not `exclude`) holding dormant state for `folder`, plus any unsaved files of it there.
 pub fn dormant_holder(exclude: WindowId, folder: &str, cx: &App) -> Option<(Entity<Frame>, Vec<String>)> {
     let windows = cx.try_global::<Windows>()?;
@@ -794,6 +799,7 @@ pub fn shutdown(cx: &mut App) -> impl Future<Output = ()> + use<> {
     if let Some(store) = store {
         store.update(cx, |store, _| store.shutdown());
     }
+    crate::notices::flush(cx);
     async move {
         for task in flushes {
             task.await;

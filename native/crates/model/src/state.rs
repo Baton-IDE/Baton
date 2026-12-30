@@ -613,6 +613,7 @@ impl AppState {
                 status,
                 message,
             }),
+            BackendEvent::AgentInstall { .. } => Changes::default(),
             BackendEvent::AgentNotice { key, text, tone } => {
                 self.apply(Action::Notice { key, text, tone })
             }

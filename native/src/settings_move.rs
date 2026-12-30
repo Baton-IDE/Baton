@@ -7,19 +7,19 @@ use gpui::{prelude::*, *};
 use gpui_component::{
     Disableable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    notification::Notification,
     spinner::Spinner,
 };
 
 use crate::{
     chat_banners::{fmt_age, now_ms},
     import_dialog,
+    notices::Target,
     settings,
     shell_frame::Frame,
     shell_menu::tip,
     store_api::Reply,
     theme::{Tokens, text, tokens},
-    toast,
+    toast::{self, Toast},
 };
 
 /// What the panel needs from the backend; faked in its tests.
@@ -193,7 +193,9 @@ impl MovePanel {
                 Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
                 Ok(Err(error)) => {
                     let message = t!("Couldn't open the folder picker: {error}", error);
-                    let _ = cx.update(|window, cx| toast::push(window, Notification::error(message), cx));
+                    let _ = cx.update(|window, cx| {
+                        toast::push(window, Toast::error(message).target(Target::Settings("migrate")), cx);
+                    });
                     None
                 }
                 Err(_) => None,

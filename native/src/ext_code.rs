@@ -15,7 +15,6 @@ use gpui_component::{
     clipboard::Clipboard,
     highlighter::LanguageRegistry,
     input::{Editor, EditorState, Enter, Escape, IndentInline, InputEvent, Rope, ShowCompletions, TabSize},
-    notification::Notification,
 };
 
 use crate::{
@@ -23,7 +22,7 @@ use crate::{
     ext_complete::{self, Completer},
     ext_part::Part,
     theme::tokens,
-    toast,
+    toast::{self, Toast},
 };
 
 /// Longer texts are shown without colours.
@@ -158,8 +157,8 @@ impl ExtCode {
                 let cursor = before.floor_char_boundary(before.len().saturating_sub(from_end));
                 self.editor.update(cx, |editor, cx| replace(editor, &before, cursor, window, cx));
                 struct TooLong;
-                let note = Notification::warning(t!("The limit is 1,000,000 characters.")).id::<TooLong>();
-                toast::push(window, note, cx);
+                let note = Toast::warning(t!("The limit is 1,000,000 characters.")).id::<TooLong>();
+                toast::brief(window, note, cx);
             }
             InputEvent::PressEnter { secondary: true, .. } if !self.editor.read(cx).is_composing() => {
                 if let Some(submit) = code(&self.part, &self.page).submit {

@@ -4,15 +4,15 @@ use std::rc::Rc;
 
 use baton_model::{AgentInfo, Changes, Team};
 use gpui::{prelude::*, *};
-use gpui_component::notification::Notification;
 use gpui_kit_assets::IconName;
 
 use crate::{
     composer_menu::{Item, chip, icon, popover, section},
+    notices::Target,
     shell_menu::tip,
     store::{Store, StoreEvent},
     theme::{text, tokens},
-    toast,
+    toast::{self, Toast},
 };
 
 /// Teams worth offering: the user's own first, then built-in ones with an installed member.
@@ -98,6 +98,7 @@ impl TeamPicker {
     }
 
     fn import_team_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chat_key = self.key.clone();
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -110,7 +111,7 @@ impl TeamPicker {
                 Ok(Err(error)) => {
                     let message = t!("Couldn't open the file picker: {error}", error);
                     let _ = cx.update(|window, cx| {
-                        toast::push(window, Notification::error(message), cx);
+                        toast::push(window, Toast::error(message).target(Target::Chat(chat_key)), cx);
                     });
                     return;
                 }
@@ -125,11 +126,11 @@ impl TeamPicker {
             let result = task.await;
             let _ = cx.update(|window, cx| match result {
                 Ok(msg) if !msg.is_empty() => {
-                    toast::push(window, Notification::success(msg), cx);
+                    toast::push(window, Toast::success(msg).target(Target::Chat(chat_key)), cx);
                 }
                 Ok(_) => {}
                 Err(err) => {
-                    toast::push(window, Notification::error(err), cx);
+                    toast::push(window, Toast::error(err).target(Target::Chat(chat_key)), cx);
                 }
             });
         })

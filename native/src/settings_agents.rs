@@ -1,22 +1,24 @@
-//! Installing agents, whether they run, their adapters and config file: a tab of the settings.
+//! Installing agents, whether they run, their versions/runtime choice and config file: a tab of the settings.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     rc::Rc,
     time::Duration,
 };
 
-use baton_bridge::{AdapterCheck, Admin, AgentCliInfo};
+use baton_bridge::{Admin, AgentRuntime, AgentVersion};
 use baton_model::{AgentInfo, AgentStatus};
 use gpui::{prelude::*, *};
 use gpui_component::{
     Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
+    spinner::Spinner,
 };
 use gpui_kit_assets::IconName;
 
 use crate::{
+    agent_updates::uses_baton_copy,
     settings,
     shell_frame::Frame,
     shell_menu::tip,
@@ -27,20 +29,15 @@ use crate::{
 
 const NODE_PROGRAMS: &[&str] = &["node", "npm", "npx"];
 const NODE_DOWNLOAD_URL: &str = "https://nodejs.org/en/download";
-const ADAPTER_UPDATED_TEXT: &str = mark!("Updated. Restart Baton to apply it.");
 const COPY_RESET_DELAY: Duration = Duration::from_millis(1200);
 
 /// What the panel needs from the backend; faked in its tests.
 pub trait AgentsApi {
     fn refresh_agents(&self) -> Reply<Result<(), String>>;
+    /// Installs an unmanaged agent (Antigravity) in a terminal.
     fn install_agent(&self, agent_id: String) -> Reply<Result<(), String>>;
     fn stop_agent(&self, agent_id: String) -> Reply<Result<(), String>>;
     fn config_path(&self) -> String;
-    fn agent_cli_info(&self, agent_id: String) -> Reply<Result<AgentCliInfo, String>>;
-    fn set_agent_use_system_cli(&self, agent_id: String, enabled: bool) -> Reply<Result<(), String>>;
-    fn adapter_info(&self, agent_id: String) -> Reply<Result<Option<(String, String)>, String>>;
-    fn adapter_check(&self, agent_id: String) -> Reply<Result<AdapterCheck, String>>;
-    fn adapter_update(&self, agent_id: String, version: String) -> Reply<Result<(), String>>;
 }
 
 impl AgentsApi for Admin {
@@ -60,26 +57,6 @@ impl AgentsApi for Admin {
     fn config_path(&self) -> String {
         Admin::agents_config_path(self)
     }
-
-    fn agent_cli_info(&self, agent_id: String) -> Reply<Result<AgentCliInfo, String>> {
-        Box::pin(Admin::agent_cli_info(self, agent_id))
-    }
-
-    fn set_agent_use_system_cli(&self, agent_id: String, enabled: bool) -> Reply<Result<(), String>> {
-        Box::pin(Admin::set_agent_use_system_cli(self, agent_id, enabled))
-    }
-
-    fn adapter_info(&self, agent_id: String) -> Reply<Result<Option<(String, String)>, String>> {
-        Box::pin(Admin::adapter_info(self, agent_id))
-    }
-
-    fn adapter_check(&self, agent_id: String) -> Reply<Result<AdapterCheck, String>> {
-        Box::pin(Admin::adapter_check(self, agent_id))
-    }
-
-    fn adapter_update(&self, agent_id: String, version: String) -> Reply<Result<(), String>> {
-        Box::pin(Admin::adapter_update(self, agent_id, version))
-    }
 }
 
 fn status_label(status: AgentStatus) -> &'static str {
@@ -92,33 +69,33 @@ fn status_label(status: AgentStatus) -> &'static str {
     }
 }
 
-fn adapter_status_text(check: &AdapterCheck) -> String {
-    match &check.latest {
-        None => t!("Couldn't check").to_owned(),
-        Some(latest) if check.newer => t!("Version {latest} is available", latest),
-        Some(_) => t!("Up to date").to_owned(),
+fn version_summary(v: &AgentVersion) -> String {
+    match v.runtime {
+        AgentRuntime::Baton => match &v.version {
+            Some(ver) => t!("Baton's copy · {ver}", ver),
+            None => t!("Baton's copy · not downloaded yet").to_owned(),
+        },
+        AgentRuntime::System => {
+            let system = match &v.system {
+                Some(sys) => match &sys.version {
+                    Some(ver) => t!("Installed on this computer · {ver} · {path}", ver, path = sys.path),
+                    None => t!("Installed on this computer · {path}", path = sys.path),
+                },
+                None => t!("Installed on this computer · not found").to_owned(),
+            };
+            if matches!(v.agent_id.as_str(), "claude" | "codex")
+                && let Some(adapter) = &v.version
+            {
+                t!("Adapter {adapter} · {system}", adapter, system)
+            } else {
+                system
+            }
+        }
     }
-}
-
-fn cli_summary_text(info: &AgentCliInfo, changed: bool) -> String {
-    if !changed && info.using_system && let Some(path) = &info.path {
-        let ver = info.version.as_deref().unwrap_or("");
-        return t!("Installed Claude Code {ver} · {path}", ver, path).replace("  ", " ");
-    }
-    t!("Using the version included with Baton").to_owned()
 }
 
 fn is_web_url(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
-}
-
-#[derive(Default)]
-struct AdapterRowState {
-    busy: bool,
-    check: Option<AdapterCheck>,
-    updated: bool,
-    error: Option<String>,
-    task: Option<Task<()>>,
 }
 
 pub struct AgentsPanel {
@@ -127,102 +104,38 @@ pub struct AgentsPanel {
     api: Option<Rc<dyn AgentsApi>>,
     refreshing: bool,
     install_error: Option<String>,
+    /// Unmanaged agents whose terminal install command is currently launching.
     installing: HashSet<String>,
     stopping: HashSet<String>,
-    cli_requested: bool,
-    cli_info: Option<AgentCliInfo>,
-    cli_enabled: bool,
-    cli_changed: bool,
-    cli_error: Option<String>,
-    cli_load_task: Option<Task<()>>,
-    cli_save_task: Option<Task<()>>,
-    adapter_requested: HashSet<String>,
-    adapter_info_tasks: HashMap<String, Task<()>>,
-    adapter_pins: BTreeMap<String, (String, String)>,
-    adapter_rows: HashMap<String, AdapterRowState>,
     config_path: String,
     copied: bool,
     copy_task: Option<Task<()>>,
-    _store_sub: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl AgentsPanel {
     pub fn new(frame: Entity<Frame>, api: Option<Rc<dyn AgentsApi>>, _: &mut Window, cx: &mut Context<Self>) -> Self {
         let config_path = api.as_ref().map(|api| api.config_path()).unwrap_or_default();
         let store = frame.read(cx).store.clone();
-        let _store_sub = cx.subscribe(&store, |this, _, event: &StoreEvent, cx| {
+        let agent_updates = frame.read(cx).agent_updates.clone();
+        let store_sub = cx.subscribe(&store, |_, _, event: &StoreEvent, cx| {
             let StoreEvent::Changed(changes) = event;
             if changes.agents_changed {
-                this.load_installed_details(cx);
                 cx.notify();
             }
         });
-        let mut this = Self {
+        let updates_sub = cx.observe(&agent_updates, |_, _, cx| cx.notify());
+        Self {
             frame,
             api,
             refreshing: false,
             install_error: None,
             installing: HashSet::new(),
             stopping: HashSet::new(),
-            cli_requested: false,
-            cli_info: None,
-            cli_enabled: true,
-            cli_changed: false,
-            cli_error: None,
-            cli_load_task: None,
-            cli_save_task: None,
-            adapter_requested: HashSet::new(),
-            adapter_info_tasks: HashMap::new(),
-            adapter_pins: BTreeMap::new(),
-            adapter_rows: HashMap::new(),
             config_path,
             copied: false,
             copy_task: None,
-            _store_sub,
-        };
-        this.load_installed_details(cx);
-        this
-    }
-
-    fn load_installed_details(&mut self, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
-        let (has_claude, installed_ids): (bool, Vec<String>) = {
-            let state = &self.frame.read(cx).store.read(cx).state;
-            let has_claude = state.agents.iter().any(|a| a.id == "claude" && a.installed);
-            let ids = state.agents.iter().filter(|a| a.installed).map(|a| a.id.clone()).collect();
-            (has_claude, ids)
-        };
-        if has_claude && !self.cli_requested {
-            self.cli_requested = true;
-            let reply = api.agent_cli_info("claude".into());
-            self.cli_load_task = Some(cx.spawn(async move |this, cx| {
-                let result = reply.await;
-                let _ = this.update(cx, |this, cx| {
-                    this.cli_load_task = None;
-                    if let Ok(info) = result {
-                        this.cli_enabled = info.use_system_cli;
-                        this.cli_info = Some(info);
-                        cx.notify();
-                    }
-                });
-            }));
-        }
-        for id in installed_ids {
-            if self.adapter_requested.insert(id.clone()) {
-                let reply = api.adapter_info(id.clone());
-                let key = id.clone();
-                let task = cx.spawn(async move |this, cx| {
-                    let result = reply.await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.adapter_info_tasks.remove(&id);
-                        if let Ok(Some(pin)) = result {
-                            this.adapter_pins.insert(id, pin);
-                            cx.notify();
-                        }
-                    });
-                });
-                self.adapter_info_tasks.insert(key, task);
-            }
+            _subscriptions: [store_sub, updates_sub],
         }
     }
 
@@ -236,10 +149,12 @@ impl AgentsPanel {
         cx.notify();
         let reply = api.refresh_agents();
         let store = self.frame.read(cx).store.downgrade();
+        let agent_updates = self.frame.read(cx).agent_updates.downgrade();
         // The app reads its list again even if the settings were closed meanwhile.
         cx.spawn(async move |this, cx| {
             let result = reply.await;
             store.update(cx, |store, cx| store.reload_agents(cx)).ok();
+            agent_updates.update(cx, |au, cx| au.refresh_versions(cx)).ok();
             this.update(cx, |this, cx| {
                 this.refreshing = false;
                 this.install_error = result.err();
@@ -250,7 +165,7 @@ impl AgentsPanel {
         .detach();
     }
 
-    fn install(&mut self, agent_id: String, cx: &mut Context<Self>) {
+    fn install_unmanaged(&mut self, agent_id: String, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         if !self.installing.insert(agent_id.clone()) {
             return;
@@ -293,97 +208,6 @@ impl AgentsPanel {
         .detach();
     }
 
-    fn toggle_system_cli(&mut self, next: bool, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
-        self.cli_enabled = next;
-        self.cli_error = None;
-        cx.notify();
-        let reply = api.set_agent_use_system_cli("claude".into(), next);
-        self.cli_save_task = Some(cx.spawn(async move |this, cx| {
-            let result = reply.await;
-            let _ = this.update(cx, |this, cx| {
-                this.cli_save_task = None;
-                match result {
-                    Ok(()) => this.cli_changed = true,
-                    Err(error) => {
-                        this.cli_enabled = !next;
-                        this.cli_error = Some(error);
-                    }
-                }
-                cx.notify();
-            });
-        }));
-    }
-
-    fn check_adapter(&mut self, agent_id: String, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
-        let row = self.adapter_rows.entry(agent_id.clone()).or_default();
-        if row.busy {
-            return;
-        }
-        row.busy = true;
-        row.error = None;
-        row.updated = false;
-        cx.notify();
-        let key = agent_id.clone();
-        let reply = api.adapter_check(agent_id.clone());
-        let task = cx.spawn(async move |this, cx| {
-            let result = reply.await;
-            let _ = this.update(cx, |this, cx| {
-                let row = this.adapter_rows.entry(agent_id).or_default();
-                row.busy = false;
-                row.task = None;
-                match result {
-                    Ok(check) => row.check = Some(check),
-                    Err(error) => row.error = Some(error),
-                }
-                cx.notify();
-            });
-        });
-        self.adapter_rows.entry(key).or_default().task = Some(task);
-    }
-
-    fn update_adapter(&mut self, agent_id: String, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else { return };
-        let Some(version) = self
-            .adapter_rows
-            .get(&agent_id)
-            .and_then(|row| row.check.as_ref()?.latest.clone())
-        else {
-            return;
-        };
-        let row = self.adapter_rows.entry(agent_id.clone()).or_default();
-        if row.busy {
-            return;
-        }
-        row.busy = true;
-        row.error = None;
-        cx.notify();
-        let key = agent_id.clone();
-        let next_version = version.clone();
-        let reply = api.adapter_update(agent_id.clone(), version);
-        let task = cx.spawn(async move |this, cx| {
-            let result = reply.await;
-            let _ = this.update(cx, |this, cx| {
-                let row = this.adapter_rows.entry(agent_id.clone()).or_default();
-                row.busy = false;
-                row.task = None;
-                match result {
-                    Ok(()) => {
-                        row.updated = true;
-                        row.check = None;
-                        if let Some((pkg, _)) = this.adapter_pins.get(&agent_id).cloned() {
-                            this.adapter_pins.insert(agent_id, (pkg, next_version));
-                        }
-                    }
-                    Err(error) => row.error = Some(error),
-                }
-                cx.notify();
-            });
-        });
-        self.adapter_rows.entry(key).or_default().task = Some(task);
-    }
-
     fn copy_config_path(&mut self, cx: &mut Context<Self>) {
         if self.config_path.is_empty() {
             return;
@@ -406,6 +230,8 @@ impl AgentsPanel {
     }
 
     fn install_section(&self, agents: &[AgentInfo], t: &Tokens, cx: &mut Context<Self>) -> Div {
+        let updates_entity = self.frame.read(cx).agent_updates.clone();
+        let updates_connected = updates_entity.read(cx).connected();
         let header = div()
             .flex()
             .items_center()
@@ -425,14 +251,25 @@ impl AgentsPanel {
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             );
         let rows = agents.iter().map(|agent| {
+            let managed = agent.install.as_ref().is_some_and(|i| i.managed);
             let missing = agent.install.as_ref().map_or(&[][..], |i| i.missing.as_slice());
             let needs_node = missing.iter().any(|m| NODE_PROGRAMS.contains(&m.as_str()));
+            let (downloading, row_error) = {
+                let au = updates_entity.read(cx);
+                let busy = managed && (au.installing(&agent.id).is_some() || au.is_user_installing(&agent.id));
+                let err = (managed && !agent.installed).then(|| au.error(&agent.id).map(str::to_owned)).flatten();
+                (busy, err)
+            };
             let subtitle = if agent.installed {
                 t!("Installed").to_owned()
+            } else if downloading {
+                t!("Downloading…").to_owned()
             } else if needs_node {
                 t!("Needs Node.js first").to_owned()
             } else if !missing.is_empty() {
                 t!("Install first: {programs}", programs = missing.join(", "))
+            } else if managed {
+                t!("Not installed").to_owned()
             } else {
                 agent
                     .install
@@ -442,7 +279,7 @@ impl AgentsPanel {
                     .unwrap_or(t!("Not installed"))
                     .to_owned()
             };
-            let command = (!agent.installed && missing.is_empty())
+            let command = (!agent.installed && !managed && missing.is_empty())
                 .then(|| agent.install.as_ref()?.command.clone())
                 .flatten();
             let actions = (!agent.installed).then(|| agent.install.clone()).flatten().map(|install| {
@@ -454,7 +291,23 @@ impl AgentsPanel {
                             .label(t!("Get Node.js"))
                             .on_click(|_, _, cx| cx.open_url(NODE_DOWNLOAD_URL)),
                     )
-                } else if install.command.is_some() && missing.is_empty() {
+                } else if managed && missing.is_empty() {
+                    let aid = agent.id.clone();
+                    let sel = format!("agents-install-{}", agent.id);
+                    let target = updates_entity.clone();
+                    Some(
+                        Button::new(SharedString::from(format!("agents-install-{}", agent.id)))
+                            .debug_selector(move || sel.clone())
+                            .primary()
+                            .small()
+                            .icon(Icon::new(IconName::Download))
+                            .label(t!("Install"))
+                            .tooltip(t!("Baton downloads it into its own folder"))
+                            .loading(downloading)
+                            .disabled(!updates_connected || downloading)
+                            .on_click(move |_, _, cx| target.update(cx, |au, cx| au.install(&aid, cx))),
+                    )
+                } else if !managed && install.command.is_some() && missing.is_empty() {
                     let aid = agent.id.clone();
                     let busy = self.installing.contains(&agent.id);
                     let sel = format!("agents-install-{}", agent.id);
@@ -468,7 +321,7 @@ impl AgentsPanel {
                             .tooltip(t!("Run this command in a terminal"))
                             .loading(busy)
                             .disabled(self.api.is_none() || busy)
-                            .on_click(cx.listener(move |this, _, _, cx| this.install(aid.clone(), cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.install_unmanaged(aid.clone(), cx))),
                     )
                 } else {
                     None
@@ -484,35 +337,56 @@ impl AgentsPanel {
                 });
                 div().flex().flex_none().items_center().gap(px(4.)).children(primary).children(guide)
             });
-            settings::list_row(cx)
-                .child(Self::status_dot(if agent.installed { t.ok } else { t.border }))
+            let error_sel = format!("agents-install-error-{}", agent.id);
+            div()
+                .flex()
+                .flex_col()
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().text_color(t.text).truncate().child(agent.name.clone()))
-                        .child(div().text_size(text(12.5)).text_color(t.muted).child(subtitle))
-                        .children(command.map(|cmd| {
+                    settings::list_row(cx)
+                        .child(Self::status_dot(if agent.installed { t.ok } else { t.border }))
+                        .child(
                             div()
-                                .mt(px(4.))
-                                .px(px(6.))
-                                .py(px(3.))
-                                .rounded(px(6.))
-                                .bg(t.surface_2)
-                                .font_family(MONO_FONT)
-                                .text_size(text(11.5))
-                                .text_color(t.text_2)
-                                .child(cmd)
-                        })),
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().text_color(t.text).truncate().child(agent.name.clone()))
+                                .child(div().text_size(text(12.5)).text_color(t.muted).child(subtitle))
+                                .children(command.map(|cmd| {
+                                    div()
+                                        .mt(px(4.))
+                                        .px(px(6.))
+                                        .py(px(3.))
+                                        .rounded(px(6.))
+                                        .bg(t.surface_2)
+                                        .font_family(MONO_FONT)
+                                        .text_size(text(11.5))
+                                        .text_color(t.text_2)
+                                        .child(cmd)
+                                })),
+                        )
+                        .children(actions),
                 )
-                .children(actions)
+                .children(row_error.map(|msg| {
+                    div()
+                        .debug_selector(move || error_sel.clone())
+                        .mt(px(2.))
+                        .mb(px(4.))
+                        .text_size(text(12.5))
+                        .text_color(t.danger)
+                        .child(msg)
+                }))
         });
         div()
             .flex()
             .flex_col()
             .child(header)
             .child(div().flex().flex_col().children(rows))
-            .child(settings::note(t!("Install with the official command in a terminal. When it finishes, click “Check again”."), cx).mt(px(8.)))
+            .child(
+                settings::note(
+                    t!("Agents are downloaded into Baton's own folder and need Node.js. Antigravity is installed with its official command in a terminal; click “Check again” when it finishes."),
+                    cx,
+                )
+                .mt(px(8.)),
+            )
             .children(
                 self.install_error
                     .clone()
@@ -574,100 +448,173 @@ impl AgentsPanel {
             .child(div().flex().flex_col().children(rows))
     }
 
-    fn claude_cli_section(&self, t: &Tokens, cx: &mut Context<Self>) -> Option<Div> {
-        let info = self.cli_info.as_ref()?;
-        let summary = cli_summary_text(info, self.cli_changed);
+    fn versions_section(&self, t: &Tokens, cx: &mut Context<Self>) -> Option<Div> {
+        let updates_entity = self.frame.read(cx).agent_updates.clone();
+        let au = updates_entity.read(cx);
+        let installed: Vec<AgentVersion> =
+            au.versions().iter().filter(|v| v.version.is_some() || v.system.is_some()).cloned().collect();
+        if installed.is_empty() {
+            return None;
+        }
+        let connected = au.connected();
+        let checking = au.checking_by_user();
+        let checked = au.checked();
+        let check_error = au.check_error().map(str::to_owned);
+
+        let check_target = updates_entity.clone();
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .mb(px(8.))
+            .child(div().text_size(text(13.)).font_weight(FontWeight::MEDIUM).text_color(t.muted).child(t!("Versions")))
+            .child(
+                Button::new("agents-check-updates")
+                    .debug_selector(|| "agents-check-updates".into())
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .label(if checking { t!("Checking…") } else { t!("Check for updates") })
+                    .loading(checking)
+                    .disabled(!connected || checking)
+                    .on_click(move |_, _, cx| check_target.update(cx, |au, cx| au.check(true, cx))),
+            );
+
+        let rows: Vec<Div> = installed
+            .into_iter()
+            .map(|v| {
+                let busy = au.installing(&v.agent_id).is_some() || au.is_updating(&v.agent_id);
+                let offer = au.available(&v.agent_id).and_then(|u| u.latest.clone());
+                let old_running = au.is_old_running(&v.agent_id);
+                let saving_runtime = au.is_saving_runtime(&v.agent_id);
+                let error = au.error(&v.agent_id).map(str::to_owned);
+                let show_checkbox = v.system.is_some() || v.runtime == AgentRuntime::System;
+                let summary = version_summary(&v);
+
+                let right: Option<AnyElement> = if busy {
+                    let sel = format!("version-installing-{}", v.agent_id);
+                    Some(
+                        div()
+                            .debug_selector(move || sel.clone())
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(text(12.5))
+                            .text_color(t.muted)
+                            .child(Spinner::new().small())
+                            .child(t!("Downloading…"))
+                            .into_any_element(),
+                    )
+                } else if let Some(latest) = offer {
+                    let sel = format!("version-update-{}", v.agent_id);
+                    let aid = v.agent_id.clone();
+                    let target = updates_entity.clone();
+                    Some(
+                        Button::new(SharedString::from(format!("version-update-{}", v.agent_id)))
+                            .debug_selector(move || sel.clone())
+                            .primary()
+                            .small()
+                            .label(t!("Update to {latest}", latest))
+                            .disabled(!connected)
+                            .on_click(move |_, _, cx| target.update(cx, |au, cx| au.update(&aid, cx)))
+                            .into_any_element(),
+                    )
+                } else if checked && v.version.is_some() && uses_baton_copy(&v.agent_id, v.runtime) {
+                    let sel = format!("version-up-to-date-{}", v.agent_id);
+                    Some(
+                        div()
+                            .debug_selector(move || sel.clone())
+                            .flex_none()
+                            .text_size(text(12.5))
+                            .text_color(t.muted)
+                            .child(t!("Up to date"))
+                            .into_any_element(),
+                    )
+                } else {
+                    None
+                };
+
+                let checkbox = show_checkbox.then(|| {
+                    let sel = format!("version-runtime-{}", v.agent_id);
+                    let aid = v.agent_id.clone();
+                    let target = updates_entity.clone();
+                    Checkbox::new(SharedString::from(format!("version-runtime-{}", v.agent_id)))
+                        .debug_selector(move || sel.clone())
+                        .checked(v.runtime == AgentRuntime::System)
+                        .disabled(!connected || saving_runtime)
+                        .label(t!("Use the one installed on this computer"))
+                        .on_change(move |checked: &bool, _, cx| {
+                            let next = if *checked { AgentRuntime::System } else { AgentRuntime::Baton };
+                            target.update(cx, |au, cx| au.set_runtime(&aid, next, cx));
+                        })
+                });
+                let err_sel = format!("version-error-{}", v.agent_id);
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .mb(px(6.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.surface)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().text_color(t.text).truncate().child(v.name.clone()))
+                                    .child(div().text_size(text(12.5)).text_color(t.muted).truncate().child(summary)),
+                            )
+                            .children(right),
+                    )
+                    .children(old_running.then(|| {
+                        settings::note(
+                            t!("The running agent keeps using the old version until it is stopped or Baton restarts."),
+                            cx,
+                        )
+                    }))
+                    .children(checkbox)
+                    .children(error.map(|msg| {
+                        div()
+                            .debug_selector(move || err_sel.clone())
+                            .text_size(text(12.5))
+                            .text_color(t.danger)
+                            .child(msg)
+                    }))
+            })
+            .collect();
+
         Some(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
-                .child(settings::heading(t!("Claude Code executable"), cx))
-                .child(
-                    Checkbox::new("agents-claude-cli")
-                        .debug_selector(|| "agents-claude-cli".into())
-                        .checked(self.cli_enabled)
-                        .disabled(self.api.is_none() || self.cli_save_task.is_some())
-                        .label(t!("Use the installed Claude Code (follows its updates)"))
-                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                            this.toggle_system_cli(*checked, cx);
-                        })),
-                )
-                .child(div().text_size(text(12.5)).text_color(t.muted).truncate().child(summary))
-                .child(settings::note(t!("Restart Baton to apply a change."), cx))
-                .children(self.cli_error.clone().map(|msg| {
+                .child(header)
+                .child(div().flex().flex_col().children(rows))
+                .children(check_error.map(|msg| {
                     div()
-                        .debug_selector(|| "agents-cli-error".into())
+                        .debug_selector(|| "agents-check-error".into())
+                        .mt(px(4.))
                         .text_size(text(12.5))
                         .text_color(t.danger)
                         .child(msg)
-                })),
-        )
-    }
-
-    fn adapter_section(&self, installed: &[AgentInfo], t: &Tokens, cx: &mut Context<Self>) -> Option<Div> {
-        let pinned: Vec<(&AgentInfo, &(String, String))> = installed
-            .iter()
-            .filter_map(|a| Some((a, self.adapter_pins.get(&a.id)?)))
-            .collect();
-        if pinned.is_empty() {
-            return None;
-        }
-        let rows = pinned.into_iter().map(|(agent, (pkg, version))| {
-            let row = self.adapter_rows.get(&agent.id);
-            let busy = row.is_some_and(|r| r.busy);
-            let check = row.and_then(|r| r.check.as_ref());
-            let updated = row.is_some_and(|r| r.updated);
-            let error = row.and_then(|r| r.error.clone());
-            let check_label = if busy && check.is_none() { t!("Checking…") } else { t!("Check for updates") };
-            let (check_aid, update_aid) = (agent.id.clone(), agent.id.clone());
-            let (check_sel, update_sel) = (format!("adapter-check-{}", agent.id), format!("adapter-update-{}", agent.id));
-            let update_btn = check.filter(|c| c.newer).map(|_| {
-                Button::new(SharedString::from(format!("adapter-update-{}", agent.id)))
-                    .debug_selector(move || update_sel.clone())
-                    .primary()
-                    .small()
-                    .label(t!("Update"))
-                    .disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| this.update_adapter(update_aid.clone(), cx)))
-            });
-            let updated_note = updated.then(|| {
-                let sel = format!("adapter-updated-{}", agent.id);
-                settings::note(baton_i18n::text(ADAPTER_UPDATED_TEXT), cx).debug_selector(move || sel.clone())
-            });
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .mb(px(8.))
-                .child(div().text_size(text(12.5)).truncate().child(format!("{} · {pkg} {version}", agent.name)))
+                }))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            Button::new(SharedString::from(format!("adapter-check-{}", agent.id)))
-                                .debug_selector(move || check_sel.clone())
-                                .small()
-                                .label(check_label)
-                                .loading(busy && check.is_none())
-                                .disabled(busy)
-                                .on_click(cx.listener(move |this, _, _, cx| this.check_adapter(check_aid.clone(), cx))),
-                        )
-                        .children(check.map(|c| div().text_size(text(12.5)).text_color(t.muted).child(adapter_status_text(c))))
-                        .children(update_btn),
-                )
-                .children(updated_note)
-                .children(error.map(|msg| div().text_size(text(12.5)).text_color(t.danger).child(msg)))
-        });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .child(settings::heading(t!("Adapter package"), cx))
-                .children(rows)
-                .child(settings::note(t!("A new version is downloaded the first time it runs, which can take a moment."), cx)),
+                    settings::note(
+                        t!("Changes apply the next time the agent starts. Idle agents are stopped right away; busy ones keep running until stopped or Baton restarts."),
+                        cx,
+                    )
+                    .mt(px(4.)),
+                ),
         )
     }
 
@@ -724,14 +671,16 @@ impl Render for AgentsPanel {
             (state.agents.clone(), state.status.clone())
         };
         let installed: Vec<AgentInfo> = agents.iter().filter(|a| a.installed).cloned().collect();
+        let versions = self.versions_section(&t, cx);
+        let has_versions = versions.is_some();
         div()
             .flex()
             .flex_col()
             .pb(px(4.))
-            .child(self.install_section(&agents, &t, cx))
+            // First: here is what an update notice leads to.
+            .children(versions)
+            .child(self.install_section(&agents, &t, cx).when(has_versions, |d| d.mt(px(18.))))
             .child(self.running_section(&installed, &status_map, &t, cx))
-            .children(self.claude_cli_section(&t, cx))
-            .children(self.adapter_section(&installed, &t, cx))
             .child(self.config_section(&t, cx))
     }
 }
@@ -740,12 +689,14 @@ impl Render for AgentsPanel {
 mod tests {
     use std::{cell::RefCell, prelude::v1::test};
 
+    use baton_bridge::{AgentRuntime, AgentUpdate, AgentVersion, SystemAgent, UpdateOutcome};
     use baton_model::Action;
     use gpui_component::{Root, WindowExt as _};
     use serde_json::json;
 
     use super::*;
     use crate::{
+        agent_updates::AgentUpdatesApi,
         shell_saved::Saved,
         store::tests::{FakeApi, Later, fake, open as open_store},
     };
@@ -758,11 +709,6 @@ mod tests {
         refreshes: RefCell<Vec<Later<Result<(), String>>>>,
         installs: Calls<String, ()>,
         stops: Calls<String, ()>,
-        cli_infos: RefCell<Vec<Later<Result<AgentCliInfo, String>>>>,
-        cli_sets: Calls<(String, bool), ()>,
-        adapter_infos: Calls<String, Option<(String, String)>>,
-        adapter_checks: Calls<String, AdapterCheck>,
-        adapter_updates: Calls<(String, String), ()>,
     }
 
     impl FakeAgentsApi {
@@ -772,11 +718,6 @@ mod tests {
                 refreshes: Default::default(),
                 installs: Default::default(),
                 stops: Default::default(),
-                cli_infos: Default::default(),
-                cli_sets: Default::default(),
-                adapter_infos: Default::default(),
-                adapter_checks: Default::default(),
-                adapter_updates: Default::default(),
             }
         }
     }
@@ -800,29 +741,43 @@ mod tests {
         fn config_path(&self) -> String {
             self.config.clone()
         }
-        fn agent_cli_info(&self, _: String) -> Reply<Result<AgentCliInfo, String>> {
+    }
+
+    type Replies<T> = RefCell<Vec<Later<Result<T, String>>>>;
+
+    #[derive(Default)]
+    struct FakeUpdatesApi {
+        versions: Replies<Vec<AgentVersion>>,
+        checks: Replies<Vec<AgentUpdate>>,
+        updates: Calls<(String, String), UpdateOutcome>,
+        runtimes: Calls<(String, AgentRuntime), ()>,
+        installs: Calls<String, ()>,
+    }
+
+    impl AgentUpdatesApi for FakeUpdatesApi {
+        fn versions(&self) -> Reply<Result<Vec<AgentVersion>, String>> {
             let r = Later::new();
-            self.cli_infos.borrow_mut().push(r.clone());
+            self.versions.borrow_mut().push(r.clone());
             Box::pin(r)
         }
-        fn set_agent_use_system_cli(&self, agent_id: String, enabled: bool) -> Reply<Result<(), String>> {
+        fn check(&self) -> Reply<Result<Vec<AgentUpdate>, String>> {
             let r = Later::new();
-            self.cli_sets.borrow_mut().push(((agent_id, enabled), r.clone()));
+            self.checks.borrow_mut().push(r.clone());
             Box::pin(r)
         }
-        fn adapter_info(&self, agent_id: String) -> Reply<Result<Option<(String, String)>, String>> {
+        fn update(&self, agent_id: String, version: String) -> Reply<Result<UpdateOutcome, String>> {
             let r = Later::new();
-            self.adapter_infos.borrow_mut().push((agent_id, r.clone()));
+            self.updates.borrow_mut().push(((agent_id, version), r.clone()));
             Box::pin(r)
         }
-        fn adapter_check(&self, agent_id: String) -> Reply<Result<AdapterCheck, String>> {
+        fn set_runtime(&self, agent_id: String, runtime: AgentRuntime) -> Reply<Result<(), String>> {
             let r = Later::new();
-            self.adapter_checks.borrow_mut().push((agent_id, r.clone()));
+            self.runtimes.borrow_mut().push(((agent_id, runtime), r.clone()));
             Box::pin(r)
         }
-        fn adapter_update(&self, agent_id: String, version: String) -> Reply<Result<(), String>> {
+        fn install(&self, agent_id: String) -> Reply<Result<(), String>> {
             let r = Later::new();
-            self.adapter_updates.borrow_mut().push(((agent_id, version), r.clone()));
+            self.installs.borrow_mut().push((agent_id, r.clone()));
             Box::pin(r)
         }
     }
@@ -835,17 +790,30 @@ mod tests {
 
     fn setup(
         cx: &mut TestAppContext,
-    ) -> (Rc<FakeApi>, Rc<FakeAgentsApi>, Entity<Frame>, &mut VisualTestContext) {
+    ) -> (Rc<FakeApi>, Rc<FakeAgentsApi>, Rc<FakeUpdatesApi>, Entity<Frame>, &mut VisualTestContext) {
         cx.update(gpui_component::init);
         let store_api = fake();
         *store_api.agents.borrow_mut() = vec![
-            serde_json::from_value(json!({ "id": "claude", "name": "Claude Code", "installed": true, "running": true }))
-                .unwrap(),
+            serde_json::from_value(json!({
+                "id": "claude",
+                "name": "Claude Code",
+                "installed": true,
+                "running": true,
+                "install": { "url": "https://nodejs.org", "note": "", "missing": [], "managed": true }
+            }))
+            .unwrap(),
             serde_json::from_value(json!({
                 "id": "dsh",
-                "name": "DeepSeek",
+                "name": "DeepSeek (dsh)",
                 "installed": false,
-                "install": { "command": "npm i -g dsh", "url": "https://example.com/dsh", "note": "", "missing": [] }
+                "install": { "command": "npm i -g @deepseek-ai/dsh", "url": "https://example.com/dsh", "note": "", "missing": [], "managed": true }
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({
+                "id": "antigravity",
+                "name": "Antigravity",
+                "installed": false,
+                "install": { "command": "curl -fsSL https://example.com/install.sh | bash", "url": "https://example.com/agy", "note": "", "missing": [], "managed": false }
             }))
             .unwrap(),
         ];
@@ -854,6 +822,8 @@ mod tests {
             s.apply(Action::AgentStatus { agent_id: "claude".into(), status: AgentStatus::Ready, message: None }, cx);
         });
         let frame = cx.new(|cx| Frame::new(store, Saved::default(), None, cx));
+        let updates_api = Rc::new(FakeUpdatesApi::default());
+        frame.read_with(cx, |f, _| f.agent_updates.clone()).update(cx, |au, cx| au.connect(updates_api.clone(), cx));
         let api = Rc::new(FakeAgentsApi::new());
         let (panel_frame, panel_api) = (frame.clone(), api.clone());
         let (_, cx) = cx.add_window_view(|window, cx| Root::new(cx.new(|_| Empty), window, cx));
@@ -862,70 +832,143 @@ mod tests {
             window.open_dialog(cx, move |dialog, _, _| dialog.w(px(640.)).title("Settings").child(panel.clone()));
         });
         cx.run_until_parked();
-        (store_api, api, frame, cx)
+        (store_api, api, updates_api, frame, cx)
     }
 
     #[test]
-    fn pure_helpers_match_react() {
+    fn pure_helpers_format_status_and_versions() {
         assert_eq!(status_label(AgentStatus::Ready), "Connected");
         assert_eq!(status_label(AgentStatus::Starting), "Starting");
         assert_eq!(status_label(AgentStatus::Error), "Error");
-        let check = |latest: Option<&str>, newer| AdapterCheck {
-            package: "pkg".into(),
-            current: "1.0.0".into(),
-            latest: latest.map(Into::into),
-            newer,
-        };
-        assert_eq!(adapter_status_text(&check(None, false)), "Couldn't check");
-        assert_eq!(adapter_status_text(&check(Some("1.2.0"), true)), "Version 1.2.0 is available");
-        assert_eq!(adapter_status_text(&check(Some("1.0.0"), false)), "Up to date");
 
-        let info = AgentCliInfo {
-            path: Some("/usr/bin/claude".into()),
-            version: Some("2.0.0".into()),
-            using_system: true,
-            use_system_cli: true,
+        let baton_claude = AgentVersion {
+            agent_id: "claude".into(),
+            name: "Claude Code".into(),
+            runtime: AgentRuntime::Baton,
+            version: Some("0.120.1".into()),
+            system: None,
+            tested: "0.120.1".into(),
         };
-        assert_eq!(cli_summary_text(&info, false), "Installed Claude Code 2.0.0 · /usr/bin/claude");
-        assert_eq!(cli_summary_text(&info, true), "Using the version included with Baton");
+        assert_eq!(version_summary(&baton_claude), "Baton's copy · 0.120.1");
+
+        let system_claude = AgentVersion {
+            runtime: AgentRuntime::System,
+            system: Some(SystemAgent { path: "/usr/local/bin/claude".into(), version: Some("2.1.0".into()) }),
+            ..baton_claude.clone()
+        };
+        assert_eq!(
+            version_summary(&system_claude),
+            "Adapter 0.120.1 · Installed on this computer · 2.1.0 · /usr/local/bin/claude"
+        );
+
+        let system_dsh = AgentVersion {
+            agent_id: "dsh".into(),
+            name: "DeepSeek (dsh)".into(),
+            runtime: AgentRuntime::System,
+            version: Some("0.2.1".into()),
+            system: Some(SystemAgent { path: "/usr/local/bin/dsh".into(), version: Some("0.2.0".into()) }),
+            tested: "0.2.1".into(),
+        };
+        assert_eq!(version_summary(&system_dsh), "Installed on this computer · 0.2.0 · /usr/local/bin/dsh");
     }
 
     #[gpui::test]
-    fn refresh_install_stop_cli_adapter_and_copy(cx: &mut TestAppContext) {
-        let (store_api, api, frame, cx) = setup(cx);
+    fn managed_install_unmanaged_install_versions_runtime_and_copy(cx: &mut TestAppContext) {
+        let (store_api, api, updates_api, frame, cx) = setup(cx);
 
-        // Initial adapter and CLI info resolve.
-        api.cli_infos.borrow()[0].give(Ok(AgentCliInfo {
-            path: Some("/usr/local/bin/claude".into()),
-            version: Some("2.1.0".into()),
-            using_system: true,
-            use_system_cli: true,
-        }));
-        api.adapter_infos.borrow()[0].1.give(Ok(Some(("@zed-industries/claude-code-acp".into(), "1.0.0".into()))));
+        // Initial versions load: claude has Baton + system copy; dsh not installed yet.
+        updates_api.versions.borrow()[0].give(Ok(vec![
+            AgentVersion {
+                agent_id: "claude".into(),
+                name: "Claude Code".into(),
+                runtime: AgentRuntime::Baton,
+                version: Some("0.120.1".into()),
+                system: Some(SystemAgent { path: "/usr/local/bin/claude".into(), version: Some("2.1.0".into()) }),
+                tested: "0.120.1".into(),
+            },
+            AgentVersion {
+                agent_id: "dsh".into(),
+                name: "DeepSeek (dsh)".into(),
+                runtime: AgentRuntime::Baton,
+                version: None,
+                system: None,
+                tested: "0.2.1".into(),
+            },
+        ]));
         cx.run_until_parked();
 
-        assert!(cx.debug_bounds("agents-claude-cli").is_some());
-        assert!(cx.debug_bounds("adapter-check-claude").is_some());
+        assert!(cx.debug_bounds("version-runtime-claude").is_some());
+        assert!(cx.debug_bounds("version-runtime-dsh").is_none(), "not installed so no row");
         assert!(cx.debug_bounds("agents-install-dsh").is_some());
+        assert!(cx.debug_bounds("agents-install-antigravity").is_some());
         assert!(cx.debug_bounds("agents-stop-claude").is_some());
 
-        // Install missing agent.
+        // In-place install of managed agent (dsh) uses AgentUpdatesApi, not terminal install_agent.
         click("agents-install-dsh", cx);
         click("agents-install-dsh", cx);
-        assert_eq!(api.installs.borrow().len(), 1, "one terminal, however often it is clicked");
-        assert_eq!(api.installs.borrow()[0].0, "dsh");
-        api.installs.borrow()[0].1.give(Ok(()));
+        assert_eq!(updates_api.installs.borrow().len(), 1);
+        assert_eq!(updates_api.installs.borrow()[0].0, "dsh");
+        assert_eq!(api.installs.borrow().len(), 0);
+        // Error shows below the row.
+        updates_api.installs.borrow()[0].1.give(Err("npm failed".into()));
         cx.run_until_parked();
+        assert!(cx.debug_bounds("agents-install-error-dsh").is_some());
 
-        // Refresh reloads agents into store.
-        click("agents-refresh", cx);
-        assert_eq!(api.refreshes.borrow().len(), 1);
+        // Retry succeeds -> reloads agents & versions.
+        click("agents-install-dsh", cx);
+        assert_eq!(updates_api.installs.borrow().len(), 2);
         store_api.agents.borrow_mut()[1].installed = true;
-        api.refreshes.borrow()[0].give(Ok(()));
+        updates_api.installs.borrow()[1].1.give(Ok(()));
         cx.run_until_parked();
         let store = frame.read_with(cx, |f, _| f.store.clone());
         assert!(store.read_with(cx, |s, _| s.state.agents[1].installed));
         assert!(cx.debug_bounds("agents-install-dsh").is_none());
+
+        // Unmanaged agent (Antigravity) still uses terminal AgentsApi::install_agent.
+        click("agents-install-antigravity", cx);
+        click("agents-install-antigravity", cx);
+        assert_eq!(api.installs.borrow().len(), 1, "one terminal, however often it is clicked");
+        assert_eq!(api.installs.borrow()[0].0, "antigravity");
+        api.installs.borrow()[0].1.give(Ok(()));
+        cx.run_until_parked();
+
+        // Runtime checkbox toggles to System; error reverts it and shows the error.
+        let au = frame.read_with(cx, |f, _| f.agent_updates.clone());
+        click("version-runtime-claude", cx);
+        assert_eq!(updates_api.runtimes.borrow().len(), 1);
+        assert_eq!(updates_api.runtimes.borrow()[0].0, ("claude".into(), AgentRuntime::System));
+        assert_eq!(au.read_with(cx, |au, _| au.versions()[0].runtime), AgentRuntime::System);
+        updates_api.runtimes.borrow()[0].1.give(Err("could not save".into()));
+        cx.run_until_parked();
+        assert_eq!(au.read_with(cx, |au, _| au.versions()[0].runtime), AgentRuntime::Baton, "reverted on error");
+        assert!(cx.debug_bounds("version-error-claude").is_some());
+
+        // Runtime checkbox succeeds when retried.
+        click("version-runtime-claude", cx);
+        assert_eq!(updates_api.runtimes.borrow().len(), 2);
+        updates_api.runtimes.borrow()[1].1.give(Ok(()));
+        cx.run_until_parked();
+        assert_eq!(au.read_with(cx, |au, _| au.versions()[0].runtime), AgentRuntime::System);
+        assert!(cx.debug_bounds("version-error-claude").is_none());
+
+        // Check for updates -> newer -> Update to {latest} button -> Up to date after update.
+        click("agents-check-updates", cx);
+        updates_api.checks.borrow()[0].give(Ok(vec![AgentUpdate {
+            agent_id: "claude".into(),
+            name: "Claude Code".into(),
+            current: "0.120.1".into(),
+            latest: Some("0.121.0".into()),
+            newer: true,
+        }]));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("version-update-claude").is_some());
+
+        click("version-update-claude", cx);
+        assert_eq!(updates_api.updates.borrow()[0].0, ("claude".into(), "0.121.0".into()));
+        updates_api.updates.borrow()[0].1.give(Ok(UpdateOutcome { old_still_running: false }));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("version-update-claude").is_none());
+        assert!(cx.debug_bounds("version-up-to-date-claude").is_some());
 
         // Stop running agent.
         click("agents-stop-claude", cx);
@@ -933,44 +976,18 @@ mod tests {
         api.stops.borrow()[0].1.give(Ok(()));
         cx.run_until_parked();
 
-        // Toggle Claude CLI setting; error reverts and displays error message.
-        click("agents-claude-cli", cx);
-        assert_eq!(api.cli_sets.borrow().len(), 1);
-        assert!(!api.cli_sets.borrow()[0].0.1);
-        api.cli_sets.borrow()[0].1.give(Err("저장할 수 없어요".into()));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("agents-cli-error").is_some());
-
-        // Adapter check -> newer -> update -> restart hint shown.
-        click("adapter-check-claude", cx);
-        api.adapter_checks.borrow()[0].1.give(Ok(AdapterCheck {
-            package: "@zed-industries/claude-code-acp".into(),
-            current: "1.0.0".into(),
-            latest: Some("1.2.0".into()),
-            newer: true,
-        }));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("adapter-update-claude").is_some());
-
-        click("adapter-update-claude", cx);
-        assert_eq!(api.adapter_updates.borrow()[0].0.1, "1.2.0");
-        api.adapter_updates.borrow()[0].1.give(Ok(()));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("adapter-updated-claude").is_some());
-        assert!(cx.debug_bounds("adapter-update-claude").is_none());
-
         // Copy config path.
         click("agents-copy-path", cx);
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("/tmp/test/agents.json"));
 
-        // The app's list is read again also when the settings were closed meanwhile.
+        // Refresh reloads agents even if settings were closed meanwhile.
         click("agents-refresh", cx);
         cx.update(|window, cx| window.close_dialog(cx));
         cx.run_until_parked();
-        store_api.agents.borrow_mut()[1].name = "새 이름".into();
-        api.refreshes.borrow()[1].give(Ok(()));
+        store_api.agents.borrow_mut()[1].name = "Updated name".into();
+        api.refreshes.borrow()[0].give(Ok(()));
         cx.run_until_parked();
-        assert_eq!(store.read_with(cx, |s, _| s.state.agents[1].name.clone()), "새 이름");
+        assert_eq!(store.read_with(cx, |s, _| s.state.agents[1].name.clone()), "Updated name");
     }
 }
