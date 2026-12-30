@@ -27,10 +27,13 @@ use crate::ext_ask::{Answer, Ask, Asker, Question};
 use crate::ext_http::Http;
 use crate::ext_ipc::Apps;
 use crate::ext_net::{Net, Origins};
+use crate::ext_picked::Picked;
+use crate::ext_save::{self, Saves};
 use crate::ext_secrets::{self, Owner, Secrets};
 use crate::ext_server::Servers;
 use crate::ext_settings::{self, Settings};
 use crate::ext_socket::Sockets;
+use crate::ext_sqlite::Sqlites;
 use crate::ext_storage::StorageManager;
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -685,6 +688,10 @@ struct ExtEntry {
     fetches: Vec<Fetch>,
     /// Closed with the entry.
     sockets: Sockets,
+    /// Temporary files removed with the entry.
+    saves: Saves,
+    /// Closed with the entry too.
+    sqlites: Sqlites,
     /// Closed with the entry too.
     servers: Servers,
     /// Requests to them that came while it was starting.
@@ -805,11 +812,14 @@ impl Manager {
         let run_id = self.next_run_id;
         self.next_run_id += 1;
         let owner = Arc::new(Owner { ext: ext.clone(), source });
+        let picked = Picked::new(self.core.data_dir(), &ext, &owner.source);
         let asker = Asker { ext: ext.clone(), run_id, host_tx: self.host_tx.clone() };
+        let saves = Saves::new(asker.clone());
         let socket_origins = Origins::of_sockets(&allowed.socket, origins.clone()).saved_for(&owner.source);
-        let sockets = Sockets::new(self.net.clone(), socket_origins, Apps::new(allowed.ipc.clone()), asker);
+        let sockets = Sockets::new(self.net.clone(), socket_origins, Apps::new(allowed.ipc.clone()), asker.clone());
         let origins = Arc::new(Origins::new(allowed.http.clone(), origins).saved_for(&owner.source));
         let access = Arc::new(Access::new(allowed));
+        let sqlites = Sqlites::new(access.clone(), picked, asker);
         let (host_tx, to) = (self.host_tx.clone(), ext.clone());
         let servers = Servers::new(access.clone(), move |data| {
             let _ = host_tx.send(HostMsg::ServerRequest { proc_epoch, ext: to.clone(), run_id, data });
@@ -826,6 +836,8 @@ impl Manager {
                 origins,
                 fetches: Vec::new(),
                 sockets,
+                saves,
+                sqlites,
                 servers,
                 requests_waiting: Vec::new(),
                 files_told: None,
@@ -1164,6 +1176,11 @@ impl Manager {
                     return;
                 }
 
+                if ext_save::is_save_method(&method) {
+                    self.start_save(host_id, ext, &method, &params);
+                    return;
+                }
+
                 if ext_access::permission_of(&method).is_some() {
                     if let Err(error) = self.start_access(host_id, &ext, method, params) {
                         self.answer(host_id, Err(error));
@@ -1199,6 +1216,11 @@ impl Manager {
 
                 if method.starts_with("socket.") || method == "ipc.connect" {
                     self.start_socket(host_id, ext, &method, &params);
+                    return;
+                }
+
+                if method.starts_with("sqlite.") {
+                    self.start_sqlite(host_id, ext, &method, &params);
                     return;
                 }
 
@@ -1301,6 +1323,25 @@ impl Manager {
         }
         let (proc_epoch, run_id, host_tx) = (entry.proc_epoch, entry.run_id, self.host_tx.clone());
         entry.sockets.request(method, params, move |result| {
+            let _ = host_tx.send(HostMsg::StorageDone { proc_epoch, ext, run_id, host_id, result });
+        });
+    }
+
+    /// Passes a save-as request on to the extension's open saves; needs no permission.
+    fn start_save(&mut self, host_id: u64, ext: String, method: &str, params: &Value) {
+        let Some(entry) = self.extensions.get_mut(&ext) else { return };
+        let (proc_epoch, run_id, host_tx) = (entry.proc_epoch, entry.run_id, self.host_tx.clone());
+        entry.saves.request(method, params, move |result| {
+            let _ = host_tx.send(HostMsg::StorageDone { proc_epoch, ext, run_id, host_id, result });
+        });
+    }
+
+    /// Passes a request on to the SQLite databases of the extension, which check what may be opened.
+    fn start_sqlite(&mut self, host_id: u64, ext: String, method: &str, params: &Value) {
+        let Some(entry) = self.extensions.get_mut(&ext) else { return };
+        let (proc_epoch, run_id, folder, host_tx) =
+            (entry.proc_epoch, entry.run_id, entry.folder.clone(), self.host_tx.clone());
+        entry.sqlites.request(folder.as_deref(), method, params, move |result| {
             let _ = host_tx.send(HostMsg::StorageDone { proc_epoch, ext, run_id, host_id, result });
         });
     }
@@ -1821,7 +1862,7 @@ mod tests {
 
         // Call reply from a wrong process epoch is ignored; right epoch delivers.
         let (call_tx, mut call_rx) = oneshot::channel();
-        mgr.handle_call("demo".into(), Call::Command { command: "c".into(), args: json!(null), values: Default::default(), selections: Default::default() }, call_tx);
+        mgr.handle_call("demo".into(), Call::Command { command: "c".into(), args: json!(null), values: Default::default(), selections: Default::default(), edit: None }, call_tx);
         let ToHost::Call { id: call_id, .. } = read_sent(&mut out_rx) else { panic!("expected Call") };
         mgr.handle_host_line(999, ToApp::Reply { id: call_id, result: Ok(json!("spoofed")) });
         assert!(call_rx.try_recv().is_err());
@@ -1911,7 +1952,7 @@ mod tests {
         start_rx.await.unwrap().unwrap();
 
         let (call_tx, call_rx) = oneshot::channel();
-        mgr.handle_call("ok".into(), Call::Command { command: "hang".into(), args: json!(null), values: Default::default(), selections: Default::default() }, call_tx);
+        mgr.handle_call("ok".into(), Call::Command { command: "hang".into(), args: json!(null), values: Default::default(), selections: Default::default(), edit: None }, call_tx);
         let _ = read_sent(&mut out_rx);
         let (view_tx, view_rx) = oneshot::channel();
         mgr.handle_call("ok".into(), Call::View { view: "v".into(), key: String::new(), params: json!(null) }, view_tx);
@@ -2577,6 +2618,49 @@ mod tests {
             while let Ok(event) = events_rx.try_recv() {
                 assert!(!matches!(event, ExtEvent::Servers { .. }), "{end}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn sqlites_need_permission_and_end_with_the_run() {
+        let tmp = TempDir::new("sqlites");
+        let (mut mgr, _events_rx, mut host_rx) = manager(&tmp);
+        let folder = tmp.0.to_string_lossy().into_owned();
+        let (process, mut sent) = make_fake_process(2);
+        mgr.process = Some(process);
+
+        // Without files.read, no file of the folder can be opened.
+        mgr.handle_start("none".into(), loaded(json!({})), Some(folder.clone()), oneshot::channel().0);
+        read_sent(&mut sent);
+        mgr.handle_host_line(2, request(1, "none", "sqlite.open", json!({ "id": 1, "path": "a.db" })));
+        let Some(HostMsg::StorageDone { result: Err(error), .. }) = host_rx.recv().await else { panic!() };
+        assert!(error.contains("files.read"), "{error}");
+
+        // However the run ends, any running query is interrupted immediately and closed.
+        let allowed = json!({ "files.read": ["**"], "files.write": ["**"] });
+        let endless = "WITH RECURSIVE r(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM r) SELECT max(x) FROM r";
+        for end in ["stop", "restart", "stopped", "died", "shutdown"] {
+            let (process, mut sent) = make_fake_process(2);
+            mgr.process = Some(process);
+            mgr.handle_start("demo".into(), loaded(allowed.clone()), Some(folder.clone()), oneshot::channel().0);
+            read_sent(&mut sent);
+            mgr.handle_host_line(2, request(1, "demo", "sqlite.open", json!({ "id": 1, "path": "a.db", "write": true, "create": true })));
+            let Some(HostMsg::StorageDone { proc_epoch, ext, run_id, host_id, result }) = host_rx.recv().await else { panic!("{end}") };
+            mgr.handle_storage_done(proc_epoch, ext, run_id, host_id, result);
+            assert!(matches!(read_sent(&mut sent), ToHost::Reply { id: 1, result: Ok(Value::Null) }), "{end}");
+
+            mgr.handle_host_line(2, request(2, "demo", "sqlite.query", json!({ "id": 1, "req": 1, "sql": endless })));
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            match end {
+                "stop" => mgr.handle_stop("demo"),
+                "restart" => mgr.handle_start("demo".into(), loaded(allowed.clone()), Some(folder.clone()), oneshot::channel().0),
+                "stopped" => mgr.handle_host_line(2, ToApp::Stopped { ext: "demo".into(), error: "x".into() }),
+                "died" => mgr.handle_process_closed(2),
+                _ => mgr.shutdown().await,
+            }
+            let msg = tokio::time::timeout(Duration::from_secs(5), host_rx.recv()).await.expect(end);
+            let Some(HostMsg::StorageDone { run_id: of, result: Err(_), .. }) = msg else { panic!("{end}") };
+            assert_eq!(of, run_id);
         }
     }
 }

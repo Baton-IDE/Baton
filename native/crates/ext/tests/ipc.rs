@@ -212,7 +212,7 @@ fn done(host: &mut Host, method: &str) -> Value {
 
 fn choose(host: &mut Host, id: u64, on: bool) {
     let values = serde_json::from_value(json!({ "share": on, "showFile": on })).unwrap();
-    let call = Call::Command { command: "choose".into(), args: Value::Null, values, selections: Default::default() };
+    let call = Call::Command { command: "choose".into(), args: Value::Null, values, selections: Default::default(), edit: None };
     host.send(&ToHost::Call { id, ext: "web".into(), call });
     assert_eq!(done(host, "storage.set")["value"], on);
     assert_eq!(done(host, "storage.set")["value"], on);

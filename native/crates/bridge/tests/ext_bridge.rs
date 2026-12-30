@@ -50,10 +50,121 @@ fn main() {
         test_completion_and_closed_tabs().await;
         test_windows_are_apart_but_share_what_is_saved().await;
         test_windows_share_the_key_the_passwords_and_the_origins().await;
+        test_save_as_end_to_end().await;
+        test_sqlite_end_to_end().await;
     });
 
     let _ = std::fs::remove_file(pid_file_path());
     println!("ext_bridge integration tests: all passed");
+}
+
+async fn test_save_as_end_to_end() {
+    let tmp = TempDir::new("save-as");
+    let dirs = tmp.dirs();
+    let out_dir = tmp.0.join("exports");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let csv_path = out_dir.join("chosen.csv");
+    let abort_path = out_dir.join("keep.csv");
+    std::fs::write(&abort_path, "old-content").unwrap();
+
+    // No permissions in manifest: saveAs requires none.
+    let script = r#"
+        baton.commands.on("export", async () => {
+            const canceled = await baton.files.saveAs({ name: "skip.csv" });
+            const file = await baton.files.saveAs({ name: "report.csv" });
+            if (!file) return { canceled };
+            await file.write("id,label\n");
+            await file.write("가".repeat(400_000)); // > 1 MB UTF-8 text
+            await file.write(new Uint8Array([10, 49, 44, 111, 107, 10]));
+            await file.close();
+            return { canceled, name: file.name, closed: file.closed };
+        });
+        baton.commands.on("abortExport", async () => {
+            const file = await baton.files.saveAs({ name: "keep.csv" });
+            await file.write("should-vanish");
+            await file.abort();
+            await file.abort();
+            return { closed: file.closed };
+        });
+        baton.commands.on("leaveOpen", async () => {
+            const file = await baton.files.saveAs({ name: "keep.csv" });
+            await file.write("unfinished");
+            return { name: file.name };
+        });
+    "#;
+    install_code_ext(&dirs.data, "saver", script);
+
+    let (backend, _events) = Backend::start(dirs, "0.3.7").unwrap();
+    let (ext, rx) = backend.extensions();
+    ext.start("saver".into(), "main.js".into(), None).await.unwrap();
+    assert_eq!(recv_event(&rx).await, ExtEvent::Started { ext: "saver".into() });
+
+    let cmd = |name: &str| Call::Command {
+        command: name.into(),
+        args: json!(null),
+        values: Default::default(),
+        selections: Default::default(), edit: None
+    };
+
+    // 1. Cancel + multi-chunk (>1 MB text + binary) save.
+    let call_fut = ext.call("saver", cmd("export"));
+    let (ext_c, rx_c, csv_c) = (ext.clone(), rx.clone(), csv_path.clone());
+    let responder = tokio::spawn(async move {
+        let ExtEvent::Ask { id, ask: Ask::SaveFile { name }, .. } = recv_event(&rx_c).await else { panic!("expected Ask::SaveFile") };
+        assert_eq!(name, "skip.csv");
+        ext_c.answer(id, Answer::Deny);
+
+        let ExtEvent::Ask { id, ask: Ask::SaveFile { name }, .. } = recv_event(&rx_c).await else { panic!("expected Ask::SaveFile") };
+        assert_eq!(name, "report.csv");
+        ext_c.answer(id, Answer::Path(csv_c));
+    });
+    let res = call_fut.await.unwrap();
+    responder.await.unwrap();
+    assert_eq!(res, json!({ "canceled": null, "name": "chosen.csv", "closed": true }));
+    let expected = format!("id,label\n{}\n1,ok\n", "가".repeat(400_000));
+    assert_eq!(std::fs::read_to_string(&csv_path).unwrap(), expected);
+
+    // 2. Abort keeps existing file and leaves no temp files.
+    let call_fut = ext.call("saver", cmd("abortExport"));
+    let (ext_c, rx_c, abort_c) = (ext.clone(), rx.clone(), abort_path.clone());
+    let responder = tokio::spawn(async move {
+        let ExtEvent::Ask { id, ask: Ask::SaveFile { .. }, .. } = recv_event(&rx_c).await else { panic!() };
+        ext_c.answer(id, Answer::Path(abort_c));
+    });
+    assert_eq!(call_fut.await.unwrap(), json!({ "closed": true }));
+    responder.await.unwrap();
+    assert_eq!(std::fs::read_to_string(&abort_path).unwrap(), "old-content");
+
+    // 3. Stopping the extension while a save is open removes its temp file.
+    let call_fut = ext.call("saver", cmd("leaveOpen"));
+    let (ext_c, rx_c, abort_c) = (ext.clone(), rx.clone(), abort_path.clone());
+    let responder = tokio::spawn(async move {
+        let ExtEvent::Ask { id, ask: Ask::SaveFile { .. }, .. } = recv_event(&rx_c).await else { panic!() };
+        ext_c.answer(id, Answer::Path(abort_c));
+    });
+    call_fut.await.unwrap();
+    responder.await.unwrap();
+    ext.stop("saver");
+
+    for _ in 0..100 {
+        let has_tmp = std::fs::read_dir(&out_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().starts_with(".baton-tmp-"));
+        if !has_tmp {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let leftovers: Vec<_> = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".baton-tmp-"))
+        .collect();
+    assert!(leftovers.is_empty(), "leftover temp files after stop: {leftovers:?}");
+    assert_eq!(std::fs::read_to_string(&abort_path).unwrap(), "old-content");
+
+    backend.shutdown();
 }
 
 struct TempDir(PathBuf);
@@ -163,7 +274,7 @@ async fn test_files_and_events_with_permission() {
 
     let (ext, _rx) = backend.extensions();
     ext.start("perm".into(), "main.js".into(), Some(folder.to_string_lossy().into_owned())).await.unwrap();
-    let command = |name: &str| Call::Command { command: name.into(), args: json!(null), values: Default::default(), selections: Default::default() };
+    let command = |name: &str| Call::Command { command: name.into(), args: json!(null), values: Default::default(), selections: Default::default(), edit: None };
     let got = ext.call("perm", command("files")).await.unwrap();
     assert_eq!((&got["count"], &got["same"]), (&json!(300), &json!(true)));
     assert_eq!(got["hits"], json!([{ "path": "src/7.txt", "line": 1, "text": "TODO src/7.txt" }]));
@@ -200,7 +311,7 @@ async fn test_language_of_the_helper() {
         let (ext, _rx) = backend.extensions();
         ext.set_language_pack(pack.clone());
         ext.start("lang".into(), "main.js".into(), None).await.unwrap();
-        let run = Call::Command { command: "run".into(), args: json!(null), values: Default::default(), selections: Default::default() };
+        let run = Call::Command { command: "run".into(), args: json!(null), values: Default::default(), selections: Default::default(), edit: None };
         assert_eq!(ext.call("lang", run).await.unwrap(), json!(language), "{file:?}");
         backend.shutdown();
     }
@@ -228,7 +339,7 @@ async fn test_settings_of_a_script() {
 
     let (backend, _events) = Backend::start(dirs, "0.3.4").unwrap();
     let (ext, rx) = backend.extensions();
-    let run = || ext.call("set", Call::Command { command: "run".into(), args: json!(null), values: Default::default(), selections: Default::default() });
+    let run = || ext.call("set", Call::Command { command: "run".into(), args: json!(null), values: Default::default(), selections: Default::default(), edit: None });
     ext.start("set".into(), "main.js".into(), None).await.unwrap();
     assert_eq!(run().await.unwrap(), json!([4, "changed", 5, "“Size” can't have this value.", []]));
     let mut events = [recv_event(&rx).await, recv_event(&rx).await];
@@ -258,7 +369,7 @@ async fn test_completion_and_closed_tabs() {
 
     let (backend, _events) = Backend::start(dirs, "0.3.7").unwrap();
     let (ext, rx) = backend.extensions();
-    let run = |id: &'static str| ext.call(id, Call::Command { command: "run".into(), args: json!(null), values: Default::default(), selections: Default::default() });
+    let run = |id: &'static str| ext.call(id, Call::Command { command: "run".into(), args: json!(null), values: Default::default(), selections: Default::default(), edit: None });
     let data = json!({ "view": "main", "key": "k", "params": { "table": "users" }, "values": { "sql": "select 1" } });
 
     // Nothing is started to be told, not even the helper.
@@ -338,7 +449,7 @@ async fn test_storage_ui_and_disabled_refusal() {
 
     // Storage round-trips are handled in the bridge and NEVER appear on ExtReceiver.
     let res = ext
-        .call("ext-one", Call::Command { command: "storageTest".into(), args: json!(null), values: Default::default(), selections: Default::default() })
+        .call("ext-one", Call::Command { command: "storageTest".into(), args: json!(null), values: Default::default(), selections: Default::default(), edit: None })
         .await
         .unwrap();
     assert_eq!(res["gval"], json!({ "v": 1 }));
@@ -350,13 +461,13 @@ async fn test_storage_ui_and_disabled_refusal() {
     // Clearing folder updates workspace.name and makes workspace storage fail cleanly.
     ext.set_folder(None);
     let err_res = ext
-        .call("ext-one", Call::Command { command: "noFolderStorage".into(), args: json!(null), values: Default::default(), selections: Default::default() })
+        .call("ext-one", Call::Command { command: "noFolderStorage".into(), args: json!(null), values: Default::default(), selections: Default::default(), edit: None })
         .await
         .unwrap();
     assert!(err_res.as_str().unwrap().starts_with("err:"), "got {err_res}");
 
     // Window request (`ui.confirm`) arrives on ExtReceiver and resolves when replied.
-    let call_fut = ext.call("ext-one", Call::Command { command: "askUi".into(), args: json!(null), values: Default::default(), selections: Default::default() });
+    let call_fut = ext.call("ext-one", Call::Command { command: "askUi".into(), args: json!(null), values: Default::default(), selections: Default::default(), edit: None });
     let ext_clone = ext.clone();
     let rx_clone = rx.clone();
     let responder = tokio::spawn(async move {
@@ -406,7 +517,7 @@ async fn test_process_killed_emits_stopped_and_restarts() {
     let first_pid = *pids().last().expect("helper wrote pid");
 
     // Start an in-flight call so we verify pending calls fail when the process dies.
-    let pending_call = ext.call("ext-live", Call::Command { command: "waitForever".into(), args: json!(null), values: Default::default(), selections: Default::default() });
+    let pending_call = ext.call("ext-live", Call::Command { command: "waitForever".into(), args: json!(null), values: Default::default(), selections: Default::default(), edit: None });
     // Wait until the request arrives so we know the call reached the helper.
     assert!(matches!(recv_event(&rx).await, ExtEvent::Request { method, .. } if method == "ui.input"));
 
@@ -431,7 +542,7 @@ async fn test_process_killed_emits_stopped_and_restarts() {
     assert_ne!(first_pid, second_pid, "expected a new helper process");
 
     let pong = ext
-        .call("ext-live", Call::Command { command: "ping".into(), args: json!(null), values: Default::default(), selections: Default::default() })
+        .call("ext-live", Call::Command { command: "ping".into(), args: json!(null), values: Default::default(), selections: Default::default(), edit: None })
         .await
         .unwrap();
     assert_eq!(pong, json!("pong"));
@@ -454,7 +565,7 @@ fn assert_ended(pid: u32) {
 fn assert_ended(_pid: u32) {}
 
 fn command(name: &str) -> Call {
-    Call::Command { command: name.into(), args: json!(null), values: Default::default(), selections: Default::default() }
+    Call::Command { command: name.into(), args: json!(null), values: Default::default(), selections: Default::default(), edit: None }
 }
 
 /// Nothing comes for a moment.
@@ -661,5 +772,81 @@ async fn test_windows_share_the_key_the_passwords_and_the_origins() {
     let (id, Ask::Key { new }) = recv_ask(&rx_b).await else { panic!("expected the key") };
     b.answer(id, Answer::Key(new));
     assert_eq!(second.await.unwrap(), json!(["two"]));
+    backend.shutdown();
+}
+
+async fn test_sqlite_end_to_end() {
+    let tmp = TempDir::new("sqlite-e2e");
+    let dirs = tmp.dirs();
+    let script = r#"
+        const fails = (p) => p.then(() => "ok", (e) => `${e.name}: ${e.message}`);
+        baton.commands.on("run", async () => {
+            const db = await baton.sqlite.open({ path: "data/app.db", write: true, create: true });
+            await db.exec("CREATE TABLE items(id INTEGER PRIMARY KEY, n INTEGER, f REAL, t TEXT, b BLOB);");
+            const ins = await db.query(
+                "INSERT INTO items(id, n, f, t, b) VALUES (:id, :n, @f, $t, :b)",
+                { id: 9007199254740993n, n: -9223372036854775808n, f: Infinity, t: "hello", b: new Uint8Array([7, 8, 9]) },
+            );
+            const sel = await db.query("SELECT id, n, f, t, b FROM items");
+            const row = sel.rows[0];
+            const ac = new AbortController();
+            const endless = "WITH RECURSIVE r(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM r) SELECT max(x) FROM r";
+            const timeoutErr = await fails(db.query(endless, null, { timeout: 60 }));
+            setTimeout(() => ac.abort(), 30);
+            const cancelErr = await fails(db.query(endless, null, { signal: ac.signal }));
+            const afterInterrupt = (await db.query("SELECT 42")).rows[0][0];
+            const attachErr = await fails(db.query("ATTACH 'other.db' AS o"));
+            const dbListErr = await fails(db.query("SELECT * FROM pragma_database_list"));
+            await db.query("VACUUM");
+            await db.close();
+            return {
+                changes: ins.changes,
+                rowidBig: typeof ins.lastInsertRowid === "bigint" && ins.lastInsertRowid === 9007199254740993n,
+                cols: sel.columns,
+                rowChecks: [
+                    typeof row[0] === "bigint" && row[0] === 9007199254740993n,
+                    typeof row[1] === "bigint" && row[1] === -9223372036854775808n,
+                    row[2] === Infinity,
+                    row[3] === "hello",
+                    row[4] instanceof Uint8Array && row[4].length === 3 && row[4][0] === 7 && row[4][2] === 9,
+                ],
+                timeoutErr,
+                cancelErr,
+                afterInterrupt,
+                attachBlocked: attachErr !== "ok",
+                dbListBlocked: dbListErr !== "ok",
+                closed: db.closed,
+            };
+        });
+    "#;
+    install_code_ext(&dirs.data, "sq", script);
+    let manifest_path = dirs.data.join("extensions/sq/extension.json");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+    let asked = json!({ "files.read": ["data/**"], "files.write": ["data/**"] });
+    manifest["contributes"]["code"]["permissions"] = asked.clone();
+    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+
+    let folder = tmp.0.join("project");
+    std::fs::create_dir_all(folder.join("data")).unwrap();
+
+    let (backend, _events) = Backend::start(dirs.clone(), "0.3.8").unwrap();
+    let granted = baton_ext::permissions::Permissions::read_granted(asked.as_object().unwrap());
+    backend.admin().enable_extension("sq".into(), true).await.unwrap();
+    backend.admin().grant_extension("sq".into(), &granted).await.unwrap();
+
+    let (ext, _rx) = backend.extensions();
+    ext.start("sq".into(), "main.js".into(), Some(folder.to_string_lossy().into_owned())).await.unwrap();
+    let run = Call::Command { command: "run".into(), args: json!(null), values: Default::default(), selections: Default::default(), edit: None };
+    let got = ext.call("sq", run).await.unwrap();
+    assert_eq!(got["changes"], 1);
+    assert_eq!(got["rowidBig"], true);
+    assert_eq!(got["rowChecks"], json!([true, true, true, true, true]));
+    assert_eq!(got["afterInterrupt"], 42);
+    assert!(got["timeoutErr"].as_str().unwrap().contains("timed out"), "{}", got["timeoutErr"]);
+    assert!(got["cancelErr"].as_str().unwrap().contains("AbortError"), "{}", got["cancelErr"]);
+    assert_eq!(got["attachBlocked"], true);
+    assert_eq!(got["dbListBlocked"], true);
+    assert_eq!(got["closed"], true);
+    assert!(folder.join("data/app.db").is_file());
     backend.shutdown();
 }

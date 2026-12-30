@@ -19,10 +19,10 @@ use baton_ext::{
     manifest::{CommandSpec, Contributions, Place, ViewSpec},
     page::{Invoke, MAX_TEXT, OpenView, Page, Tone},
     permissions::Permissions,
-    protocol::{Call, Level, Selection},
+    protocol::{Call, CellEdit, Level, Selection},
     settings::{SettingSpec, resolve},
 };
-use gpui::{AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task, WeakEntity};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task, WeakEntity};
 use gpui_component::input::{EditorState, Rope};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -266,6 +266,10 @@ pub enum ExtDialogKind {
     Origin { origin: String, private: bool },
     /// [`Ask::Secret`]; `readable`: the extension may read the passwords it has saved.
     Secret { title: String, origin: Option<String>, readable: bool },
+    /// [`Ask::SaveFile`].
+    SaveFile { name: String },
+    /// [`Ask::OpenFile`].
+    OpenFile { write: bool, create: bool },
     /// `ui.openUrl` for anything but a server of its own. The address is opened as it stands here.
     OpenUrl { url: String },
 }
@@ -273,7 +277,7 @@ pub enum ExtDialogKind {
 impl ExtDialogKind {
     /// Answered by [`ExtHost::answer_question`] instead of [`ExtHost::answer_dialog`].
     fn is_question(&self) -> bool {
-        matches!(self, Self::Origin { .. } | Self::Secret { .. })
+        matches!(self, Self::Origin { .. } | Self::Secret { .. } | Self::SaveFile { .. } | Self::OpenFile { .. })
     }
 }
 
@@ -338,6 +342,7 @@ struct PendingCommand {
     args: Value,
     values: Map<String, Value>,
     selections: BTreeMap<String, Selection>,
+    edit: Option<CellEdit>,
     done: OneShot<Result<Value, String>>,
 }
 
@@ -693,6 +698,10 @@ impl ExtHost {
 
     pub fn has_loaded(&self) -> bool {
         self.loaded
+    }
+
+    pub fn folder(&self) -> Option<&str> {
+        self.folder.as_deref()
     }
 
     /// Reconciles enabled code extensions from the installed list.
@@ -1686,6 +1695,23 @@ impl ExtHost {
         self.codes.push((page.clone(), id.to_owned(), editor));
     }
 
+    fn page_command(&self, page: &PageKey, invoke: &Invoke, edit: Option<CellEdit>, cx: &App) -> PendingCommand {
+        let values = self.pages.get(page).map(|entry| entry.values.clone()).unwrap_or_default();
+        let selection = |(at, id, editor): &(PageKey, String, WeakEntity<EditorState>)| {
+            let value = values.get(id).filter(|_| at == page)?.as_str()?;
+            Some((id.clone(), ext_code::selection(editor.upgrade()?.read(cx), value)))
+        };
+        let selections = self.codes.iter().filter_map(selection).collect();
+        PendingCommand {
+            command: invoke.command.clone(),
+            args: invoke.args.clone(),
+            values,
+            selections,
+            edit,
+            done: OneShot::new(),
+        }
+    }
+
     /// Runs what was clicked in `page` with the values of its fields and what is selected in its codes, unless it still runs. `place` tells apart
     /// what can be clicked in the page.
     pub fn run_in_page(&mut self, page: &PageKey, place: &str, invoke: &Invoke, cx: &mut Context<Self>) {
@@ -1694,14 +1720,8 @@ impl ExtHost {
             return;
         }
         cx.notify();
-        let values = self.pages.get(page).map(|entry| entry.values.clone()).unwrap_or_default();
-        let selection = |(at, id, editor): &(PageKey, String, WeakEntity<EditorState>)| {
-            let value = values.get(id).filter(|_| at == page)?.as_str()?;
-            Some((id.clone(), ext_code::selection(editor.upgrade()?.read(cx), value)))
-        };
-        let selections = self.codes.iter().filter_map(selection).collect();
-        let (command, args, done) = (invoke.command.clone(), invoke.args.clone(), OneShot::new());
-        let task = self.run_with_values(&page.ext, PendingCommand { command, args, values, selections, done }, true, cx);
+        let cmd = self.page_command(page, invoke, None, cx);
+        let task = self.run_with_values(&page.ext, cmd, true, cx);
         cx.spawn(async move |this, cx| {
             let _ = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -1710,6 +1730,13 @@ impl ExtHost {
             });
         })
         .detach();
+    }
+
+    /// Runs a table's `edit` command with the page's values, code selections and `edit`. Several may run at once; the table
+    /// itself keeps a cell from being edited while its command runs. A failure shows the usual error toast.
+    pub fn run_edit_in_page(&mut self, page: &PageKey, invoke: &Invoke, edit: CellEdit, cx: &mut Context<Self>) -> Task<Result<Value, String>> {
+        let command = self.page_command(page, invoke, Some(edit), cx);
+        self.run_with_values(&page.ext, command, true, cx)
     }
 
     pub fn runs_in_page(&self, page: &PageKey, place: &str) -> bool {
@@ -1727,7 +1754,7 @@ impl ExtHost {
         cx: &mut Context<Self>,
     ) -> Task<Result<Value, String>> {
         let (command, values, selections, done) = (command.to_owned(), Map::new(), BTreeMap::new(), OneShot::new());
-        self.run_with_values(ext, PendingCommand { command, args, values, selections, done }, toast_on_error, cx)
+        self.run_with_values(ext, PendingCommand { command, args, values, selections, edit: None, done }, toast_on_error, cx)
     }
 
     fn run_with_values(
@@ -1781,14 +1808,14 @@ impl ExtHost {
     fn dispatch_command(
         &self,
         ext: &str,
-        PendingCommand { command, args, values, selections, done }: PendingCommand,
+        PendingCommand { command, args, values, selections, edit, done }: PendingCommand,
         cx: &mut Context<Self>,
     ) {
         let Some(api) = self.api.clone() else {
             done.send(Err(t!("The extension host isn't connected.").into()));
             return;
         };
-        let fut = api.call(ext, Call::Command { command, args, values, selections });
+        let fut = api.call(ext, Call::Command { command, args, values, selections, edit });
         cx.spawn(async move |_, _| {
             done.send(fut.await);
         })
@@ -2017,6 +2044,8 @@ impl ExtHost {
                 let title = if title.trim().is_empty() { name } else { title };
                 ExtDialogKind::Secret { title: one_line(&title, MAX_QUESTION_TITLE), origin, readable }
             }
+            Ask::SaveFile { name } => ExtDialogKind::SaveFile { name: one_line(&name, MAX_QUESTION_TITLE) },
+            Ask::OpenFile { write, create } => ExtDialogKind::OpenFile { write, create },
         };
         // They have their own count, so that the extension's dialogs can't use it up.
         if !take_slot(&mut entry.question_times, now, OPEN_WINDOW, MAX_OPENS) {

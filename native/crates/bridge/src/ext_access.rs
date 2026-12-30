@@ -121,6 +121,46 @@ impl Access {
         Some(at.root.join(real))
     }
 
+    /// The database file that `path` leads to in `folder`, a canonical path, if permissions allow it.
+    /// Read-only needs `files.read`; `write` needs both `files.read` and `files.write`.
+    /// Without `create` the file must exist and be a regular file; with `create` the parent folder must exist. Blocks.
+    pub(crate) fn database(&self, folder: Option<&str>, path: &str, write: bool, create: bool) -> Result<PathBuf, String> {
+        if create && !write {
+            return Err(t!("create can only be used with write.").into());
+        }
+        self.require("files.read")?;
+        if write {
+            self.require("files.write")?;
+        }
+        let folder = folder.filter(|p| !p.is_empty()).ok_or(baton_i18n::text(NO_FOLDER))?;
+        let root = fs::canonicalize(folder).map_err(|_| t!("Couldn't find the workspace folder."))?;
+        let at = Folder { access: self, folder, root };
+        let real = at.locate(path, Use::Read)?;
+        if write {
+            at.locate(path, Use::Write)?;
+        }
+        let full = at.root.join(&real);
+        match fs::symlink_metadata(&full) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(outside(path));
+                }
+                if !meta.is_file() {
+                    return Err(t!("Not a file: {path}", path));
+                }
+                Ok(full)
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound && create => {
+                let parent = full.parent().ok_or_else(|| t!("The parent folder doesn't exist: {path}", path))?;
+                if !fs::metadata(parent).is_ok_and(|m| m.is_dir()) {
+                    return Err(t!("The parent folder doesn't exist: {path}", path));
+                }
+                Ok(full)
+            }
+            Err(_) => Err(t!("File not found: {path}", path)),
+        }
+    }
+
     fn matches(&self, path: &str, to: Use) -> bool {
         if to == Use::Read { self.read.is_match(path) } else { self.write.is_match(path) }
     }

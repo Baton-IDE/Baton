@@ -136,6 +136,8 @@
   "Copyright 2020 Nicolas Silva\n\nLicensed under the Apache License, Version 2.0 (the \"License\");\nyou may not use this file except in compliance with the License.\nYou may obtain a copy of the License at\n\n    http://www.apache.org/licenses/LICENSE-2.0\n\nUnless required by applicable law or agreed to in writing, software\ndistributed under the License is distributed on an \"AS IS\" BASIS,\nWITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\nSee the License for the specific language governing permissions and\nlimitations under the License.",
   "The MIT License (MIT)\n\nCopyright (c) 2020 Nicolas Silva\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of\nthis software and associated documentation files (the \"Software\"), to deal in\nthe Software without restriction, including without limitation the rights to\nuse, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software is furnished to do so,\nsubject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS\nFOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR\nCOPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER\nIN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN\nCONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
   "# Licenses\n\nThis Rust implementation of the OpenEXR image format\nand the exrs crate are not affiliated with the\n[OpenEXR project](https://www.openexr.com/) or the\n[ACADEMY SOFTWARE FOUNDATION](https://www.aswf.io/).\n\n\n## The OpenEXR Image Format: [BSD-3-Clause](https://github.com/AcademySoftwareFoundation/openexr/blob/master/LICENSE.md)\nCopyright (c) Contributors to the OpenEXR Project. All rights reserved.\n\nRedistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:\n\n1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.\n\n2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.\n\n3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.\n\nTHIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.\n\n## The `exrs` Project, and independent Rust implementation of the official OpenEXR Image Format: Also [BSD-3-Clause](https://github.com/AcademySoftwareFoundation/openexr/blob/master/LICENSE.md)\nCopyright (c) Contributors to the exrs Project. All rights reserved.\n\nRedistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:\n\n1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.\n\n2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.\n\n3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.\n\nTHIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.",
+  "Copyright (c) 2015 The rust-openssl-verify Developers\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
+  "Copyright (c) 2016 The fallible-streaming-iterator Developers\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
   "Copyright © 2021 The pdf-rs contributers.\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
   "Apache License\n                           Version 2.0, January 2004\n                        http://www.apache.org/licenses/\n\n   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n\n   1. Definitions.\n\n      \"License\" shall mean the terms and conditions for use, reproduction,\n      and distribution as defined by Sections 1 through 9 of this document.\n\n      \"Licensor\" shall mean the copyright owner or entity authorized by\n      the copyright owner that is granting the License.\n\n      \"Legal Entity\" shall mean the union of the acting entity and all\n      other entities that control, are controlled by, or are under common\n      control with that entity. For the purposes of this definition,\n      \"control\" means (i) the power, direct or indirect, to cause the\n      direction or management of such entity, whether by contract or\n      otherwise, or (ii) ownership of fifty percent (50%) or more of the\n      outstanding shares, or (iii) beneficial ownership of such entity.\n\n      \"You\" (or \"Your\") shall mean an individual or Legal Entity\n      exercising permissions granted by this License.\n\n      \"Source\" form shall mean the preferred form for making modifications,\n      including but not limited to software source code, documentation\n      source, and configuration files.\n\n      \"Object\" form shall mean any form resulting from mechanical\n      transformation or translation of a Source form, including but\n      not limited to compiled object code, generated documentation,\n      and conversions to other media types.\n\n      \"Work\" shall mean the work of authorship, whether in Source or\n      Object form, made available under the License, as indicated by a\n      copyright notice that is included in or attached to the work\n      (an example is provided in the Appendix below).\n\n      \"Derivative Works\" shall mean any work, whether in Source or Object\n      form, that is based on (or derived from) the Work and for which the\n      editorial revisions, annotations, elaborations, or other modifications\n      represent, as a whole, an original work of authorship. For the purposes\n      of this License, Derivative Works shall not include works that remain\n      separable from, or merely link (or bind by name) to the interfaces of,\n      the Work and Derivative Works thereof.\n\n      \"Contribution\" shall mean any work of authorship, including\n      the original version of the Work and any modifications or additions\n      to that Work or Derivative Works thereof, that is intentionally\n      submitted to Licensor for inclusion in the Work by the copyright owner\n      or by an individual or Legal Entity authorized to submit on behalf of\n      the copyright owner. For the purposes of this definition, \"submitted\"\n      means any form of electronic, verbal, or written communication sent\n      to the Licensor or its representatives, including but not limited to\n      communication on electronic mailing lists, source code control systems,\n      and issue tracking systems that are managed by, or on behalf of, the\n      Licensor for the purpose of discussing and improving the Work, but\n      excluding communication that is conspicuously marked or otherwise\n      designated in writing by the copyright owner as \"Not a Contribution.\"\n\n      \"Contributor\" shall mean Licensor and any individual or Legal Entity\n      on behalf of whom a Contribution has been received by Licensor and\n      subsequently incorporated within the Work.\n\n   2. Grant of Copyright License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      copyright license to reproduce, prepare Derivative Works of,\n      publicly display, publicly perform, sublicense, and distribute the\n      Work and such Derivative Works in Source or Object form.\n\n   3. Grant of Patent License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      (except as stated in this section) patent license to make, have made,\n      use, offer to sell, sell, import, and otherwise transfer the Work,\n      where such license applies only to those patent claims licensable\n      by such Contributor that are necessarily infringed by their\n      Contribution(s) alone or by combination of their Contribution(s)\n      with the Work to which such Contribution(s) was submitted. If You\n      institute patent litigation against any entity (including a\n      cross-claim or counterclaim in a lawsuit) alleging that the Work\n      or a Contribution incorporated within the Work constitutes direct\n      or contributory patent infringement, then any patent licenses\n      granted to You under this License for that Work shall terminate\n      as of the date such litigation is filed.\n\n   4. Redistribution. You may reproduce and distribute copies of the\n      Work or Derivative Works thereof in any medium, with or without\n      modifications, and in Source or Object form, provided that You\n      meet the following conditions:\n\n      (a) You must give any other recipients of the Work or\n          Derivative Works a copy of this License; and\n\n      (b) You must cause any modified files to carry prominent notices\n          stating that You changed the files; and\n\n      (c) You must retain, in the Source form of any Derivative Works\n          that You distribute, all copyright, patent, trademark, and\n          attribution notices from the Source form of the Work,\n          excluding those notices that do not pertain to any part of\n          the Derivative Works; and\n\n      (d) If the Work includes a \"NOTICE\" text file as part of its\n          distribution, then any Derivative Works that You distribute must\n          include a readable copy of the attribution notices contained\n          within such NOTICE file, excluding those notices that do not\n          pertain to any part of the Derivative Works, in at least one\n          of the following places: within a NOTICE text file distributed\n          as part of the Derivative Works; within the Source form or\n          documentation, if provided along with the Derivative Works; or,\n          within a display generated by the Derivative Works, if and\n          wherever such third-party notices normally appear. The contents\n          of the NOTICE file are for informational purposes only and\n          do not modify the License. You may add Your own attribution\n          notices within Derivative Works that You distribute, alongside\n          or as an addendum to the NOTICE text from the Work, provided\n          that such additional attribution notices cannot be construed\n          as modifying the License.\n\n      You may add Your own copyright statement to Your modifications and\n      may provide additional or different license terms and conditions\n      for use, reproduction, or distribution of Your modifications, or\n      for any such Derivative Works as a whole, provided Your use,\n      reproduction, and distribution of the Work otherwise complies with\n      the conditions stated in this License.\n\n   5. Submission of Contributions. Unless You explicitly state otherwise,\n      any Contribution intentionally submitted for inclusion in the Work\n      by You to the Licensor shall be under the terms and conditions of\n      this License, without any additional terms or conditions.\n      Notwithstanding the above, nothing herein shall supersede or modify\n      the terms of any separate license agreement you may have executed\n      with Licensor regarding such Contributions.\n\n   6. Trademarks. This License does not grant permission to use the trade\n      names, trademarks, service marks, or product names of the Licensor,\n      except as required for reasonable and customary use in describing the\n      origin of the Work and reproducing the content of the NOTICE file.\n\n   7. Disclaimer of Warranty. Unless required by applicable law or\n      agreed to in writing, Licensor provides the Work (and each\n      Contributor provides its Contributions) on an \"AS IS\" BASIS,\n      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or\n      implied, including, without limitation, any warranties or conditions\n      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A\n      PARTICULAR PURPOSE. You are solely responsible for determining the\n      appropriateness of using or redistributing the Work and assume any\n      risks associated with Your exercise of permissions under this License.\n\n   8. Limitation of Liability. In no event and under no legal theory,\n      whether in tort (including negligence), contract, or otherwise,\n      unless required by applicable law (such as deliberate and grossly\n      negligent acts) or agreed to in writing, shall any Contributor be\n      liable to You for damages, including any direct, indirect, special,\n      incidental, or consequential damages of any character arising as a\n      result of this License or out of the use or inability to use the\n      Work (including but not limited to damages for loss of goodwill,\n      work stoppage, computer failure or malfunction, or any and all\n      other commercial damages or losses), even if such Contributor\n      has been advised of the possibility of such damages.\n\n   9. Accepting Warranty or Additional Liability. While redistributing\n      the Work or Derivative Works thereof, You may choose to offer,\n      and charge a fee for, acceptance of support, warranty, indemnity,\n      or other liability obligations and/or rights consistent with this\n      License. However, in accepting such obligations, You may act only\n      on Your own behalf and on Your sole responsibility, not on behalf\n      of any other Contributor, and only if You agree to indemnify,\n      defend, and hold each Contributor harmless for any liability\n      incurred by, or claims asserted against, such Contributor by reason\n      of your accepting any such warranty or additional liability.\n\n   END OF TERMS AND CONDITIONS",
   "MIT License\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
@@ -207,6 +209,7 @@
   "Copyright (c) The Rust Project Developers\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
   "Copyright © 2015, Simonas Kazlauskas\n\nPermission to use, copy, modify, and/or distribute this software for any purpose with or without\nfee is hereby granted, provided that the above copyright notice and this permission notice appear\nin all copies.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS\nSOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE\nAUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES\nWHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,\nNEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF\nTHIS SOFTWARE.",
   "rust-lang/libm as a whole is available for use under the MIT license:\n\n------------------------------------------------------------------------------\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n------------------------------------------------------------------------------\n\nAs a contributor, you agree that your code can be used under either the MIT\nlicense or the Apache-2.0 license:\n\n------------------------------------------------------------------------------\n                                 Apache License\n                           Version 2.0, January 2004\n                        http://www.apache.org/licenses/\n\n   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n\n   1. Definitions.\n\n      \"License\" shall mean the terms and conditions for use, reproduction,\n      and distribution as defined by Sections 1 through 9 of this document.\n\n      \"Licensor\" shall mean the copyright owner or entity authorized by\n      the copyright owner that is granting the License.\n\n      \"Legal Entity\" shall mean the union of the acting entity and all\n      other entities that control, are controlled by, or are under common\n      control with that entity. For the purposes of this definition,\n      \"control\" means (i) the power, direct or indirect, to cause the\n      direction or management of such entity, whether by contract or\n      otherwise, or (ii) ownership of fifty percent (50%) or more of the\n      outstanding shares, or (iii) beneficial ownership of such entity.\n\n      \"You\" (or \"Your\") shall mean an individual or Legal Entity\n      exercising permissions granted by this License.\n\n      \"Source\" form shall mean the preferred form for making modifications,\n      including but not limited to software source code, documentation\n      source, and configuration files.\n\n      \"Object\" form shall mean any form resulting from mechanical\n      transformation or translation of a Source form, including but\n      not limited to compiled object code, generated documentation,\n      and conversions to other media types.\n\n      \"Work\" shall mean the work of authorship, whether in Source or\n      Object form, made available under the License, as indicated by a\n      copyright notice that is included in or attached to the work\n      (an example is provided in the Appendix below).\n\n      \"Derivative Works\" shall mean any work, whether in Source or Object\n      form, that is based on (or derived from) the Work and for which the\n      editorial revisions, annotations, elaborations, or other modifications\n      represent, as a whole, an original work of authorship. For the purposes\n      of this License, Derivative Works shall not include works that remain\n      separable from, or merely link (or bind by name) to the interfaces of,\n      the Work and Derivative Works thereof.\n\n      \"Contribution\" shall mean any work of authorship, including\n      the original version of the Work and any modifications or additions\n      to that Work or Derivative Works thereof, that is intentionally\n      submitted to Licensor for inclusion in the Work by the copyright owner\n      or by an individual or Legal Entity authorized to submit on behalf of\n      the copyright owner. For the purposes of this definition, \"submitted\"\n      means any form of electronic, verbal, or written communication sent\n      to the Licensor or its representatives, including but not limited to\n      communication on electronic mailing lists, source code control systems,\n      and issue tracking systems that are managed by, or on behalf of, the\n      Licensor for the purpose of discussing and improving the Work, but\n      excluding communication that is conspicuously marked or otherwise\n      designated in writing by the copyright owner as \"Not a Contribution.\"\n\n      \"Contributor\" shall mean Licensor and any individual or Legal Entity\n      on behalf of whom a Contribution has been received by Licensor and\n      subsequently incorporated within the Work.\n\n   2. Grant of Copyright License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      copyright license to reproduce, prepare Derivative Works of,\n      publicly display, publicly perform, sublicense, and distribute the\n      Work and such Derivative Works in Source or Object form.\n\n   3. Grant of Patent License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      (except as stated in this section) patent license to make, have made,\n      use, offer to sell, sell, import, and otherwise transfer the Work,\n      where such license applies only to those patent claims licensable\n      by such Contributor that are necessarily infringed by their\n      Contribution(s) alone or by combination of their Contribution(s)\n      with the Work to which such Contribution(s) was submitted. If You\n      institute patent litigation against any entity (including a\n      cross-claim or counterclaim in a lawsuit) alleging that the Work\n      or a Contribution incorporated within the Work constitutes direct\n      or contributory patent infringement, then any patent licenses\n      granted to You under this License for that Work shall terminate\n      as of the date such litigation is filed.\n\n   4. Redistribution. You may reproduce and distribute copies of the\n      Work or Derivative Works thereof in any medium, with or without\n      modifications, and in Source or Object form, provided that You\n      meet the following conditions:\n\n      (a) You must give any other recipients of the Work or\n          Derivative Works a copy of this License; and\n\n      (b) You must cause any modified files to carry prominent notices\n          stating that You changed the files; and\n\n      (c) You must retain, in the Source form of any Derivative Works\n          that You distribute, all copyright, patent, trademark, and\n          attribution notices from the Source form of the Work,\n          excluding those notices that do not pertain to any part of\n          the Derivative Works; and\n\n      (d) If the Work includes a \"NOTICE\" text file as part of its\n          distribution, then any Derivative Works that You distribute must\n          include a readable copy of the attribution notices contained\n          within such NOTICE file, excluding those notices that do not\n          pertain to any part of the Derivative Works, in at least one\n          of the following places: within a NOTICE text file distributed\n          as part of the Derivative Works; within the Source form or\n          documentation, if provided along with the Derivative Works; or,\n          within a display generated by the Derivative Works, if and\n          wherever such third-party notices normally appear. The contents\n          of the NOTICE file are for informational purposes only and\n          do not modify the License. You may add Your own attribution\n          notices within Derivative Works that You distribute, alongside\n          or as an addendum to the NOTICE text from the Work, provided\n          that such additional attribution notices cannot be construed\n          as modifying the License.\n\n      You may add Your own copyright statement to Your modifications and\n      may provide additional or different license terms and conditions\n      for use, reproduction, or distribution of Your modifications, or\n      for any such Derivative Works as a whole, provided Your use,\n      reproduction, and distribution of the Work otherwise complies with\n      the conditions stated in this License.\n\n   5. Submission of Contributions. Unless You explicitly state otherwise,\n      any Contribution intentionally submitted for inclusion in the Work\n      by You to the Licensor shall be under the terms and conditions of\n      this License, without any additional terms or conditions.\n      Notwithstanding the above, nothing herein shall supersede or modify\n      the terms of any separate license agreement you may have executed\n      with Licensor regarding such Contributions.\n\n   6. Trademarks. This License does not grant permission to use the trade\n      names, trademarks, service marks, or product names of the Licensor,\n      except as required for reasonable and customary use in describing the\n      origin of the Work and reproducing the content of the NOTICE file.\n\n   7. Disclaimer of Warranty. Unless required by applicable law or\n      agreed to in writing, Licensor provides the Work (and each\n      Contributor provides its Contributions) on an \"AS IS\" BASIS,\n      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or\n      implied, including, without limitation, any warranties or conditions\n      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A\n      PARTICULAR PURPOSE. You are solely responsible for determining the\n      appropriateness of using or redistributing the Work and assume any\n      risks associated with Your exercise of permissions under this License.\n\n   8. Limitation of Liability. In no event and under no legal theory,\n      whether in tort (including negligence), contract, or otherwise,\n      unless required by applicable law (such as deliberate and grossly\n      negligent acts) or agreed to in writing, shall any Contributor be\n      liable to You for damages, including any direct, indirect, special,\n      incidental, or consequential damages of any character arising as a\n      result of this License or out of the use or inability to use the\n      Work (including but not limited to damages for loss of goodwill,\n      work stoppage, computer failure or malfunction, or any and all\n      other commercial damages or losses), even if such Contributor\n      has been advised of the possibility of such damages.\n\n   9. Accepting Warranty or Additional Liability. While redistributing\n      the Work or Derivative Works thereof, You may choose to offer,\n      and charge a fee for, acceptance of support, warranty, indemnity,\n      or other liability obligations and/or rights consistent with this\n      License. However, in accepting such obligations, You may act only\n      on Your own behalf and on Your sole responsibility, not on behalf\n      of any other Contributor, and only if You agree to indemnify,\n      defend, and hold each Contributor harmless for any liability\n      incurred by, or claims asserted against, such Contributor by reason\n      of your accepting any such warranty or additional liability.\n\n   END OF TERMS AND CONDITIONS\n\n   APPENDIX: How to apply the Apache License to your work.\n\n      To apply the Apache License to your work, attach the following\n      boilerplate notice, with the fields enclosed by brackets \"[]\"\n      replaced with your own identifying information. (Don't include\n      the brackets!)  The text should be enclosed in the appropriate\n      comment syntax for the file format. We also recommend that a\n      file or class name and description of purpose be included on the\n      same \"printed page\" as the copyright notice for easier\n      identification within third-party archives.\n\n   Licensed under the Apache License, Version 2.0 (the \"License\");\n   you may not use this file except in compliance with the License.\n   You may obtain a copy of the License at\n\n       http://www.apache.org/licenses/LICENSE-2.0\n\n   Unless required by applicable law or agreed to in writing, software\n   distributed under the License is distributed on an \"AS IS\" BASIS,\n   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n   See the License for the specific language governing permissions and\n   limitations under the License.\n------------------------------------------------------------------------------\n\nThis Rust library contains the following copyrights:\n\n    Copyright (c) 2018 Jorge Aparicio\n\nPortions of this software are derived from third-party works licensed under\nterms compatible with the above MIT license:\n\n* musl libc https://www.musl-libc.org/. This library contains the following\n  copyright:\n\n      Copyright © 2005-2020 Rich Felker, et al.\n\n* The CORE-MATH project https://core-math.gitlabpages.inria.fr/. CORE-MATH\n  routines are available under the MIT license on a per-file basis.\n\nThe musl libc COPYRIGHT file also includes the following notice relevant to\nmath portions of the library:\n\n------------------------------------------------------------------------------\nMuch of the math library code (src/math/* and src/complex/*) is\nCopyright © 1993,2004 Sun Microsystems or\nCopyright © 2003-2011 David Schultz or\nCopyright © 2003-2009 Steven G. Kargl or\nCopyright © 2003-2009 Bruce D. Evans or\nCopyright © 2008 Stephen L. Moshier or\nCopyright © 2017-2018 Arm Limited\nand labelled as such in comments in the individual source files. All\nhave been licensed under extremely permissive terms.\n------------------------------------------------------------------------------\n\nCopyright notices are retained in src/* files where relevant.",
+  "Copyright (c) 2014 The rusqlite developers\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE.",
   "Short version for non-lawyers:\n\n`linux-raw-sys` is triple-licensed under Apache 2.0 with the LLVM Exception,\nApache 2.0, and MIT terms.\n\n\nLonger version:\n\nCopyrights in the `linux-raw-sys` project are retained by their contributors.\nNo copyright assignment is required to contribute to the `linux-raw-sys`\nproject.\n\nSome files include code derived from Rust's `libstd`; see the comments in\nthe code for details.\n\nExcept as otherwise noted (below and/or in individual files), `linux-raw-sys`\nis licensed under:\n\n - the Apache License, Version 2.0, with the LLVM Exception\n   <LICENSE-Apache-2.0_WITH_LLVM-exception> or\n   <http://llvm.org/foundation/relicensing/LICENSE.txt>\n - the Apache License, Version 2.0\n   <LICENSE-APACHE> or\n   <http://www.apache.org/licenses/LICENSE-2.0>,\n - or the MIT license\n   <LICENSE-MIT> or\n   <http://opensource.org/licenses/MIT>,\n\nat your option.",
   "Apache License\n                           Version 2.0, January 2004\n                        http://www.apache.org/licenses/\n\n   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n\n   1. Definitions.\n\n      \"License\" shall mean the terms and conditions for use, reproduction,\n      and distribution as defined by Sections 1 through 9 of this document.\n\n      \"Licensor\" shall mean the copyright owner or entity authorized by\n      the copyright owner that is granting the License.\n\n      \"Legal Entity\" shall mean the union of the acting entity and all\n      other entities that control, are controlled by, or are under common\n      control with that entity. For the purposes of this definition,\n      \"control\" means (i) the power, direct or indirect, to cause the\n      direction or management of such entity, whether by contract or\n      otherwise, or (ii) ownership of fifty percent (50%) or more of the\n      outstanding shares, or (iii) beneficial ownership of such entity.\n\n      \"You\" (or \"Your\") shall mean an individual or Legal Entity\n      exercising permissions granted by this License.\n\n      \"Source\" form shall mean the preferred form for making modifications,\n      including but not limited to software source code, documentation\n      source, and configuration files.\n\n      \"Object\" form shall mean any form resulting from mechanical\n      transformation or translation of a Source form, including but\n      not limited to compiled object code, generated documentation,\n      and conversions to other media types.\n\n      \"Work\" shall mean the work of authorship, whether in Source or\n      Object form, made available under the License, as indicated by a\n      copyright notice that is included in or attached to the work\n      (an example is provided in the Appendix below).\n\n      \"Derivative Works\" shall mean any work, whether in Source or Object\n      form, that is based on (or derived from) the Work and for which the\n      editorial revisions, annotations, elaborations, or other modifications\n      represent, as a whole, an original work of authorship. For the purposes\n      of this License, Derivative Works shall not include works that remain\n      separable from, or merely link (or bind by name) to the interfaces of,\n      the Work and Derivative Works thereof.\n\n      \"Contribution\" shall mean any work of authorship, including\n      the original version of the Work and any modifications or additions\n      to that Work or Derivative Works thereof, that is intentionally\n      submitted to Licensor for inclusion in the Work by the copyright owner\n      or by an individual or Legal Entity authorized to submit on behalf of\n      the copyright owner. For the purposes of this definition, \"submitted\"\n      means any form of electronic, verbal, or written communication sent\n      to the Licensor or its representatives, including but not limited to\n      communication on electronic mailing lists, source code control systems,\n      and issue tracking systems that are managed by, or on behalf of, the\n      Licensor for the purpose of discussing and improving the Work, but\n      excluding communication that is conspicuously marked or otherwise\n      designated in writing by the copyright owner as \"Not a Contribution.\"\n\n      \"Contributor\" shall mean Licensor and any individual or Legal Entity\n      on behalf of whom a Contribution has been received by Licensor and\n      subsequently incorporated within the Work.\n\n   2. Grant of Copyright License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      copyright license to reproduce, prepare Derivative Works of,\n      publicly display, publicly perform, sublicense, and distribute the\n      Work and such Derivative Works in Source or Object form.\n\n   3. Grant of Patent License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      (except as stated in this section) patent license to make, have made,\n      use, offer to sell, sell, import, and otherwise transfer the Work,\n      where such license applies only to those patent claims licensable\n      by such Contributor that are necessarily infringed by their\n      Contribution(s) alone or by combination of their Contribution(s)\n      with the Work to which such Contribution(s) was submitted. If You\n      institute patent litigation against any entity (including a\n      cross-claim or counterclaim in a lawsuit) alleging that the Work\n      or a Contribution incorporated within the Work constitutes direct\n      or contributory patent infringement, then any patent licenses\n      granted to You under this License for that Work shall terminate\n      as of the date such litigation is filed.\n\n   4. Redistribution. You may reproduce and distribute copies of the\n      Work or Derivative Works thereof in any medium, with or without\n      modifications, and in Source or Object form, provided that You\n      meet the following conditions:\n\n      (a) You must give any other recipients of the Work or\n          Derivative Works a copy of this License; and\n\n      (b) You must cause any modified files to carry prominent notices\n          stating that You changed the files; and\n\n      (c) You must retain, in the Source form of any Derivative Works\n          that You distribute, all copyright, patent, trademark, and\n          attribution notices from the Source form of the Work,\n          excluding those notices that do not pertain to any part of\n          the Derivative Works; and\n\n      (d) If the Work includes a \"NOTICE\" text file as part of its\n          distribution, then any Derivative Works that You distribute must\n          include a readable copy of the attribution notices contained\n          within such NOTICE file, excluding those notices that do not\n          pertain to any part of the Derivative Works, in at least one\n          of the following places: within a NOTICE text file distributed\n          as part of the Derivative Works; within the Source form or\n          documentation, if provided along with the Derivative Works; or,\n          within a display generated by the Derivative Works, if and\n          wherever such third-party notices normally appear. The contents\n          of the NOTICE file are for informational purposes only and\n          do not modify the License. You may add Your own attribution\n          notices within Derivative Works that You distribute, alongside\n          or as an addendum to the NOTICE text from the Work, provided\n          that such additional attribution notices cannot be construed\n          as modifying the License.\n\n      You may add Your own copyright statement to Your modifications and\n      may provide additional or different license terms and conditions\n      for use, reproduction, or distribution of Your modifications, or\n      for any such Derivative Works as a whole, provided Your use,\n      reproduction, and distribution of the Work otherwise complies with\n      the conditions stated in this License.\n\n   5. Submission of Contributions. Unless You explicitly state otherwise,\n      any Contribution intentionally submitted for inclusion in the Work\n      by You to the Licensor shall be under the terms and conditions of\n      this License, without any additional terms or conditions.\n      Notwithstanding the above, nothing herein shall supersede or modify\n      the terms of any separate license agreement you may have executed\n      with Licensor regarding such Contributions.\n\n   6. Trademarks. This License does not grant permission to use the trade\n      names, trademarks, service marks, or product names of the Licensor,\n      except as required for reasonable and customary use in describing the\n      origin of the Work and reproducing the content of the NOTICE file.\n\n   7. Disclaimer of Warranty. Unless required by applicable law or\n      agreed to in writing, Licensor provides the Work (and each\n      Contributor provides its Contributions) on an \"AS IS\" BASIS,\n      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or\n      implied, including, without limitation, any warranties or conditions\n      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A\n      PARTICULAR PURPOSE. You are solely responsible for determining the\n      appropriateness of using or redistributing the Work and assume any\n      risks associated with Your exercise of permissions under this License.\n\n   8. Limitation of Liability. In no event and under no legal theory,\n      whether in tort (including negligence), contract, or otherwise,\n      unless required by applicable law (such as deliberate and grossly\n      negligent acts) or agreed to in writing, shall any Contributor be\n      liable to You for damages, including any direct, indirect, special,\n      incidental, or consequential damages of any character arising as a\n      result of this License or out of the use or inability to use the\n      Work (including but not limited to damages for loss of goodwill,\n      work stoppage, computer failure or malfunction, or any and all\n      other commercial damages or losses), even if such Contributor\n      has been advised of the possibility of such damages.\n\n   9. Accepting Warranty or Additional Liability. While redistributing\n      the Work or Derivative Works thereof, You may choose to offer,\n      and charge a fee for, acceptance of support, warranty, indemnity,\n      or other liability obligations and/or rights consistent with this\n      License. However, in accepting such obligations, You may act only\n      on Your own behalf and on Your sole responsibility, not on behalf\n      of any other Contributor, and only if You agree to indemnify,\n      defend, and hold each Contributor harmless for any liability\n      incurred by, or claims asserted against, such Contributor by reason\n      of your accepting any such warranty or additional liability.\n\n   END OF TERMS AND CONDITIONS\n\n   APPENDIX: How to apply the Apache License to your work.\n\n      To apply the Apache License to your work, attach the following\n      boilerplate notice, with the fields enclosed by brackets \"[]\"\n      replaced with your own identifying information. (Don't include\n      the brackets!)  The text should be enclosed in the appropriate\n      comment syntax for the file format. We also recommend that a\n      file or class name and description of purpose be included on the\n      same \"printed page\" as the copyright notice for easier\n      identification within third-party archives.\n\n   Copyright [yyyy] [name of copyright owner]\n\n   Licensed under the Apache License, Version 2.0 (the \"License\");\n   you may not use this file except in compliance with the License.\n   You may obtain a copy of the License at\n\n       http://www.apache.org/licenses/LICENSE-2.0\n\n   Unless required by applicable law or agreed to in writing, software\n   distributed under the License is distributed on an \"AS IS\" BASIS,\n   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n   See the License for the specific language governing permissions and\n   limitations under the License.\n\n\n--- LLVM Exceptions to the Apache 2.0 License ----\n\nAs an exception, if, as a result of your compiling your source code, portions\nof this Software are embedded into an Object form of such source code, you\nmay redistribute such embedded portions in such Object form without complying\nwith the conditions of Sections 4(a), 4(b) and 4(d) of the License.\n\nIn addition, if you combine or link compiled forms of this Software with\nsoftware that is licensed under the GPLv2 (\"Combined Software\") and if a\ncourt of competent jurisdiction determines that the patent provision (Section\n3), the indemnity provision (Section 9) or other Section of the License\nconflicts with the conditions of the GPLv2, you may retroactively and\nprospectively choose to deem waived or otherwise exclude such Section(s) of\nthe License, but only in their entirety and only with respect to the Combined\nSoftware.",
   "Copyright (c) 2020 Project Developers\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
@@ -1894,6 +1897,28 @@
    ]
   },
   {
+   "name": "fallible-iterator",
+   "version": "0.3.0",
+   "license": "MIT/Apache-2.0",
+   "url": "https://github.com/sfackler/rust-fallible-iterator",
+   "source": "cargo",
+   "texts": [
+    17,
+    112
+   ]
+  },
+  {
+   "name": "fallible-streaming-iterator",
+   "version": "0.1.9",
+   "license": "MIT/Apache-2.0",
+   "url": "https://github.com/sfackler/fallible-streaming-iterator",
+   "source": "cargo",
+   "texts": [
+    17,
+    113
+   ]
+  },
+  {
    "name": "fastrand",
    "version": "2.5.0",
    "license": "Apache-2.0 OR MIT",
@@ -1911,7 +1936,7 @@
    "url": "https://github.com/pdf-rs/fax",
    "source": "cargo",
    "texts": [
-    112
+    114
    ]
   },
   {
@@ -1921,8 +1946,8 @@
    "url": "https://github.com/image-rs/fdeflate",
    "source": "cargo",
    "texts": [
-    113,
-    114
+    115,
+    116
    ]
   },
   {
@@ -1932,7 +1957,7 @@
    "url": "https://github.com/wezterm/wezterm",
    "source": "cargo",
    "texts": [
-    115
+    117
    ]
   },
   {
@@ -1954,7 +1979,7 @@
    "source": "cargo",
    "texts": [
     2,
-    116
+    118
    ]
   },
   {
@@ -1964,7 +1989,7 @@
    "url": "https://github.com/mikedilger/float-cmp",
    "source": "cargo",
    "texts": [
-    117
+    119
    ]
   },
   {
@@ -1975,7 +2000,7 @@
    "source": "cargo",
    "texts": [
     17,
-    118
+    120
    ]
   },
   {
@@ -1985,7 +2010,7 @@
    "url": "https://github.com/yescallop/fluent-uri-rs",
    "source": "cargo",
    "texts": [
-    119
+    121
    ]
   },
   {
@@ -2006,7 +2031,7 @@
    "url": "https://github.com/orlp/foldhash",
    "source": "cargo",
    "texts": [
-    120
+    122
    ]
   },
   {
@@ -2016,8 +2041,8 @@
    "url": "https://github.com/googlefonts/fontations",
    "source": "cargo",
    "texts": [
-    121,
-    122
+    123,
+    124
    ]
   },
   {
@@ -2027,8 +2052,8 @@
    "url": "https://github.com/googlefonts/fontations",
    "source": "cargo",
    "texts": [
-    123,
-    124
+    125,
+    126
    ]
   },
   {
@@ -2038,7 +2063,7 @@
    "url": "https://github.com/Riey/fontconfig-parser",
    "source": "cargo",
    "texts": [
-    125
+    127
    ]
   },
   {
@@ -2048,7 +2073,7 @@
    "url": "https://github.com/RazrFalcon/fontdb",
    "source": "cargo",
    "texts": [
-    126
+    128
    ]
   },
   {
@@ -2058,7 +2083,7 @@
    "url": "https://github.com/RazrFalcon/fontdb",
    "source": "cargo",
    "texts": [
-    126
+    128
    ]
   },
   {
@@ -2069,7 +2094,7 @@
    "source": "cargo",
    "texts": [
     17,
-    127
+    129
    ]
   },
   {
@@ -2080,7 +2105,7 @@
    "source": "cargo",
    "texts": [
     17,
-    127
+    129
    ]
   },
   {
@@ -2091,7 +2116,7 @@
    "source": "cargo",
    "texts": [
     17,
-    127
+    129
    ]
   },
   {
@@ -2102,7 +2127,7 @@
    "source": "cargo",
    "texts": [
     2,
-    128
+    130
    ]
   },
   {
@@ -2112,7 +2137,7 @@
    "url": "https://github.com/PistonDevelopers/freetype-sys.git",
    "source": "cargo",
    "texts": [
-    129
+    131
    ]
   },
   {
@@ -2123,7 +2148,7 @@
    "source": "cargo",
    "texts": [
     2,
-    130
+    132
    ]
   },
   {
@@ -2133,8 +2158,8 @@
    "url": "https://github.com/rust-lang/futures-rs",
    "source": "cargo",
    "texts": [
-    131,
-    132
+    133,
+    134
    ]
   },
   {
@@ -2144,8 +2169,8 @@
    "url": "https://github.com/rust-lang/futures-rs",
    "source": "cargo",
    "texts": [
-    131,
-    132
+    133,
+    134
    ]
   },
   {
@@ -2155,8 +2180,8 @@
    "url": "https://github.com/rust-lang/futures-rs",
    "source": "cargo",
    "texts": [
-    131,
-    132
+    133,
+    134
    ]
   },
   {
@@ -2166,8 +2191,8 @@
    "url": "https://github.com/rust-lang/futures-rs",
    "source": "cargo",
    "texts": [
-    131,
-    132
+    133,
+    134
    ]
   },
   {
@@ -2177,8 +2202,8 @@
    "url": "https://github.com/rust-lang/futures-rs",
    "source": "cargo",
    "texts": [
-    131,
-    132
+    133,
+    134
    ]
   },
   {
@@ -2200,8 +2225,8 @@
    "url": "https://github.com/rust-lang/futures-rs",
    "source": "cargo",
    "texts": [
-    131,
-    132
+    133,
+    134
    ]
   },
   {
@@ -2211,8 +2236,8 @@
    "url": "https://github.com/rust-lang/futures-rs",
    "source": "cargo",
    "texts": [
-    131,
-    132
+    133,
+    134
    ]
   },
   {
@@ -2222,8 +2247,8 @@
    "url": "https://github.com/rust-lang/futures-rs",
    "source": "cargo",
    "texts": [
-    131,
-    132
+    133,
+    134
    ]
   },
   {
@@ -2233,8 +2258,8 @@
    "url": "https://github.com/rust-lang/futures-rs",
    "source": "cargo",
    "texts": [
-    131,
-    132
+    133,
+    134
    ]
   },
   {
@@ -2244,7 +2269,7 @@
    "url": "https://github.com/fizyk20/generic-array.git",
    "source": "cargo",
    "texts": [
-    133
+    135
    ]
   },
   {
@@ -2264,8 +2289,8 @@
    "url": "https://github.com/rust-random/getrandom",
    "source": "cargo",
    "texts": [
-    134,
-    135
+    136,
+    137
    ]
   },
   {
@@ -2275,8 +2300,8 @@
    "url": "https://github.com/rust-random/getrandom",
    "source": "cargo",
    "texts": [
-    134,
-    136
+    136,
+    138
    ]
   },
   {
@@ -2286,8 +2311,8 @@
    "url": "https://github.com/rust-random/getrandom",
    "source": "cargo",
    "texts": [
-    134,
-    137
+    136,
+    139
    ]
   },
   {
@@ -2298,7 +2323,7 @@
    "source": "cargo",
    "texts": [
     2,
-    138
+    140
    ]
   },
   {
@@ -2309,7 +2334,7 @@
    "source": "cargo",
    "texts": [
     2,
-    139
+    141
    ]
   },
   {
@@ -2342,7 +2367,7 @@
    "url": "https://github.com/gilnaa/globwalk",
    "source": "cargo",
    "texts": [
-    140
+    142
    ]
   },
   {
@@ -2354,7 +2379,7 @@
    "texts": [
     2,
     6,
-    141
+    143
    ]
   },
   {
@@ -2364,8 +2389,8 @@
    "url": "https://github.com/Traverse-Research/gpu-allocator",
    "source": "cargo",
    "texts": [
-    142,
-    143
+    144,
+    145
    ]
   },
   {
@@ -2375,7 +2400,7 @@
    "url": "https://github.com/longbridge/gpui-kit",
    "source": "cargo",
    "texts": [
-    144
+    146
    ]
   },
   {
@@ -2385,7 +2410,7 @@
    "url": "https://github.com/longbridge/gpui-kit",
    "source": "cargo",
    "texts": [
-    144
+    146
    ]
   },
   {
@@ -2395,7 +2420,7 @@
    "url": "https://crates.io/crates/gpui-component-macros",
    "source": "cargo",
    "texts": [
-    144
+    146
    ]
   },
   {
@@ -2405,7 +2430,7 @@
    "url": "https://github.com/longbridge/gpui-kit",
    "source": "cargo",
    "texts": [
-    145
+    147
    ]
   },
   {
@@ -2415,7 +2440,7 @@
    "url": "https://github.com/zed-industries/zed",
    "source": "cargo",
    "texts": [
-    146
+    148
    ]
   },
   {
@@ -2425,7 +2450,7 @@
    "url": "https://github.com/zed-industries/zed",
    "source": "cargo",
    "texts": [
-    146
+    148
    ]
   },
   {
@@ -2435,7 +2460,7 @@
    "url": "https://github.com/zed-industries/zed",
    "source": "cargo",
    "texts": [
-    146
+    148
    ]
   },
   {
@@ -2445,7 +2470,7 @@
    "url": "https://github.com/zed-industries/zed",
    "source": "cargo",
    "texts": [
-    146
+    148
    ]
   },
   {
@@ -2455,7 +2480,7 @@
    "url": "https://github.com/zed-industries/zed",
    "source": "cargo",
    "texts": [
-    146
+    148
    ]
   },
   {
@@ -2465,7 +2490,7 @@
    "url": "https://github.com/zed-industries/zed",
    "source": "cargo",
    "texts": [
-    146
+    148
    ]
   },
   {
@@ -2475,7 +2500,7 @@
    "url": "https://github.com/zed-industries/zed",
    "source": "cargo",
    "texts": [
-    146
+    148
    ]
   },
   {
@@ -2485,7 +2510,7 @@
    "url": "https://github.com/zed-industries/zed",
    "source": "cargo",
    "texts": [
-    146
+    148
    ]
   },
   {
@@ -2495,7 +2520,7 @@
    "url": "https://github.com/zed-industries/zed",
    "source": "cargo",
    "texts": [
-    146
+    148
    ]
   },
   {
@@ -2505,7 +2530,7 @@
    "url": "https://github.com/zed-industries/zed",
    "source": "cargo",
    "texts": [
-    146
+    148
    ]
   },
   {
@@ -2515,7 +2540,7 @@
    "url": "https://github.com/zed-industries/zed",
    "source": "cargo",
    "texts": [
-    146
+    148
    ]
   },
   {
@@ -2525,7 +2550,7 @@
    "url": "https://github.com/zed-industries/zed",
    "source": "cargo",
    "texts": [
-    146
+    148
    ]
   },
   {
@@ -2535,7 +2560,7 @@
    "url": "https://github.com/zed-industries/zed",
    "source": "cargo",
    "texts": [
-    146
+    148
    ]
   },
   {
@@ -2545,7 +2570,7 @@
    "url": "https://github.com/zed-industries/zed",
    "source": "cargo",
    "texts": [
-    146
+    148
    ]
   },
   {
@@ -2555,7 +2580,7 @@
    "url": "https://github.com/zed-industries/zed",
    "source": "cargo",
    "texts": [
-    146
+    148
    ]
   },
   {
@@ -2565,7 +2590,7 @@
    "url": "https://github.com/zed-industries/zed",
    "source": "cargo",
    "texts": [
-    146
+    148
    ]
   },
   {
@@ -2575,7 +2600,7 @@
    "url": "https://github.com/bourumir-wyngs/granit-parser",
    "source": "cargo",
    "texts": [
-    147
+    149
    ]
   },
   {
@@ -2585,8 +2610,8 @@
    "url": "https://github.com/VoidStarKat/half-rs",
    "source": "cargo",
    "texts": [
-    113,
-    148
+    115,
+    150
    ]
   },
   {
@@ -2596,7 +2621,7 @@
    "url": "https://github.com/harfbuzz/harfrust",
    "source": "cargo",
    "texts": [
-    149
+    151
    ]
   },
   {
@@ -2606,7 +2631,7 @@
    "url": "https://github.com/harfbuzz/harfrust",
    "source": "cargo",
    "texts": [
-    149
+    151
    ]
   },
   {
@@ -2617,7 +2642,7 @@
    "source": "cargo",
    "texts": [
     2,
-    150
+    152
    ]
   },
   {
@@ -2661,7 +2686,7 @@
    "source": "cargo",
    "texts": [
     2,
-    151
+    153
    ]
   },
   {
@@ -2672,7 +2697,7 @@
    "source": "cargo",
    "texts": [
     2,
-    139
+    141
    ]
   },
   {
@@ -2683,7 +2708,7 @@
    "source": "cargo",
    "texts": [
     17,
-    152
+    154
    ]
   },
   {
@@ -2694,7 +2719,7 @@
    "source": "cargo",
    "texts": [
     7,
-    153
+    155
    ]
   },
   {
@@ -2727,7 +2752,7 @@
    "source": "cargo",
    "texts": [
     2,
-    154
+    156
    ]
   },
   {
@@ -2737,8 +2762,8 @@
    "url": "https://github.com/hyperium/http",
    "source": "cargo",
    "texts": [
-    155,
-    156
+    157,
+    158
    ]
   },
   {
@@ -2748,7 +2773,7 @@
    "url": "https://github.com/hyperium/http-body",
    "source": "cargo",
    "texts": [
-    157
+    159
    ]
   },
   {
@@ -2758,7 +2783,7 @@
    "url": "https://github.com/hyperium/http-body",
    "source": "cargo",
    "texts": [
-    157
+    159
    ]
   },
   {
@@ -2769,7 +2794,7 @@
    "source": "cargo",
    "texts": [
     2,
-    158
+    160
    ]
   },
   {
@@ -2779,8 +2804,8 @@
    "url": "https://github.com/pyfisch/httpdate",
    "source": "cargo",
    "texts": [
-    159,
-    160
+    161,
+    162
    ]
   },
   {
@@ -2791,7 +2816,7 @@
    "source": "cargo",
    "texts": [
     7,
-    161
+    163
    ]
   },
   {
@@ -2801,7 +2826,7 @@
    "url": "https://github.com/hyperium/hyper",
    "source": "cargo",
    "texts": [
-    162
+    164
    ]
   },
   {
@@ -2812,8 +2837,8 @@
    "source": "cargo",
    "texts": [
     2,
-    163,
-    164
+    165,
+    166
    ]
   },
   {
@@ -2823,7 +2848,7 @@
    "url": "https://github.com/hyperium/hyper-util",
    "source": "cargo",
    "texts": [
-    165
+    167
    ]
   },
   {
@@ -2833,8 +2858,8 @@
    "url": "https://github.com/strawlab/iana-time-zone",
    "source": "cargo",
    "texts": [
-    166,
-    167
+    168,
+    169
    ]
   },
   {
@@ -2844,7 +2869,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -2854,7 +2879,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -2864,7 +2889,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -2874,7 +2899,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -2884,7 +2909,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -2894,7 +2919,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -2904,7 +2929,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -2914,7 +2939,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -2924,7 +2949,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -2934,7 +2959,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -2944,7 +2969,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -2966,7 +2991,7 @@
    "source": "cargo",
    "texts": [
     2,
-    169
+    171
    ]
   },
   {
@@ -2988,8 +3013,8 @@
    "url": "https://github.com/image-rs/image",
    "source": "cargo",
    "texts": [
-    113,
-    114
+    115,
+    116
    ]
   },
   {
@@ -2999,8 +3024,8 @@
    "url": "https://github.com/image-rs/image-webp",
    "source": "cargo",
    "texts": [
-    113,
-    114
+    115,
+    116
    ]
   },
   {
@@ -3010,7 +3035,7 @@
    "url": "https://github.com/Roughsketch/imagesize",
    "source": "cargo",
    "texts": [
-    170
+    172
    ]
   },
   {
@@ -3021,7 +3046,7 @@
    "source": "cargo",
    "texts": [
     2,
-    171
+    173
    ]
   },
   {
@@ -3031,7 +3056,7 @@
    "url": "https://github.com/hannobraun/inotify-rs",
    "source": "cargo",
    "texts": [
-    172
+    174
    ]
   },
   {
@@ -3041,7 +3066,7 @@
    "url": "https://github.com/hannobraun/inotify-sys",
    "source": "cargo",
    "texts": [
-    172
+    174
    ]
   },
   {
@@ -3052,7 +3077,7 @@
    "source": "cargo",
    "texts": [
     7,
-    173
+    175
    ]
   },
   {
@@ -3062,7 +3087,7 @@
    "url": "https://github.com/sebcrozet/instant",
    "source": "cargo",
    "texts": [
-    174
+    176
    ]
   },
   {
@@ -3083,8 +3108,8 @@
    "url": "https://github.com/krisprice/ipnet",
    "source": "cargo",
    "texts": [
-    175,
-    176
+    177,
+    178
    ]
   },
   {
@@ -3094,7 +3119,7 @@
    "url": "https://github.com/TheLarkInn/is-docker",
    "source": "cargo",
    "texts": [
-    177
+    179
    ]
   },
   {
@@ -3104,7 +3129,7 @@
    "url": "https://github.com/TheLarkInn/is-wsl",
    "source": "cargo",
    "texts": [
-    177
+    179
    ]
   },
   {
@@ -3255,7 +3280,7 @@
    "source": "cargo",
    "texts": [
     22,
-    178
+    180
    ]
   },
   {
@@ -3276,7 +3301,7 @@
    "url": "https://github.com/johannesvollmer/lebe",
    "source": "cargo",
    "texts": [
-    179
+    181
    ]
   },
   {
@@ -3287,7 +3312,7 @@
    "source": "cargo",
    "texts": [
     14,
-    180
+    182
    ]
   },
   {
@@ -3297,7 +3322,7 @@
    "url": "https://github.com/nagisa/rust_libloading/",
    "source": "cargo",
    "texts": [
-    181
+    183
    ]
   },
   {
@@ -3307,7 +3332,17 @@
    "url": "https://github.com/rust-lang/compiler-builtins",
    "source": "cargo",
    "texts": [
-    182
+    184
+   ]
+  },
+  {
+   "name": "libsqlite3-sys",
+   "version": "0.40.0",
+   "license": "MIT",
+   "url": "https://github.com/rusqlite/rusqlite",
+   "source": "cargo",
+   "texts": [
+    185
    ]
   },
   {
@@ -3317,8 +3352,8 @@
    "url": "https://github.com/linebender/raw_resource_handle",
    "source": "cargo",
    "texts": [
-    113,
-    148
+    115,
+    150
    ]
   },
   {
@@ -3350,9 +3385,9 @@
    "url": "https://github.com/sunfishcode/linux-raw-sys",
    "source": "cargo",
    "texts": [
-    183,
+    186,
     2,
-    184,
+    187,
     6
    ]
   },
@@ -3363,7 +3398,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -3374,7 +3409,7 @@
    "source": "cargo",
    "texts": [
     14,
-    185
+    188
    ]
   },
   {
@@ -3385,7 +3420,7 @@
    "source": "cargo",
    "texts": [
     2,
-    186
+    189
    ]
   },
   {
@@ -3406,7 +3441,7 @@
    "url": "https://github.com/gluon-lang/lsp-types",
    "source": "cargo",
    "texts": [
-    187
+    190
    ]
   },
   {
@@ -3416,8 +3451,8 @@
    "url": "https://github.com/nical/lyon",
    "source": "cargo",
    "texts": [
-    188,
-    189
+    191,
+    192
    ]
   },
   {
@@ -3427,8 +3462,8 @@
    "url": "https://github.com/nical/lyon",
    "source": "cargo",
    "texts": [
-    188,
-    189
+    191,
+    192
    ]
   },
   {
@@ -3438,8 +3473,8 @@
    "url": "https://github.com/reem/rust-mac.git",
    "source": "cargo",
    "texts": [
-    190,
-    191
+    193,
+    194
    ]
   },
   {
@@ -3450,8 +3485,8 @@
    "source": "cargo",
    "texts": [
     14,
-    192,
-    193
+    195,
+    196
    ]
   },
   {
@@ -3461,7 +3496,7 @@
    "url": "https://github.com/wooorm/markdown-rs",
    "source": "cargo",
    "texts": [
-    194
+    197
    ]
   },
   {
@@ -3472,7 +3507,7 @@
    "source": "cargo",
    "texts": [
     2,
-    154
+    156
    ]
   },
   {
@@ -3483,7 +3518,7 @@
    "source": "cargo",
    "texts": [
     2,
-    154
+    156
    ]
   },
   {
@@ -3493,8 +3528,8 @@
    "url": "https://github.com/ibraheemdev/matchit",
    "source": "cargo",
    "texts": [
-    195,
-    196
+    198,
+    199
    ]
   },
   {
@@ -3505,7 +3540,7 @@
    "source": "cargo",
    "texts": [
     7,
-    197
+    200
    ]
   },
   {
@@ -3527,8 +3562,8 @@
    "url": "https://github.com/RazrFalcon/memmap2-rs",
    "source": "cargo",
    "texts": [
-    198,
-    199
+    201,
+    202
    ]
   },
   {
@@ -3539,7 +3574,7 @@
    "source": "cargo",
    "texts": [
     2,
-    200
+    203
    ]
   },
   {
@@ -3549,7 +3584,7 @@
    "url": "https://github.com/abonander/mime_guess",
    "source": "cargo",
    "texts": [
-    201
+    204
    ]
   },
   {
@@ -3559,7 +3594,7 @@
    "url": "https://github.com/jedisct1/rust-minisign-verify",
    "source": "cargo",
    "texts": [
-    202
+    205
    ]
   },
   {
@@ -3569,10 +3604,10 @@
    "url": "https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide",
    "source": "cargo",
    "texts": [
-    203,
-    113,
-    204,
-    205
+    206,
+    115,
+    207,
+    208
    ]
   },
   {
@@ -3582,10 +3617,10 @@
    "url": "https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide",
    "source": "cargo",
    "texts": [
-    203,
-    113,
-    204,
-    205
+    206,
+    115,
+    207,
+    208
    ]
   },
   {
@@ -3595,7 +3630,7 @@
    "url": "https://github.com/tokio-rs/mio",
    "source": "cargo",
    "texts": [
-    206
+    209
    ]
   },
   {
@@ -3616,8 +3651,8 @@
    "url": "https://github.com/awxkee/moxcms.git",
    "source": "cargo",
    "texts": [
-    207,
-    208
+    210,
+    211
    ]
   },
   {
@@ -3628,7 +3663,7 @@
    "source": "cargo",
    "texts": [
     22,
-    209
+    212
    ]
   },
   {
@@ -3638,7 +3673,7 @@
    "url": "https://github.com/hsivonen/multiversion_no_op",
    "source": "cargo",
    "texts": [
-    210,
+    213,
     22,
     99
    ]
@@ -3651,7 +3686,7 @@
    "source": "cargo",
    "texts": [
     22,
-    209
+    212
    ]
   },
   {
@@ -3661,8 +3696,8 @@
    "url": "https://github.com/gfx-rs/wgpu",
    "source": "cargo",
    "texts": [
-    113,
-    211
+    115,
+    214
    ]
   },
   {
@@ -3672,8 +3707,8 @@
    "url": "https://github.com/gfx-rs/wgpu",
    "source": "cargo",
    "texts": [
-    113,
-    211
+    115,
+    214
    ]
   },
   {
@@ -3683,7 +3718,7 @@
    "url": "https://github.com/mbrubeck/rust-debug-unreachable",
    "source": "cargo",
    "texts": [
-    212
+    215
    ]
   },
   {
@@ -3693,7 +3728,7 @@
    "url": "https://github.com/nix-rust/nix",
    "source": "cargo",
    "texts": [
-    213
+    216
    ]
   },
   {
@@ -3703,7 +3738,7 @@
    "url": "https://github.com/nix-rust/nix",
    "source": "cargo",
    "texts": [
-    213
+    216
    ]
   },
   {
@@ -3714,7 +3749,7 @@
    "source": "cargo",
    "texts": [
     22,
-    214
+    217
    ]
   },
   {
@@ -3724,10 +3759,10 @@
    "url": "https://github.com/dylni/normpath",
    "source": "cargo",
    "texts": [
-    215,
-    113,
-    216,
-    217
+    218,
+    115,
+    219,
+    220
    ]
   },
   {
@@ -3737,7 +3772,7 @@
    "url": "https://github.com/notify-rs/notify.git",
    "source": "cargo",
    "texts": [
-    218
+    221
    ]
   },
   {
@@ -3748,7 +3783,7 @@
    "source": "cargo",
    "texts": [
     17,
-    219
+    222
    ]
   },
   {
@@ -3758,8 +3793,8 @@
    "url": "https://github.com/notify-rs/notify.git",
    "source": "cargo",
    "texts": [
-    220,
-    221
+    223,
+    224
    ]
   },
   {
@@ -3781,7 +3816,7 @@
    "source": "cargo",
    "texts": [
     2,
-    158
+    160
    ]
   },
   {
@@ -3824,8 +3859,8 @@
    "url": "https://github.com/jhpratt/num-conv",
    "source": "cargo",
    "texts": [
-    113,
-    222
+    115,
+    225
    ]
   },
   {
@@ -3889,7 +3924,7 @@
    "url": "https://github.com/madsmtm/objc2",
    "source": "cargo",
    "texts": [
-    223
+    226
    ]
   },
   {
@@ -3909,7 +3944,7 @@
    "url": "https://github.com/madsmtm/objc2",
    "source": "cargo",
    "texts": [
-    224
+    227
    ]
   },
   {
@@ -3919,25 +3954,13 @@
    "url": "https://github.com/madsmtm/objc2",
    "source": "cargo",
    "texts": [
-    225,
-    226,
-    224
+    228,
+    229,
+    227
    ]
   },
   {
    "name": "objc2-cloud-kit",
-   "version": "0.3.2",
-   "license": "Zlib OR Apache-2.0 OR MIT",
-   "url": "https://github.com/madsmtm/objc2",
-   "source": "cargo",
-   "texts": [
-    227,
-    228,
-    229
-   ]
-  },
-  {
-   "name": "objc2-core-data",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
    "url": "https://github.com/madsmtm/objc2",
@@ -3949,7 +3972,7 @@
    ]
   },
   {
-   "name": "objc2-core-foundation",
+   "name": "objc2-core-data",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
    "url": "https://github.com/madsmtm/objc2",
@@ -3961,7 +3984,7 @@
    ]
   },
   {
-   "name": "objc2-core-graphics",
+   "name": "objc2-core-foundation",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
    "url": "https://github.com/madsmtm/objc2",
@@ -3973,7 +3996,7 @@
    ]
   },
   {
-   "name": "objc2-core-image",
+   "name": "objc2-core-graphics",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
    "url": "https://github.com/madsmtm/objc2",
@@ -3985,7 +4008,7 @@
    ]
   },
   {
-   "name": "objc2-core-services",
+   "name": "objc2-core-image",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
    "url": "https://github.com/madsmtm/objc2",
@@ -3997,7 +4020,7 @@
    ]
   },
   {
-   "name": "objc2-core-text",
+   "name": "objc2-core-services",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
    "url": "https://github.com/madsmtm/objc2",
@@ -4009,7 +4032,7 @@
    ]
   },
   {
-   "name": "objc2-core-video",
+   "name": "objc2-core-text",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
    "url": "https://github.com/madsmtm/objc2",
@@ -4018,6 +4041,18 @@
     248,
     249,
     250
+   ]
+  },
+  {
+   "name": "objc2-core-video",
+   "version": "0.3.2",
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "url": "https://github.com/madsmtm/objc2",
+   "source": "cargo",
+   "texts": [
+    251,
+    252,
+    253
    ]
   },
   {
@@ -4037,7 +4072,7 @@
    "url": "https://github.com/madsmtm/objc2",
    "source": "cargo",
    "texts": [
-    251
+    254
    ]
   },
   {
@@ -4047,23 +4082,11 @@
    "url": "https://github.com/madsmtm/objc2",
    "source": "cargo",
    "texts": [
-    251
-   ]
-  },
-  {
-   "name": "objc2-metal",
-   "version": "0.3.2",
-   "license": "Zlib OR Apache-2.0 OR MIT",
-   "url": "https://github.com/madsmtm/objc2",
-   "source": "cargo",
-   "texts": [
-    252,
-    253,
     254
    ]
   },
   {
-   "name": "objc2-quartz-core",
+   "name": "objc2-metal",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
    "url": "https://github.com/madsmtm/objc2",
@@ -4075,7 +4098,7 @@
    ]
   },
   {
-   "name": "objc2-security",
+   "name": "objc2-quartz-core",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
    "url": "https://github.com/madsmtm/objc2",
@@ -4087,7 +4110,7 @@
    ]
   },
   {
-   "name": "objc2-uniform-type-identifiers",
+   "name": "objc2-security",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
    "url": "https://github.com/madsmtm/objc2",
@@ -4099,7 +4122,7 @@
    ]
   },
   {
-   "name": "objc2-user-notifications",
+   "name": "objc2-uniform-type-identifiers",
    "version": "0.3.2",
    "license": "Zlib OR Apache-2.0 OR MIT",
    "url": "https://github.com/madsmtm/objc2",
@@ -4111,6 +4134,18 @@
    ]
   },
   {
+   "name": "objc2-user-notifications",
+   "version": "0.3.2",
+   "license": "Zlib OR Apache-2.0 OR MIT",
+   "url": "https://github.com/madsmtm/objc2",
+   "source": "cargo",
+   "texts": [
+    267,
+    268,
+    269
+   ]
+  },
+  {
    "name": "object",
    "version": "0.40.0",
    "license": "Apache-2.0 OR MIT",
@@ -4118,7 +4153,7 @@
    "source": "cargo",
    "texts": [
     2,
-    267
+    270
    ]
   },
   {
@@ -4139,7 +4174,7 @@
    "url": "https://github.com/linux-credentials/oo7",
    "source": "cargo",
    "texts": [
-    268
+    271
    ]
   },
   {
@@ -4149,7 +4184,7 @@
    "url": "https://github.com/Byron/open-rs",
    "source": "cargo",
    "texts": [
-    269
+    272
    ]
   },
   {
@@ -4170,7 +4205,7 @@
    "url": "https://github.com/soc/option-ext.git",
    "source": "cargo",
    "texts": [
-    270
+    273
    ]
   },
   {
@@ -4180,7 +4215,7 @@
    "url": "https://github.com/reem/rust-ordered-float",
    "source": "cargo",
    "texts": [
-    212
+    215
    ]
   },
   {
@@ -4203,7 +4238,7 @@
    "texts": [
     2,
     6,
-    271
+    274
    ]
   },
   {
@@ -4214,7 +4249,7 @@
    "source": "cargo",
    "texts": [
     2,
-    186
+    189
    ]
   },
   {
@@ -4225,7 +4260,7 @@
    "source": "cargo",
    "texts": [
     2,
-    186
+    189
    ]
   },
   {
@@ -4246,8 +4281,8 @@
    "url": "https://github.com/servo/pathfinder",
    "source": "cargo",
    "texts": [
-    272,
-    273
+    275,
+    276
    ]
   },
   {
@@ -4257,8 +4292,8 @@
    "url": "https://github.com/servo/pathfinder",
    "source": "cargo",
    "texts": [
-    272,
-    273
+    275,
+    276
    ]
   },
   {
@@ -4269,7 +4304,7 @@
    "source": "cargo",
    "texts": [
     7,
-    274
+    277
    ]
   },
   {
@@ -4290,7 +4325,7 @@
    "url": "https://github.com/rust-phf/rust-phf",
    "source": "cargo",
    "texts": [
-    275
+    278
    ]
   },
   {
@@ -4300,7 +4335,7 @@
    "url": "https://github.com/rust-phf/rust-phf",
    "source": "cargo",
    "texts": [
-    275
+    278
    ]
   },
   {
@@ -4310,7 +4345,7 @@
    "url": "https://github.com/rust-phf/rust-phf",
    "source": "cargo",
    "texts": [
-    275
+    278
    ]
   },
   {
@@ -4320,7 +4355,7 @@
    "url": "https://github.com/rust-phf/rust-phf",
    "source": "cargo",
    "texts": [
-    275
+    278
    ]
   },
   {
@@ -4330,7 +4365,7 @@
    "url": "https://github.com/rust-phf/rust-phf",
    "source": "cargo",
    "texts": [
-    275
+    278
    ]
   },
   {
@@ -4340,7 +4375,7 @@
    "url": "https://github.com/rust-phf/rust-phf",
    "source": "cargo",
    "texts": [
-    275
+    278
    ]
   },
   {
@@ -4350,7 +4385,7 @@
    "url": "https://github.com/RazrFalcon/pico-args",
    "source": "cargo",
    "texts": [
-    276
+    279
    ]
   },
   {
@@ -4360,7 +4395,7 @@
    "url": "https://github.com/taiki-e/pin-project",
    "source": "cargo",
    "texts": [
-    113,
+    115,
     6
    ]
   },
@@ -4371,7 +4406,7 @@
    "url": "https://github.com/taiki-e/pin-project",
    "source": "cargo",
    "texts": [
-    113,
+    115,
     6
    ]
   },
@@ -4382,7 +4417,7 @@
    "url": "https://github.com/taiki-e/pin-project-lite",
    "source": "cargo",
    "texts": [
-    113,
+    115,
     6
    ]
   },
@@ -4405,7 +4440,7 @@
    "source": "cargo",
    "texts": [
     2,
-    277
+    280
    ]
   },
   {
@@ -4427,7 +4462,7 @@
    "source": "cargo",
    "texts": [
     2,
-    278
+    281
    ]
   },
   {
@@ -4438,7 +4473,7 @@
    "source": "cargo",
    "texts": [
     22,
-    178
+    180
    ]
   },
   {
@@ -4448,7 +4483,7 @@
    "url": "https://github.com/wezterm/wezterm",
    "source": "cargo",
    "texts": [
-    115
+    117
    ]
   },
   {
@@ -4458,7 +4493,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -4468,8 +4503,8 @@
    "url": "https://github.com/jhpratt/powerfmt",
    "source": "cargo",
    "texts": [
-    279,
-    280
+    282,
+    283
    ]
   },
   {
@@ -4479,8 +4514,8 @@
    "url": "https://github.com/cryptocorrosion/cryptocorrosion",
    "source": "cargo",
    "texts": [
-    281,
-    282
+    284,
+    285
    ]
   },
   {
@@ -4490,7 +4525,7 @@
    "url": "https://github.com/emilio/precomputed-hash",
    "source": "cargo",
    "texts": [
-    283
+    286
    ]
   },
   {
@@ -4501,7 +4536,7 @@
    "source": "cargo",
    "texts": [
     38,
-    284
+    287
    ]
   },
   {
@@ -4533,8 +4568,8 @@
    "url": "https://github.com/aclysma/profiling",
    "source": "cargo",
    "texts": [
-    285,
-    286
+    288,
+    289
    ]
   },
   {
@@ -4544,8 +4579,8 @@
    "url": "https://github.com/aclysma/profiling",
    "source": "cargo",
    "texts": [
-    285,
-    286
+    288,
+    289
    ]
   },
   {
@@ -4555,8 +4590,8 @@
    "url": "https://github.com/awxkee/pxfm",
    "source": "cargo",
    "texts": [
-    207,
-    208
+    210,
+    211
    ]
   },
   {
@@ -4567,7 +4602,7 @@
    "source": "cargo",
    "texts": [
     38,
-    287
+    290
    ]
   },
   {
@@ -4578,7 +4613,7 @@
    "source": "cargo",
    "texts": [
     17,
-    288
+    291
    ]
   },
   {
@@ -4588,7 +4623,7 @@
    "url": "https://github.com/tafia/quick-xml",
    "source": "cargo",
    "texts": [
-    289
+    292
    ]
   },
   {
@@ -4609,9 +4644,9 @@
    "url": "https://github.com/rust-random/rand",
    "source": "cargo",
    "texts": [
-    290,
-    291,
-    292
+    293,
+    294,
+    295
    ]
   },
   {
@@ -4621,9 +4656,9 @@
    "url": "https://github.com/rust-random/rand",
    "source": "cargo",
    "texts": [
-    290,
-    291,
-    292
+    293,
+    294,
+    295
    ]
   },
   {
@@ -4633,9 +4668,9 @@
    "url": "https://github.com/rust-random/rand",
    "source": "cargo",
    "texts": [
-    290,
     293,
-    292
+    296,
+    295
    ]
   },
   {
@@ -4645,8 +4680,8 @@
    "url": "https://github.com/jeffparsons/rangemap",
    "source": "cargo",
    "texts": [
-    294,
-    295
+    297,
+    298
    ]
   },
   {
@@ -4656,9 +4691,9 @@
    "url": "https://github.com/rust-windowing/raw-window-handle",
    "source": "cargo",
    "texts": [
-    113,
-    296,
-    297
+    115,
+    299,
+    300
    ]
   },
   {
@@ -4669,7 +4704,7 @@
    "source": "cargo",
    "texts": [
     2,
-    298
+    301
    ]
   },
   {
@@ -4680,7 +4715,7 @@
    "source": "cargo",
    "texts": [
     2,
-    298
+    301
    ]
   },
   {
@@ -4690,8 +4725,8 @@
    "url": "https://github.com/googlefonts/fontations",
    "source": "cargo",
    "texts": [
-    121,
-    122
+    123,
+    124
    ]
   },
   {
@@ -4701,8 +4736,8 @@
    "url": "https://github.com/googlefonts/fontations",
    "source": "cargo",
    "texts": [
-    123,
-    124
+    125,
+    126
    ]
   },
   {
@@ -4768,7 +4803,7 @@
    "source": "cargo",
    "texts": [
     2,
-    299
+    302
    ]
   },
   {
@@ -4778,8 +4813,8 @@
    "url": "https://github.com/seanmonstar/reqwest",
    "source": "cargo",
    "texts": [
-    300,
-    301
+    303,
+    304
    ]
   },
   {
@@ -4789,8 +4824,8 @@
    "url": "https://github.com/seanmonstar/reqwest",
    "source": "cargo",
    "texts": [
-    300,
-    302
+    303,
+    305
    ]
   },
   {
@@ -4800,8 +4835,8 @@
    "url": "https://github.com/linebender/resvg",
    "source": "cargo",
    "texts": [
-    113,
-    303
+    115,
+    306
    ]
   },
   {
@@ -4811,7 +4846,7 @@
    "url": "https://github.com/kornelski/rust-rgb",
    "source": "cargo",
    "texts": [
-    304
+    307
    ]
   },
   {
@@ -4821,9 +4856,9 @@
    "url": "https://github.com/briansmith/ring",
    "source": "cargo",
    "texts": [
-    305,
-    306,
-    307
+    308,
+    309,
+    310
    ]
   },
   {
@@ -4833,8 +4868,8 @@
    "url": "https://github.com/cessen/ropey",
    "source": "cargo",
    "texts": [
-    308,
-    309
+    311,
+    312
    ]
   },
   {
@@ -4845,7 +4880,7 @@
    "source": "cargo",
    "texts": [
     2,
-    310
+    313
    ]
   },
   {
@@ -4855,7 +4890,7 @@
    "url": "https://github.com/DelSkayn/rquickjs.git",
    "source": "cargo",
    "texts": [
-    311
+    314
    ]
   },
   {
@@ -4865,7 +4900,7 @@
    "url": "https://github.com/DelSkayn/rquickjs.git",
    "source": "cargo",
    "texts": [
-    311
+    314
    ]
   },
   {
@@ -4875,7 +4910,17 @@
    "url": "https://github.com/DelSkayn/rquickjs.git",
    "source": "cargo",
    "texts": [
-    311
+    314
+   ]
+  },
+  {
+   "name": "rusqlite",
+   "version": "0.43.0",
+   "license": "MIT",
+   "url": "https://github.com/rusqlite/rusqlite",
+   "source": "cargo",
+   "texts": [
+    185
    ]
   },
   {
@@ -4885,7 +4930,7 @@
    "url": "https://pyrossh.dev/repos/rust-embed",
    "source": "cargo",
    "texts": [
-    312
+    315
    ]
   },
   {
@@ -4895,7 +4940,7 @@
    "url": "https://pyrossh.dev/repos/rust-embed",
    "source": "cargo",
    "texts": [
-    312
+    315
    ]
   },
   {
@@ -4905,7 +4950,7 @@
    "url": "https://pyrossh.dev/repos/rust-embed",
    "source": "cargo",
    "texts": [
-    312
+    315
    ]
   },
   {
@@ -4915,7 +4960,7 @@
    "url": "https://github.com/longbridge/rust-i18n",
    "source": "cargo",
    "texts": [
-    313
+    316
    ]
   },
   {
@@ -4925,7 +4970,7 @@
    "url": "https://github.com/longbridge/rust-i18n",
    "source": "cargo",
    "texts": [
-    313
+    316
    ]
   },
   {
@@ -4935,7 +4980,7 @@
    "url": "https://github.com/longbridge/rust-i18n",
    "source": "cargo",
    "texts": [
-    313
+    316
    ]
   },
   {
@@ -4978,9 +5023,9 @@
    "url": "https://github.com/bytecodealliance/rustix",
    "source": "cargo",
    "texts": [
-    314,
+    317,
     2,
-    184,
+    187,
     6
    ]
   },
@@ -4991,9 +5036,9 @@
    "url": "https://github.com/sunfishcode/rustix-openpty",
    "source": "cargo",
    "texts": [
-    315,
+    318,
     2,
-    184,
+    187,
     6
    ]
   },
@@ -5005,8 +5050,8 @@
    "source": "cargo",
    "texts": [
     2,
-    163,
-    164
+    165,
+    166
    ]
   },
   {
@@ -5016,10 +5061,10 @@
    "url": "https://github.com/rustls/rustls-native-certs",
    "source": "cargo",
    "texts": [
-    316,
+    319,
     2,
-    163,
-    164
+    165,
+    166
    ]
   },
   {
@@ -5029,8 +5074,8 @@
    "url": "https://github.com/rustls/pki-types",
    "source": "cargo",
    "texts": [
-    317,
-    318
+    320,
+    321
    ]
   },
   {
@@ -5041,7 +5086,7 @@
    "source": "cargo",
    "texts": [
     22,
-    319
+    322
    ]
   },
   {
@@ -5051,7 +5096,7 @@
    "url": "https://github.com/rustls/webpki",
    "source": "cargo",
    "texts": [
-    320
+    323
    ]
   },
   {
@@ -5073,7 +5118,7 @@
    "source": "cargo",
    "texts": [
     14,
-    321
+    324
    ]
   },
   {
@@ -5084,7 +5129,7 @@
    "source": "cargo",
    "texts": [
     10,
-    322,
+    325,
     12
    ]
   },
@@ -5095,7 +5140,7 @@
    "url": "https://github.com/steffengy/schannel-rs",
    "source": "cargo",
    "texts": [
-    323
+    326
    ]
   },
   {
@@ -5105,7 +5150,7 @@
    "url": "https://github.com/GREsau/schemars",
    "source": "cargo",
    "texts": [
-    324
+    327
    ]
   },
   {
@@ -5115,7 +5160,7 @@
    "url": "https://github.com/GREsau/schemars",
    "source": "cargo",
    "texts": [
-    324
+    327
    ]
   },
   {
@@ -5137,7 +5182,7 @@
    "source": "cargo",
    "texts": [
     2,
-    325
+    328
    ]
   },
   {
@@ -5147,7 +5192,7 @@
    "url": "https://gitlab.redox-os.org/redox-os/seahash",
    "source": "cargo",
    "texts": [
-    326
+    329
    ]
   },
   {
@@ -5158,7 +5203,7 @@
    "source": "cargo",
    "texts": [
     2,
-    327
+    330
    ]
   },
   {
@@ -5169,7 +5214,7 @@
    "source": "cargo",
    "texts": [
     2,
-    327
+    330
    ]
   },
   {
@@ -5180,7 +5225,7 @@
    "source": "cargo",
    "texts": [
     22,
-    328
+    331
    ]
   },
   {
@@ -5312,7 +5357,7 @@
    "source": "cargo",
    "texts": [
     14,
-    329
+    332
    ]
   },
   {
@@ -5333,8 +5378,8 @@
    "url": "https://github.com/de-vri-es/serial2-rs",
    "source": "cargo",
    "texts": [
-    330,
-    331
+    333,
+    334
    ]
   },
   {
@@ -5344,7 +5389,7 @@
    "url": "https://github.com/mitsuhiko/sha1-smol",
    "source": "cargo",
    "texts": [
-    332
+    335
    ]
   },
   {
@@ -5355,7 +5400,7 @@
    "source": "cargo",
    "texts": [
     7,
-    197
+    200
    ]
   },
   {
@@ -5366,7 +5411,7 @@
    "source": "cargo",
    "texts": [
     7,
-    333
+    336
    ]
   },
   {
@@ -5377,7 +5422,7 @@
    "source": "cargo",
    "texts": [
     38,
-    334
+    337
    ]
   },
   {
@@ -5387,8 +5432,8 @@
    "url": "https://github.com/tmiasko/shell-words",
    "source": "cargo",
    "texts": [
-    335,
-    336
+    338,
+    339
    ]
   },
   {
@@ -5399,7 +5444,7 @@
    "source": "cargo",
    "texts": [
     2,
-    337
+    340
    ]
   },
   {
@@ -5410,7 +5455,7 @@
    "source": "cargo",
    "texts": [
     2,
-    338
+    341
    ]
   },
   {
@@ -5421,7 +5466,7 @@
    "source": "cargo",
    "texts": [
     2,
-    338
+    341
    ]
   },
   {
@@ -5431,7 +5476,7 @@
    "url": "https://github.com/mcountryman/simd-adler32",
    "source": "cargo",
    "texts": [
-    339
+    342
    ]
   },
   {
@@ -5441,8 +5486,8 @@
    "url": "https://github.com/rusticstuff/simdutf8",
    "source": "cargo",
    "texts": [
-    113,
-    148
+    115,
+    150
    ]
   },
   {
@@ -5463,7 +5508,7 @@
    "source": "cargo",
    "texts": [
     2,
-    340
+    343
    ]
   },
   {
@@ -5473,9 +5518,9 @@
    "url": "https://github.com/jedisct1/rust-siphash",
    "source": "cargo",
    "texts": [
-    341,
+    344,
     22,
-    342
+    345
    ]
   },
   {
@@ -5485,8 +5530,8 @@
    "url": "https://github.com/googlefonts/fontations",
    "source": "cargo",
    "texts": [
-    121,
-    122
+    123,
+    124
    ]
   },
   {
@@ -5496,8 +5541,8 @@
    "url": "https://github.com/googlefonts/fontations",
    "source": "cargo",
    "texts": [
-    123,
-    124
+    125,
+    126
    ]
   },
   {
@@ -5507,7 +5552,7 @@
    "url": "https://github.com/tokio-rs/slab",
    "source": "cargo",
    "texts": [
-    343
+    346
    ]
   },
   {
@@ -5517,7 +5562,7 @@
    "url": "https://github.com/orlp/slotmap",
    "source": "cargo",
    "texts": [
-    344
+    347
    ]
   },
   {
@@ -5528,7 +5573,7 @@
    "source": "cargo",
    "texts": [
     2,
-    345
+    348
    ]
   },
   {
@@ -5571,7 +5616,7 @@
    "url": "https://github.com/mvdnes/spin-rs.git",
    "source": "cargo",
    "texts": [
-    346
+    349
    ]
   },
   {
@@ -5581,7 +5626,7 @@
    "url": "https://github.com/mvdnes/spin-rs.git",
    "source": "cargo",
    "texts": [
-    346
+    349
    ]
   },
   {
@@ -5591,7 +5636,7 @@
    "url": "https://github.com/gfx-rs/rspirv",
    "source": "cargo",
    "texts": [
-    347
+    350
    ]
   },
   {
@@ -5602,7 +5647,7 @@
    "source": "cargo",
    "texts": [
     2,
-    348
+    351
    ]
   },
   {
@@ -5613,7 +5658,7 @@
    "source": "cargo",
    "texts": [
     22,
-    349
+    352
    ]
   },
   {
@@ -5623,8 +5668,8 @@
    "url": "https://github.com/cessen/str_indices",
    "source": "cargo",
    "texts": [
-    308,
-    148
+    311,
+    150
    ]
   },
   {
@@ -5635,7 +5680,7 @@
    "source": "cargo",
    "texts": [
     17,
-    350
+    353
    ]
   },
   {
@@ -5645,7 +5690,7 @@
    "url": "https://github.com/RazrFalcon/strict-num",
    "source": "cargo",
    "texts": [
-    351
+    354
    ]
   },
   {
@@ -5666,7 +5711,7 @@
    "url": "https://github.com/Peternator7/strum",
    "source": "cargo",
    "texts": [
-    352
+    355
    ]
   },
   {
@@ -5676,7 +5721,7 @@
    "url": "https://github.com/Peternator7/strum",
    "source": "cargo",
    "texts": [
-    352
+    355
    ]
   },
   {
@@ -5686,7 +5731,7 @@
    "url": "https://github.com/dalek-cryptography/subtle",
    "source": "cargo",
    "texts": [
-    353
+    356
    ]
   },
   {
@@ -5696,8 +5741,8 @@
    "url": "https://github.com/nical/rust_debug",
    "source": "cargo",
    "texts": [
-    188,
-    189
+    191,
+    192
    ]
   },
   {
@@ -5708,7 +5753,7 @@
    "source": "cargo",
    "texts": [
     2,
-    354
+    357
    ]
   },
   {
@@ -5719,7 +5764,7 @@
    "source": "cargo",
    "texts": [
     2,
-    355
+    358
    ]
   },
   {
@@ -5751,7 +5796,7 @@
    "url": "https://github.com/Actyx/sync_wrapper",
    "source": "cargo",
    "texts": [
-    113
+    115
    ]
   },
   {
@@ -5761,7 +5806,7 @@
    "url": "https://github.com/mystor/synstructure",
    "source": "cargo",
    "texts": [
-    356
+    359
    ]
   },
   {
@@ -5772,7 +5817,7 @@
    "source": "cargo",
    "texts": [
     22,
-    357
+    360
    ]
   },
   {
@@ -5783,7 +5828,7 @@
    "source": "cargo",
    "texts": [
     2,
-    358
+    361
    ]
   },
   {
@@ -5794,7 +5839,7 @@
    "source": "cargo",
    "texts": [
     2,
-    358
+    361
    ]
   },
   {
@@ -5804,7 +5849,7 @@
    "url": "https://github.com/DioxusLabs/taffy",
    "source": "cargo",
    "texts": [
-    359
+    362
    ]
   },
   {
@@ -5815,7 +5860,7 @@
    "source": "cargo",
    "texts": [
     2,
-    360
+    363
    ]
   },
   {
@@ -5826,7 +5871,7 @@
    "source": "cargo",
    "texts": [
     22,
-    361
+    364
    ]
   },
   {
@@ -5837,7 +5882,7 @@
    "source": "cargo",
    "texts": [
     2,
-    362
+    365
    ]
   },
   {
@@ -5848,7 +5893,7 @@
    "source": "cargo",
    "texts": [
     2,
-    130
+    132
    ]
   },
   {
@@ -5902,7 +5947,7 @@
    "url": "https://github.com/image-rs/image-tiff",
    "source": "cargo",
    "texts": [
-    363
+    366
    ]
   },
   {
@@ -5912,8 +5957,8 @@
    "url": "https://github.com/time-rs/time",
    "source": "cargo",
    "texts": [
-    113,
-    364
+    115,
+    367
    ]
   },
   {
@@ -5923,8 +5968,8 @@
    "url": "https://github.com/time-rs/time",
    "source": "cargo",
    "texts": [
-    113,
-    364
+    115,
+    367
    ]
   },
   {
@@ -5944,7 +5989,7 @@
    "url": "https://github.com/linebender/tiny-skia",
    "source": "cargo",
    "texts": [
-    365
+    368
    ]
   },
   {
@@ -5954,7 +5999,7 @@
    "url": "https://github.com/linebender/tiny-skia/tree/master/path",
    "source": "cargo",
    "texts": [
-    365
+    368
    ]
   },
   {
@@ -5964,7 +6009,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -5986,7 +6031,7 @@
    "url": "https://github.com/tokio-rs/tokio",
    "source": "cargo",
    "texts": [
-    366
+    369
    ]
   },
   {
@@ -5996,7 +6041,7 @@
    "url": "https://github.com/tokio-rs/tokio",
    "source": "cargo",
    "texts": [
-    367
+    370
    ]
   },
   {
@@ -6006,8 +6051,8 @@
    "url": "https://github.com/rustls/tokio-rustls",
    "source": "cargo",
    "texts": [
-    368,
-    369
+    371,
+    372
    ]
   },
   {
@@ -6017,7 +6062,7 @@
    "url": "https://github.com/tokio-rs/tokio",
    "source": "cargo",
    "texts": [
-    366
+    369
    ]
   },
   {
@@ -6115,7 +6160,7 @@
    "url": "https://github.com/tower-rs/tower",
    "source": "cargo",
    "texts": [
-    370
+    373
    ]
   },
   {
@@ -6125,7 +6170,7 @@
    "url": "https://github.com/tower-rs/tower-http",
    "source": "cargo",
    "texts": [
-    371
+    374
    ]
   },
   {
@@ -6135,7 +6180,7 @@
    "url": "https://github.com/tower-rs/tower",
    "source": "cargo",
    "texts": [
-    370
+    373
    ]
   },
   {
@@ -6145,7 +6190,7 @@
    "url": "https://github.com/tower-rs/tower",
    "source": "cargo",
    "texts": [
-    370
+    373
    ]
   },
   {
@@ -6155,7 +6200,7 @@
    "url": "https://github.com/tokio-rs/tracing",
    "source": "cargo",
    "texts": [
-    372
+    375
    ]
   },
   {
@@ -6165,7 +6210,7 @@
    "url": "https://github.com/tokio-rs/tracing",
    "source": "cargo",
    "texts": [
-    372
+    375
    ]
   },
   {
@@ -6175,7 +6220,7 @@
    "url": "https://github.com/tokio-rs/tracing",
    "source": "cargo",
    "texts": [
-    372
+    375
    ]
   },
   {
@@ -6185,7 +6230,7 @@
    "url": "https://github.com/ArturKovacs/trash",
    "source": "cargo",
    "texts": [
-    373
+    376
    ]
   },
   {
@@ -6195,7 +6240,7 @@
    "url": "https://github.com/tree-sitter/tree-sitter",
    "source": "cargo",
    "texts": [
-    374
+    377
    ]
   },
   {
@@ -6205,7 +6250,7 @@
    "url": "https://github.com/tree-sitter/tree-sitter-bash",
    "source": "cargo",
    "texts": [
-    375
+    378
    ]
   },
   {
@@ -6215,7 +6260,7 @@
    "url": "https://github.com/tree-sitter/tree-sitter-c",
    "source": "cargo",
    "texts": [
-    376
+    379
    ]
   },
   {
@@ -6225,7 +6270,7 @@
    "url": "https://github.com/tree-sitter/tree-sitter-cpp",
    "source": "cargo",
    "texts": [
-    375
+    378
    ]
   },
   {
@@ -6235,7 +6280,7 @@
    "url": "https://github.com/tree-sitter/tree-sitter-css",
    "source": "cargo",
    "texts": [
-    375
+    378
    ]
   },
   {
@@ -6245,7 +6290,7 @@
    "url": "https://github.com/tree-sitter/tree-sitter-diff",
    "source": "cargo",
    "texts": [
-    377
+    380
    ]
   },
   {
@@ -6255,7 +6300,7 @@
    "url": "https://github.com/tree-sitter/tree-sitter-go",
    "source": "cargo",
    "texts": [
-    375
+    378
    ]
   },
   {
@@ -6265,7 +6310,7 @@
    "url": "https://github.com/tree-sitter/tree-sitter-html",
    "source": "cargo",
    "texts": [
-    375
+    378
    ]
   },
   {
@@ -6275,7 +6320,7 @@
    "url": "https://github.com/tree-sitter/tree-sitter-java",
    "source": "cargo",
    "texts": [
-    378
+    381
    ]
   },
   {
@@ -6285,7 +6330,7 @@
    "url": "https://github.com/tree-sitter/tree-sitter-javascript",
    "source": "cargo",
    "texts": [
-    375
+    378
    ]
   },
   {
@@ -6295,7 +6340,7 @@
    "url": "https://github.com/tree-sitter/tree-sitter-json",
    "source": "cargo",
    "texts": [
-    375
+    378
    ]
   },
   {
@@ -6305,7 +6350,7 @@
    "url": "https://github.com/tree-sitter/tree-sitter",
    "source": "cargo",
    "texts": [
-    374
+    377
    ]
   },
   {
@@ -6315,7 +6360,7 @@
    "url": "https://github.com/tree-sitter-grammars/tree-sitter-lua",
    "source": "cargo",
    "texts": [
-    379
+    382
    ]
   },
   {
@@ -6325,7 +6370,7 @@
    "url": "https://github.com/tree-sitter-grammars/tree-sitter-markdown",
    "source": "cargo",
    "texts": [
-    380
+    383
    ]
   },
   {
@@ -6335,7 +6380,7 @@
    "url": "https://github.com/tree-sitter/tree-sitter-python",
    "source": "cargo",
    "texts": [
-    375
+    378
    ]
   },
   {
@@ -6345,7 +6390,7 @@
    "url": "https://github.com/tree-sitter/tree-sitter-rust",
    "source": "cargo",
    "texts": [
-    381
+    384
    ]
   },
   {
@@ -6355,7 +6400,7 @@
    "url": "https://github.com/derekstride/tree-sitter-sql.git",
    "source": "cargo",
    "texts": [
-    382
+    385
    ]
   },
   {
@@ -6365,7 +6410,7 @@
    "url": "https://github.com/tree-sitter-grammars/tree-sitter-toml",
    "source": "cargo",
    "texts": [
-    383
+    386
    ]
   },
   {
@@ -6375,7 +6420,7 @@
    "url": "https://github.com/tree-sitter/tree-sitter-typescript",
    "source": "cargo",
    "texts": [
-    375
+    378
    ]
   },
   {
@@ -6385,7 +6430,7 @@
    "url": "https://github.com/tree-sitter-grammars/tree-sitter-yaml",
    "source": "cargo",
    "texts": [
-    384
+    387
    ]
   },
   {
@@ -6395,8 +6440,8 @@
    "url": "https://github.com/Manishearth/triomphe",
    "source": "cargo",
    "texts": [
-    385,
-    386
+    388,
+    389
    ]
   },
   {
@@ -6406,7 +6451,7 @@
    "url": "https://github.com/seanmonstar/try-lock",
    "source": "cargo",
    "texts": [
-    387
+    390
    ]
   },
   {
@@ -6417,7 +6462,7 @@
    "source": "cargo",
    "texts": [
     2,
-    354
+    357
    ]
   },
   {
@@ -6438,9 +6483,9 @@
    "url": "https://github.com/paholg/typenum",
    "source": "cargo",
    "texts": [
-    388,
-    389,
-    390
+    391,
+    392,
+    393
    ]
   },
   {
@@ -6451,7 +6496,7 @@
    "source": "cargo",
    "texts": [
     2,
-    162
+    164
    ]
   },
   {
@@ -6461,9 +6506,9 @@
    "url": "https://github.com/servo/unicode-bidi",
    "source": "cargo",
    "texts": [
-    391,
+    394,
     2,
-    139
+    141
    ]
   },
   {
@@ -6473,9 +6518,9 @@
    "url": "https://github.com/Boshen/unicode-id",
    "source": "cargo",
    "texts": [
-    392,
+    395,
     2,
-    139
+    141
    ]
   },
   {
@@ -6487,7 +6532,7 @@
    "texts": [
     14,
     6,
-    393
+    396
    ]
   },
   {
@@ -6507,8 +6552,8 @@
    "url": "https://github.com/unicode-rs/unicode-script",
    "source": "cargo",
    "texts": [
-    394,
-    386
+    397,
+    389
    ]
   },
   {
@@ -6518,9 +6563,9 @@
    "url": "https://github.com/unicode-rs/unicode-segmentation",
    "source": "cargo",
    "texts": [
-    392,
+    395,
     2,
-    139
+    141
    ]
   },
   {
@@ -6531,7 +6576,7 @@
    "source": "cargo",
    "texts": [
     2,
-    340
+    343
    ]
   },
   {
@@ -6541,9 +6586,9 @@
    "url": "https://github.com/unicode-rs/unicode-width",
    "source": "cargo",
    "texts": [
-    392,
+    395,
     2,
-    139
+    141
    ]
   },
   {
@@ -6553,7 +6598,7 @@
    "url": "https://github.com/briansmith/untrusted",
    "source": "cargo",
    "texts": [
-    395
+    398
    ]
   },
   {
@@ -6574,7 +6619,7 @@
    "url": "https://github.com/kornelski/rust_urlencoding",
    "source": "cargo",
    "texts": [
-    396
+    399
    ]
   },
   {
@@ -6584,8 +6629,8 @@
    "url": "https://github.com/linebender/resvg",
    "source": "cargo",
    "texts": [
-    113,
-    303
+    115,
+    306
    ]
   },
   {
@@ -6595,7 +6640,7 @@
    "url": "https://github.com/hsivonen/utf_types",
    "source": "cargo",
    "texts": [
-    397,
+    400,
     22,
     99
    ]
@@ -6618,7 +6663,7 @@
    "url": "https://github.com/hsivonen/utf8_iter",
    "source": "cargo",
    "texts": [
-    398,
+    401,
     22,
     99
    ]
@@ -6631,7 +6676,7 @@
    "source": "cargo",
    "texts": [
     2,
-    399
+    402
    ]
   },
   {
@@ -6642,7 +6687,7 @@
    "source": "cargo",
    "texts": [
     14,
-    400
+    403
    ]
   },
   {
@@ -6675,7 +6720,7 @@
    "url": "https://github.com/seanmonstar/want",
    "source": "cargo",
    "texts": [
-    401
+    404
    ]
   },
   {
@@ -6685,7 +6730,7 @@
    "url": "https://github.com/smithay/wayland-rs",
    "source": "cargo",
    "texts": [
-    402
+    405
    ]
   },
   {
@@ -6695,7 +6740,7 @@
    "url": "https://github.com/smithay/wayland-rs",
    "source": "cargo",
    "texts": [
-    402
+    405
    ]
   },
   {
@@ -6705,7 +6750,7 @@
    "url": "https://github.com/smithay/wayland-rs",
    "source": "cargo",
    "texts": [
-    402
+    405
    ]
   },
   {
@@ -6715,7 +6760,7 @@
    "url": "https://github.com/smithay/wayland-rs",
    "source": "cargo",
    "texts": [
-    402
+    405
    ]
   },
   {
@@ -6725,7 +6770,7 @@
    "url": "https://github.com/smithay/wayland-rs",
    "source": "cargo",
    "texts": [
-    402
+    405
    ]
   },
   {
@@ -6735,7 +6780,7 @@
    "url": "https://github.com/smithay/wayland-rs",
    "source": "cargo",
    "texts": [
-    402
+    405
    ]
   },
   {
@@ -6745,7 +6790,7 @@
    "url": "https://github.com/smithay/wayland-rs",
    "source": "cargo",
    "texts": [
-    402
+    405
    ]
   },
   {
@@ -6755,7 +6800,7 @@
    "url": "https://github.com/smithay/wayland-rs",
    "source": "cargo",
    "texts": [
-    402
+    405
    ]
   },
   {
@@ -6765,8 +6810,8 @@
    "url": "https://github.com/daxpedda/web-time",
    "source": "cargo",
    "texts": [
-    403,
-    404
+    406,
+    407
    ]
   },
   {
@@ -6777,7 +6822,7 @@
    "source": "cargo",
    "texts": [
     2,
-    405
+    408
    ]
   },
   {
@@ -6787,8 +6832,8 @@
    "url": "https://github.com/gfx-rs/wgpu",
    "source": "cargo",
    "texts": [
-    113,
-    211
+    115,
+    214
    ]
   },
   {
@@ -6798,8 +6843,8 @@
    "url": "https://github.com/gfx-rs/wgpu",
    "source": "cargo",
    "texts": [
-    113,
-    211
+    115,
+    214
    ]
   },
   {
@@ -6809,8 +6854,8 @@
    "url": "https://github.com/gfx-rs/wgpu",
    "source": "cargo",
    "texts": [
-    113,
-    211
+    115,
+    214
    ]
   },
   {
@@ -6820,8 +6865,8 @@
    "url": "https://github.com/gfx-rs/wgpu",
    "source": "cargo",
    "texts": [
-    113,
-    211
+    115,
+    214
    ]
   },
   {
@@ -6831,8 +6876,8 @@
    "url": "https://github.com/gfx-rs/wgpu",
    "source": "cargo",
    "texts": [
-    113,
-    211
+    115,
+    214
    ]
   },
   {
@@ -6842,8 +6887,8 @@
    "url": "https://github.com/gfx-rs/wgpu",
    "source": "cargo",
    "texts": [
-    113,
-    211
+    115,
+    214
    ]
   },
   {
@@ -6853,7 +6898,7 @@
    "url": "https://github.com/harryfei/which-rs.git",
    "source": "cargo",
    "texts": [
-    406
+    409
    ]
   },
   {
@@ -6864,7 +6909,7 @@
    "source": "cargo",
    "texts": [
     17,
-    407
+    410
    ]
   },
   {
@@ -6875,7 +6920,7 @@
    "source": "cargo",
    "texts": [
     10,
-    322,
+    325,
     12
    ]
   },
@@ -6886,8 +6931,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -6897,8 +6942,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -6908,8 +6953,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -6919,8 +6964,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -6930,8 +6975,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -6941,8 +6986,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -6952,8 +6997,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -6963,8 +7008,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -6974,8 +7019,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -6985,8 +7030,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -6996,8 +7041,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -7007,8 +7052,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -7018,8 +7063,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -7029,8 +7074,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -7040,8 +7085,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -7051,8 +7096,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -7062,8 +7107,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -7073,8 +7118,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -7084,8 +7129,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -7095,8 +7140,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -7106,8 +7151,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -7117,8 +7162,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -7128,8 +7173,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -7139,8 +7184,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -7150,8 +7195,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -7161,8 +7206,8 @@
    "url": "https://github.com/microsoft/windows-rs",
    "source": "cargo",
    "texts": [
-    408,
-    409
+    411,
+    412
    ]
   },
   {
@@ -7172,7 +7217,7 @@
    "url": "https://github.com/winnow-rs/winnow",
    "source": "cargo",
    "texts": [
-    410
+    413
    ]
   },
   {
@@ -7182,7 +7227,7 @@
    "url": "https://github.com/winnow-rs/winnow",
    "source": "cargo",
    "texts": [
-    410
+    413
    ]
   },
   {
@@ -7192,7 +7237,7 @@
    "url": "https://github.com/gentoo90/winreg-rs",
    "source": "cargo",
    "texts": [
-    411
+    414
    ]
   },
   {
@@ -7202,7 +7247,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -7213,7 +7258,7 @@
    "source": "cargo",
    "texts": [
     22,
-    412
+    415
    ]
   },
   {
@@ -7224,7 +7269,7 @@
    "source": "cargo",
    "texts": [
     22,
-    412
+    415
    ]
   },
   {
@@ -7235,7 +7280,7 @@
    "source": "cargo",
    "texts": [
     2,
-    362
+    365
    ]
   },
   {
@@ -7245,7 +7290,7 @@
    "url": "https://github.com/esposm03/xcursor-rs",
    "source": "cargo",
    "texts": [
-    413
+    416
    ]
   },
   {
@@ -7255,7 +7300,7 @@
    "url": "https://github.com/Riey/xim-rs",
    "source": "cargo",
    "texts": [
-    414
+    417
    ]
   },
   {
@@ -7265,7 +7310,7 @@
    "url": "https://github.com/Riey/xim-rs",
    "source": "cargo",
    "texts": [
-    414
+    417
    ]
   },
   {
@@ -7275,7 +7320,7 @@
    "url": "https://github.com/rust-x-bindings/xkbcommon-rs",
    "source": "cargo",
    "texts": [
-    415
+    418
    ]
   },
   {
@@ -7285,9 +7330,9 @@
    "url": "https://github.com/notgull/xkeysym",
    "source": "cargo",
    "texts": [
-    416,
-    417,
-    418
+    419,
+    420,
+    421
    ]
   },
   {
@@ -7298,7 +7343,7 @@
    "source": "cargo",
    "texts": [
     2,
-    154
+    156
    ]
   },
   {
@@ -7308,7 +7353,7 @@
    "url": "https://github.com/RazrFalcon/xmlwriter",
    "source": "cargo",
    "texts": [
-    419
+    422
    ]
   },
   {
@@ -7318,7 +7363,7 @@
    "url": "https://github.com/DoumanAsh/xxhash-rust",
    "source": "cargo",
    "texts": [
-    321
+    324
    ]
   },
   {
@@ -7329,7 +7374,7 @@
    "source": "cargo",
    "texts": [
     2,
-    420
+    423
    ]
   },
   {
@@ -7339,7 +7384,7 @@
    "url": "https://github.com/yeslogic/fontconfig-rs",
    "source": "cargo",
    "texts": [
-    421
+    424
    ]
   },
   {
@@ -7349,7 +7394,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -7359,7 +7404,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -7369,7 +7414,7 @@
    "url": "https://github.com/z-galaxy/zbus/",
    "source": "cargo",
    "texts": [
-    422
+    425
    ]
   },
   {
@@ -7379,7 +7424,7 @@
    "url": "https://github.com/z-galaxy/zbus/",
    "source": "cargo",
    "texts": [
-    422
+    425
    ]
   },
   {
@@ -7389,7 +7434,7 @@
    "url": "https://github.com/z-galaxy/zbus/",
    "source": "cargo",
    "texts": [
-    422
+    425
    ]
   },
   {
@@ -7399,7 +7444,7 @@
    "url": "https://github.com/z-galaxy/zbus/",
    "source": "cargo",
    "texts": [
-    422
+    425
    ]
   },
   {
@@ -7409,7 +7454,7 @@
    "url": "https://github.com/z-galaxy/zbus/",
    "source": "cargo",
    "texts": [
-    422
+    425
    ]
   },
   {
@@ -7419,7 +7464,7 @@
    "url": "https://github.com/z-galaxy/zbus/",
    "source": "cargo",
    "texts": [
-    422
+    425
    ]
   },
   {
@@ -7429,7 +7474,7 @@
    "url": "https://github.com/z-galaxy/zbus/",
    "source": "cargo",
    "texts": [
-    422
+    425
    ]
   },
   {
@@ -7459,7 +7504,7 @@
    "url": "https://github.com/z-galaxy/zcheapstr/",
    "source": "cargo",
    "texts": [
-    423
+    426
    ]
   },
   {
@@ -7480,7 +7525,7 @@
    "url": "https://github.com/Riey/xim-rs",
    "source": "cargo",
    "texts": [
-    414
+    417
    ]
   },
   {
@@ -7491,7 +7536,7 @@
    "source": "cargo",
    "texts": [
     2,
-    355
+    358
    ]
   },
   {
@@ -7501,9 +7546,9 @@
    "url": "https://github.com/google/zerocopy",
    "source": "cargo",
    "texts": [
-    424,
-    425,
-    426
+    427,
+    428,
+    429
    ]
   },
   {
@@ -7513,9 +7558,9 @@
    "url": "https://github.com/google/zerocopy",
    "source": "cargo",
    "texts": [
-    424,
-    425,
-    426
+    427,
+    428,
+    429
    ]
   },
   {
@@ -7525,7 +7570,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -7535,7 +7580,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -7546,7 +7591,7 @@
    "source": "cargo",
    "texts": [
     22,
-    427
+    430
    ]
   },
   {
@@ -7557,7 +7602,7 @@
    "source": "cargo",
    "texts": [
     22,
-    428
+    431
    ]
   },
   {
@@ -7567,7 +7612,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -7577,7 +7622,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -7587,7 +7632,7 @@
    "url": "https://github.com/unicode-org/icu4x",
    "source": "cargo",
    "texts": [
-    168
+    170
    ]
   },
   {
@@ -7597,7 +7642,7 @@
    "url": "https://github.com/zip-rs/zip2",
    "source": "cargo",
    "texts": [
-    346
+    349
    ]
   },
   {
@@ -7617,7 +7662,7 @@
    "url": "https://github.com/z-galaxy/zruntime",
    "source": "cargo",
    "texts": [
-    429
+    432
    ]
   },
   {
@@ -7628,8 +7673,8 @@
    "source": "cargo",
    "texts": [
     22,
-    430,
-    431
+    433,
+    434
    ]
   },
   {
@@ -7639,9 +7684,9 @@
    "url": "https://crates.io/crates/zune-inflate",
    "source": "cargo",
    "texts": [
-    432,
-    433,
-    434
+    435,
+    436,
+    437
    ]
   },
   {
@@ -7652,8 +7697,8 @@
    "source": "cargo",
    "texts": [
     22,
-    430,
-    431
+    433,
+    434
    ]
   },
   {
@@ -7663,7 +7708,7 @@
    "url": "https://github.com/z-galaxy/zbus/",
    "source": "cargo",
    "texts": [
-    422
+    425
    ]
   },
   {
@@ -7673,7 +7718,7 @@
    "url": "https://github.com/z-galaxy/zbus/",
    "source": "cargo",
    "texts": [
-    422
+    425
    ]
   },
   {

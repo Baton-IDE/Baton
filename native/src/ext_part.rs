@@ -2,8 +2,11 @@
 //! own, one for each part of a split page. Each has `new(part, page, window, cx)`, `set_page(page, window, cx)` for when the
 //! page was sent again, and `focus(window, cx)`.
 
-use baton_ext::page::{Body, Invoke, Page, Target};
-use gpui::{App, Entity};
+use baton_ext::{
+    page::{Body, Invoke, Page, Target},
+    protocol::CellEdit,
+};
+use gpui::{App, Entity, Task};
 use gpui_component::input::EditorState;
 use serde_json::Value;
 
@@ -27,6 +30,11 @@ impl Part {
     pub fn run(&self, place: &str, invoke: &Invoke, cx: &mut App) {
         let place = self.place(place);
         self.host.update(cx, |host, cx| host.run_in_page(&self.key, &place, invoke, cx));
+    }
+
+    /// Runs a table cell edit command with the page's values, code selections and `edit`.
+    pub fn run_edit(&self, invoke: &Invoke, edit: CellEdit, cx: &mut App) -> Task<Result<Value, String>> {
+        self.host.update(cx, |host, cx| host.run_edit_in_page(&self.key, invoke, edit, cx))
     }
 
     /// Whether what was started at `place` still runs; it can't be started again meanwhile.

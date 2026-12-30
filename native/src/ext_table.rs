@@ -1,13 +1,22 @@
 //! Tables of an extension's page (`Body::Table`).
 
-use std::{borrow::Cow, cmp::Ordering, ops::Range, rc::Rc};
+use std::{
+    borrow::Cow,
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+    ops::Range,
+    rc::Rc,
+};
 
-use baton_ext::page::{Align, Body, Button as ExtButton, Cell, Column, Page, Table, TableRow};
+use baton_ext::{
+    page::{Align, Body, Button as ExtButton, Cell, Column, Page, Table, TableRow},
+    protocol::CellEdit,
+};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Disableable as _, Icon, Sizable as _,
+    Disableable as _, FocusableExt as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
-    input,
+    input::{self, Input, InputEvent, InputState},
     menu::{ContextMenuExt as _, PopupMenu},
     scroll::{ScrollableMask, Scrollbar},
 };
@@ -19,6 +28,7 @@ use crate::{
     ext_view::{icon_by_name, tone_color},
     side_ui::{empty_page, menu_item},
     theme::{MONO_FONT, Tokens, text, tokens},
+    toast::{self, Toast},
 };
 
 const HEADER_HEIGHT: Pixels = px(28.);
@@ -58,6 +68,48 @@ struct ResizeDrag {
     start_width: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Editability {
+    /// Column/table isn't editable, row lacks a unique id, or cell is JSON (object/array).
+    No,
+    /// An edit command for this cell is currently in flight.
+    Pending,
+    /// Cell text was cut off at `MAX_TEXT` and must not be edited.
+    TooLong,
+    /// Cell text contains line breaks that a one-line input would lose.
+    Multiline,
+    /// Cell can be edited in place.
+    Yes,
+}
+
+#[derive(Clone, Debug)]
+struct CellOverride {
+    /// Optimistic value shown instead of the page's cell.
+    value: Cell,
+    /// True while the edit command is still running.
+    pending: bool,
+    /// Previous confirmed override before this edit, restored on failure if set.
+    prev: Option<Cell>,
+    /// Monotonic edit id so late completions can be ignored.
+    seq: u64,
+}
+
+struct ActiveEdit {
+    row_id: String,
+    orig_row: usize,
+    shown_row: usize,
+    col: usize,
+    col_title: String,
+    old: Cell,
+    initial_text: String,
+    input: Entity<InputState>,
+    was_visible: bool,
+    scroll_commit_scheduled: bool,
+    _sub: Subscription,
+}
+
+struct EditToast;
+
 pub struct ExtTable {
     part: Part,
     page: Rc<Page>,
@@ -74,6 +126,18 @@ pub struct ExtTable {
     order: Vec<usize>,
     selected: Option<Selection>,
     resizing: Option<ResizeDrag>,
+    /// Row ids that appear more than once in `table.rows`; none of them are editable.
+    dup_ids: HashSet<String>,
+    /// Optimistic and pending cell edits by `(orig_row, col)`, cleared on `set_page`.
+    overrides: HashMap<(usize, usize), CellOverride>,
+    /// Incremented on every `set_page` so completions from an earlier page don't overwrite the new one.
+    page_gen: u64,
+    /// Monotonic id for edit commands.
+    edit_seq: u64,
+    /// Currently open inline cell editor, if any.
+    editing: Option<ActiveEdit>,
+    /// Row id and column of each cell whose edit command still runs, also after the page was sent again.
+    running: Vec<(String, usize)>,
     _host_sub: Subscription,
 }
 
@@ -94,6 +158,12 @@ impl ExtTable {
             order: Vec::new(),
             selected: None,
             resizing: None,
+            dup_ids: HashSet::new(),
+            overrides: HashMap::new(),
+            page_gen: 0,
+            edit_seq: 0,
+            editing: None,
+            running: Vec::new(),
             _host_sub: host_sub,
         };
         this.sync_table(false);
@@ -101,7 +171,7 @@ impl ExtTable {
     }
 
     /// The page was sent again.
-    pub fn set_page(&mut self, page: Rc<Page>, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_page(&mut self, page: Rc<Page>, window: &mut Window, cx: &mut Context<Self>) {
         let prev_selected_id = self.selected.and_then(|sel| {
             let table = self.table()?;
             let &orig = self.order.get(sel.row)?;
@@ -109,6 +179,8 @@ impl ExtTable {
             Some((id, sel.col))
         });
 
+        self.page_gen += 1;
+        self.overrides.clear();
         self.page = page;
         self.sync_table(true);
 
@@ -120,6 +192,56 @@ impl ExtTable {
             let shown_row = self.order.iter().position(|&orig| table.rows[orig].id.as_deref() == Some(id.as_str()))?;
             Some(Selection { row: shown_row, col: col.min(table.columns.len() - 1) })
         });
+
+        // Keep an open inline editor if its row id and editable column (same index & title) still exist.
+        if let Some(mut edit) = self.editing.take() {
+            let preserved = self.table().and_then(|table| {
+                let col = table.columns.get(edit.col)?;
+                if table.edit.is_none() || !col.editable || col.title != edit.col_title {
+                    return None;
+                }
+                if !self.dup_ids.is_empty() && self.dup_ids.contains(&edit.row_id) {
+                    return None;
+                }
+                let shown_row = self
+                    .order
+                    .iter()
+                    .position(|&orig| table.rows[orig].id.as_deref() == Some(edit.row_id.as_str()))?;
+                let orig_row = self.order[shown_row];
+                let cell = table.rows[orig_row].cells.get(edit.col);
+                if matches!(cell, Some(Cell::Json(_) | Cell::Cut(_)))
+                    || matches!(cell, Some(Cell::Text(s)) if s.contains(['\n', '\r']))
+                {
+                    return None;
+                }
+                let old = cell.cloned().unwrap_or_else(|| Cell::Text(String::new()));
+                Some((orig_row, shown_row, old))
+            });
+            if let Some((orig_row, shown_row, old)) = preserved {
+                let text = cell_edit_initial_text(&old);
+                let placeholder = if matches!(old, Cell::Null) { "NULL" } else { "" };
+                edit.input.update(cx, |input, cx| {
+                    // Nothing was typed yet: go on with the new value, or leaving the cell would write the old one over it.
+                    if input.value() == edit.initial_text && text != edit.initial_text && !input.is_composing() {
+                        input.set_value(text.clone(), window, cx);
+                        input.select_all(window, cx);
+                    }
+                    input.set_placeholder(placeholder, window, cx);
+                });
+                edit.initial_text = text;
+                edit.old = old;
+                edit.orig_row = orig_row;
+                edit.shown_row = shown_row;
+                edit.was_visible = false;
+                edit.scroll_commit_scheduled = false;
+                self.selected = Some(Selection { row: shown_row, col: edit.col });
+                self.v_scroll.scroll_to_item(shown_row, ScrollStrategy::Nearest);
+                self.scroll_col_into_view(edit.col);
+                self.editing = Some(edit);
+            } else if edit.input.focus_handle(cx).is_focused(window) {
+                self.focus.focus(window, cx);
+            }
+        }
 
         cx.notify();
     }
@@ -143,8 +265,21 @@ impl ExtTable {
             self.sort = None;
             self.order.clear();
             self.selected = None;
+            self.dup_ids.clear();
             return;
         };
+
+        self.dup_ids.clear();
+        if table.edit.is_some() {
+            let mut seen: HashSet<&str> = HashSet::with_capacity(table.rows.len());
+            for row in &table.rows {
+                if let Some(id) = row.id.as_deref()
+                    && !seen.insert(id)
+                {
+                    self.dup_ids.insert(id.to_owned());
+                }
+            }
+        }
 
         let same_titles = keep_if_same_titles
             && self.column_titles.len() == table.columns.len()
@@ -178,7 +313,7 @@ impl ExtTable {
         {
             self.sort = None;
         }
-        self.order = sort_rows(&table.rows, self.sort);
+        self.order = sort_rows(&table.rows, &self.overrides, self.sort);
     }
 
     fn rebuild_col_origins(&mut self) {
@@ -204,13 +339,22 @@ impl ExtTable {
         }
         let prev_orig = self.selected.and_then(|sel| self.order.get(sel.row).copied().map(|orig| (orig, sel.col)));
         self.sort = next_sort(self.sort, col);
-        self.order = sort_rows(&table.rows, self.sort);
+        self.order = sort_rows(&table.rows, &self.overrides, self.sort);
         if let Some((orig, sel_col)) = prev_orig {
             self.selected = self
                 .order
                 .iter()
                 .position(|&row_ix| row_ix == orig)
                 .map(|row| Selection { row, col: sel_col });
+        }
+        if let Some(edit) = self.editing.as_mut()
+            && let Some(shown_row) = self.order.iter().position(|&row_ix| row_ix == edit.orig_row)
+        {
+            edit.shown_row = shown_row;
+            edit.was_visible = false;
+            edit.scroll_commit_scheduled = false;
+            self.selected = Some(Selection { row: shown_row, col: edit.col });
+            self.v_scroll.scroll_to_item(shown_row, ScrollStrategy::Nearest);
         }
         cx.notify();
     }
@@ -263,6 +407,13 @@ impl ExtTable {
         self.select_cell(row, col, true, cx);
     }
 
+    fn row_has_activation(&self, shown_row: usize) -> bool {
+        let Some(table) = self.table() else { return false };
+        let Some(&orig_row) = self.order.get(shown_row) else { return false };
+        let Some(row) = table.rows.get(orig_row) else { return false };
+        row.open.is_some() || row.command.is_some()
+    }
+
     fn activate_row(&self, shown_row: usize, cx: &mut Context<Self>) {
         let Some(table) = self.table() else { return };
         let Some(&orig_row) = self.order.get(shown_row) else { return };
@@ -274,23 +425,311 @@ impl ExtTable {
         }
     }
 
+    fn shown_cell_ref<'a>(&'a self, table: &'a Table, orig_row: usize, col: usize) -> Option<&'a Cell> {
+        if !self.overrides.is_empty()
+            && let Some(ov) = self.overrides.get(&(orig_row, col))
+        {
+            return Some(&ov.value);
+        }
+        table.rows.get(orig_row)?.cells.get(col)
+    }
+
+    fn cell_editability(&self, orig_row: usize, col_ix: usize) -> Editability {
+        let Some(table) = self.table() else { return Editability::No };
+        if table.edit.is_none() {
+            return Editability::No;
+        }
+        if !table.columns.get(col_ix).is_some_and(|col| col.editable) {
+            return Editability::No;
+        }
+        let Some(row) = table.rows.get(orig_row) else { return Editability::No };
+        let Some(id) = row.id.as_deref() else { return Editability::No };
+        if !self.dup_ids.is_empty() && self.dup_ids.contains(id) {
+            return Editability::No;
+        }
+        if self.running.iter().any(|(row, col)| *col == col_ix && row == id) {
+            return Editability::Pending;
+        }
+        match self.shown_cell_ref(table, orig_row, col_ix) {
+            Some(Cell::Json(_)) => Editability::No,
+            Some(Cell::Cut(_)) => Editability::TooLong,
+            Some(Cell::Text(s)) if s.contains(['\n', '\r']) => Editability::Multiline,
+            _ => Editability::Yes,
+        }
+    }
+
+    fn cell_editability_shown(&self, shown_row: usize, col_ix: usize) -> Editability {
+        let Some(&orig_row) = self.order.get(shown_row) else { return Editability::No };
+        self.cell_editability(orig_row, col_ix)
+    }
+
+    /// Whether the edited cell is within the part of the list that is on screen. Not told by the range the list asks for:
+    /// it also asks for the first row alone, to measure it.
+    fn edit_in_view(&self, edit: &ActiveEdit, vis_cols: &Range<usize>) -> bool {
+        let list = &self.v_scroll.0.borrow().base_handle;
+        let top = ROW_HEIGHT * edit.shown_row as f32 + list.offset().y;
+        top + ROW_HEIGHT > px(0.) && top < list.bounds().size.height && vis_cols.contains(&edit.col)
+    }
+
+    fn is_editing_composing(&self, cx: &App) -> bool {
+        self.editing.as_ref().is_some_and(|edit| edit.input.read(cx).is_composing())
+    }
+
+    fn try_start_edit_orig(&mut self, orig_row: usize, col_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown_row) = self.order.iter().position(|&r| r == orig_row) else { return };
+        self.try_start_edit(shown_row, col_ix, window, cx);
+    }
+
+    fn try_start_edit(&mut self, shown_row: usize, col_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&orig_row) = self.order.get(shown_row) else { return };
+        if self.editing.as_ref().is_some_and(|e| e.orig_row == orig_row && e.col == col_ix) {
+            return;
+        }
+        if self.editing.is_some() {
+            self.commit_edit(false, window, cx);
+        }
+        match self.cell_editability(orig_row, col_ix) {
+            Editability::Yes => self.start_edit(shown_row, orig_row, col_ix, window, cx),
+            Editability::TooLong => {
+                let note = Toast::info(t!("This value is too long to edit here.")).id::<EditToast>();
+                toast::brief(window, note, cx);
+            }
+            Editability::Multiline => {
+                let note = Toast::info(t!("This value has several lines and can't be edited here.")).id::<EditToast>();
+                toast::brief(window, note, cx);
+            }
+            Editability::Pending | Editability::No => {}
+        }
+    }
+
+    fn start_edit(&mut self, shown_row: usize, orig_row: usize, col_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.table() else { return };
+        let Some(col) = table.columns.get(col_ix) else { return };
+        let Some(row_id) = table.rows.get(orig_row).and_then(|r| r.id.clone()) else { return };
+        let col_title = col.title.clone();
+        let old = self.shown_cell_ref(table, orig_row, col_ix).cloned().unwrap_or_else(|| Cell::Text(String::new()));
+        let initial_text = cell_edit_initial_text(&old);
+        let is_null = matches!(old, Cell::Null);
+
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx);
+            if is_null {
+                state = state.placeholder("NULL");
+            }
+            if !initial_text.is_empty() {
+                state = state.default_value(initial_text.clone());
+            }
+            state
+        });
+        let sub = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } if !input.read(cx).is_composing() => {
+                this.commit_edit(true, window, cx);
+            }
+            // Scrolled out of the list, the input loses its element but keeps the window's focus;
+            // `edit_in_view` tells when that happens. Another window in front isn't a loss either.
+            InputEvent::Blur
+                if !input.focus_handle(cx).is_focused(window) && this.editing.as_ref().is_some_and(|e| &e.input == input) =>
+            {
+                this.commit_edit(false, window, cx);
+            }
+            _ => {}
+        });
+
+        let to_focus = input.clone();
+        let view = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            let still_same = view.upgrade().is_some_and(|v| {
+                v.read(cx).editing.as_ref().is_some_and(|e| e.input == to_focus)
+            });
+            if still_same {
+                to_focus.update(cx, |input, cx| {
+                    input.focus(window, cx);
+                    input.select_all(window, cx);
+                });
+            }
+        });
+
+        self.selected = Some(Selection { row: shown_row, col: col_ix });
+        self.v_scroll.scroll_to_item(shown_row, ScrollStrategy::Nearest);
+        self.scroll_col_into_view(col_ix);
+        self.editing = Some(ActiveEdit {
+            row_id,
+            orig_row,
+            shown_row,
+            col: col_ix,
+            col_title,
+            old,
+            initial_text,
+            input,
+            was_visible: false,
+            scroll_commit_scheduled: false,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    fn cancel_edit(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.take().is_none() {
+            return;
+        }
+        cx.notify();
+        if refocus {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
+    }
+
+    fn commit_edit(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.editing.take() else { return };
+        let typed = edit.input.read(cx).value().to_string();
+        if typed != edit.initial_text {
+            self.send_edit(edit.orig_row, edit.col, Some(typed), edit.old, cx);
+        } else {
+            cx.notify();
+        }
+        // An input that goes away with the focus would leave the keys without a place to go.
+        if refocus || edit.input.focus_handle(cx).is_focused(window) {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
+    }
+
+    fn commit_and_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((from_row, from_col)) = self.editing.as_ref().map(|e| (e.shown_row, e.col)) else { return };
+        self.commit_edit(false, window, cx);
+        if let Some((next_row, next_col)) = self.find_adjacent_editable(from_row, from_col, forward) {
+            let orig_row = self.order[next_row];
+            self.start_edit(next_row, orig_row, next_col, window, cx);
+        } else {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
+    }
+
+    fn find_adjacent_editable(&self, from_shown_row: usize, from_col: usize, forward: bool) -> Option<(usize, usize)> {
+        let table = self.table()?;
+        let rows = self.order.len();
+        let cols = table.columns.len();
+        if rows == 0 || cols == 0 || table.edit.is_none() || !table.columns.iter().any(|c| c.editable) {
+            return None;
+        }
+        if forward {
+            for r in from_shown_row..rows {
+                let start_c = if r == from_shown_row { from_col + 1 } else { 0 };
+                let orig_row = self.order[r];
+                for c in start_c..cols {
+                    if self.cell_editability(orig_row, c) == Editability::Yes {
+                        return Some((r, c));
+                    }
+                }
+            }
+        } else {
+            for r in (0..=from_shown_row).rev() {
+                let end_c = if r == from_shown_row { from_col } else { cols };
+                let orig_row = self.order[r];
+                for c in (0..end_c).rev() {
+                    if self.cell_editability(orig_row, c) == Editability::Yes {
+                        return Some((r, c));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn set_cell_null(&mut self, orig_row: usize, col: usize, cx: &mut Context<Self>) {
+        if !matches!(self.cell_editability(orig_row, col), Editability::Yes | Editability::Multiline) {
+            return;
+        }
+        let Some(table) = self.table() else { return };
+        if !table.columns.get(col).is_some_and(|c| c.nullable) {
+            return;
+        }
+        let old = self.shown_cell_ref(table, orig_row, col).cloned().unwrap_or_else(|| Cell::Text(String::new()));
+        if matches!(old, Cell::Null) {
+            return;
+        }
+        self.send_edit(orig_row, col, None, old, cx);
+    }
+
+    fn send_edit(&mut self, orig_row: usize, col: usize, value: Option<String>, old: Cell, cx: &mut Context<Self>) {
+        let Some(table) = self.table() else { return };
+        let Some(invoke) = table.edit.clone() else { return };
+        let Some(row_id) = table.rows.get(orig_row).and_then(|r| r.id.clone()) else { return };
+        let new_cell = match &value {
+            Some(text) => Cell::Text(text.clone()),
+            None => Cell::Null,
+        };
+        let prev = self.overrides.get(&(orig_row, col)).filter(|ov| !ov.pending).map(|ov| ov.value.clone());
+        self.edit_seq += 1;
+        let seq = self.edit_seq;
+        let page_gen = self.page_gen;
+        self.overrides.insert(
+            (orig_row, col),
+            CellOverride { value: new_cell, pending: true, prev, seq },
+        );
+        self.running.push((row_id.clone(), col));
+        let edit = CellEdit { row: row_id.clone(), column: col, value, old };
+        let task = self.part.run_edit(&invoke, edit, cx);
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.running.retain(|(row, column)| *column != col || *row != row_id);
+                if this.page_gen != page_gen {
+                    return;
+                }
+                if !this.overrides.get(&(orig_row, col)).is_some_and(|ov| ov.seq == seq) {
+                    return;
+                }
+                match result {
+                    Ok(_) => {
+                        if let Some(ov) = this.overrides.get_mut(&(orig_row, col)) {
+                            ov.pending = false;
+                            ov.prev = None;
+                        }
+                    }
+                    Err(_) => {
+                        if let Some(ov) = this.overrides.remove(&(orig_row, col))
+                            && let Some(prev) = ov.prev
+                        {
+                            this.overrides.insert(
+                                (orig_row, col),
+                                CellOverride { value: prev, pending: false, prev: None, seq },
+                            );
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn copy_cell_text(&self, orig_row: usize, col: usize) -> Option<String> {
+        Some(copy_cell_with(self.table()?, &self.overrides, orig_row, col))
+    }
+
     fn copy_selected_cell(&self, cx: &mut Context<Self>) {
         let Some(sel) = self.selected else { return };
-        let Some(table) = self.table() else { return };
         let Some(&orig_row) = self.order.get(sel.row) else { return };
-        let text = copy_cell(table, orig_row, sel.col);
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if let Some(text) = self.copy_cell_text(orig_row, sel.col) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
     }
 
     fn copy_row_text(&self, orig_row: usize) -> Option<String> {
-        Some(copy_row(self.table()?, orig_row))
+        Some(copy_row_with(self.table()?, &self.overrides, orig_row))
     }
 
     fn copy_table_text(&self) -> Option<String> {
-        Some(copy_table(self.table()?, &self.order))
+        Some(copy_table_with(self.table()?, &self.overrides, &self.order))
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            return;
+        }
         let m = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         if m.secondary(cx) && !m.alt && !m.shift && key == "c" {
@@ -298,7 +737,7 @@ impl ExtTable {
             cx.stop_propagation();
             return;
         }
-        if m.control || m.platform || m.alt || m.function {
+        if m.control || m.platform || m.alt || (m.function && key != "f2") {
             return;
         }
         match key {
@@ -306,9 +745,18 @@ impl ExtTable {
             "down" => self.move_selection(1, 0, cx),
             "left" => self.move_selection(0, -1, cx),
             "right" => self.move_selection(0, 1, cx),
-            "enter" => {
+            "f2" if !m.shift => {
                 if let Some(sel) = self.selected {
-                    self.activate_row(sel.row, cx);
+                    self.try_start_edit(sel.row, sel.col, window, cx);
+                }
+            }
+            "enter" if !m.shift => {
+                if let Some(sel) = self.selected {
+                    if self.row_has_activation(sel.row) {
+                        self.activate_row(sel.row, cx);
+                    } else {
+                        self.try_start_edit(sel.row, sel.col, window, cx);
+                    }
                 }
             }
             _ => return,
@@ -424,6 +872,7 @@ impl ExtTable {
                 .cursor_pointer()
                 .hover(|s| s.bg(t.hover))
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    this.commit_edit(false, window, cx);
                     this.focus.focus(window, cx);
                     this.toggle_sort(col_ix, cx);
                 }))
@@ -482,13 +931,64 @@ impl ExtTable {
         let cells = vis_cols.map(|col_ix| {
             let width = self.col_widths.get(col_ix).copied().unwrap_or(MIN_ESTIMATED_WIDTH);
             let align = table.columns.get(col_ix).map_or(Align::Left, |col| col.align);
-            let cell = row.cells.get(col_ix);
+            let selector = format!("ext-table-cell-{shown_row}-{col_ix}");
+
+            if let Some(edit) = self.editing.as_ref().filter(|e| e.orig_row == orig_row && e.col == col_ix) {
+                let col_title = table.columns.get(col_ix).map_or("", |c| c.title.as_str());
+                let edit_label = t!("Edit {name}", name = col_title);
+                return div()
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector.clone())
+                    .role(Role::GridCell)
+                    .aria_column_index(col_ix)
+                    .aria_selected(true)
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .w(px(width))
+                    .h_full()
+                    .bg(t.surface)
+                    .border_1()
+                    .border_color(t.accent)
+                    .occlude()
+                    .child(
+                        div()
+                            .id("ext-table-edit")
+                            .debug_selector(|| "ext-table-edit".into())
+                            .flex()
+                            .items_center()
+                            .w_full()
+                            .h_full()
+                            // With the border on each side, the text stays where it was.
+                            .pl(px(7.))
+                            .pr(px(8.))
+                            .child(
+                                Input::new(&edit.input)
+                                    .xsmall()
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .focus_ring(false)
+                                    .w_full()
+                                    .px_0()
+                                    .py_0()
+                                    .font_family(MONO_FONT)
+                                    .text_size(text(12.))
+                                    .when(align == Align::Right, |i| i.text_right())
+                                    .aria_label(edit_label),
+                            ),
+                    )
+                    .into_any_element();
+            }
+
+            let ov = (!self.overrides.is_empty()).then(|| self.overrides.get(&(orig_row, col_ix))).flatten();
+            let is_pending = ov.is_some_and(|ov| ov.pending);
+            let cell = ov.map(|ov| &ov.value).or_else(|| row.cells.get(col_ix));
             let is_null = matches!(cell, Some(Cell::Null));
             // One that wasn't sent is empty.
             let display = cell.map(cell_display_text).unwrap_or_default();
             let cell_selected = self.selected == Some(Selection { row: shown_row, col: col_ix });
-            let selector = format!("ext-table-cell-{shown_row}-{col_ix}");
-            let color = if is_null { t.muted } else { row_tone_color };
+            let color = if is_pending || is_null { t.muted } else { row_tone_color };
 
             let view_for_menu = cx.entity();
             let part_for_menu = self.part.clone();
@@ -512,15 +1012,25 @@ impl ExtTable {
                 .border_color(t.border)
                 .when(cell_selected, |d| d.bg(t.accent_soft))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if this.editing.is_some() {
+                        this.commit_edit(false, window, cx);
+                    }
                     this.focus.focus(window, cx);
                     this.select_cell(shown_row, col_ix, false, cx);
                     if event.click_count() == 2 {
-                        this.activate_row(shown_row, cx);
+                        if this.cell_editability_shown(shown_row, col_ix) != Editability::No {
+                            this.try_start_edit(shown_row, col_ix, window, cx);
+                        } else {
+                            this.activate_row(shown_row, cx);
+                        }
                     }
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, _, window, cx| {
+                        if this.editing.is_some() {
+                            this.commit_edit(false, window, cx);
+                        }
                         this.focus.focus(window, cx);
                         this.select_cell(shown_row, col_ix, false, cx);
                     }),
@@ -533,6 +1043,7 @@ impl ExtTable {
                         .font_family(MONO_FONT)
                         .text_size(text(12.))
                         .text_color(color)
+                        .when(is_pending, |d| d.opacity(0.7))
                         .when(align == Align::Right, |d| d.text_right())
                         .child(display),
                 )
@@ -543,6 +1054,7 @@ impl ExtTable {
                     build_cell_menu(menu, &view_for_menu, &part_for_menu, orig_row, col_ix, &row_menu, cx)
                 })
                 .occlude(true)
+                .into_any_element()
         });
 
         div()
@@ -701,13 +1213,26 @@ impl Render for ExtTable {
             let list = uniform_list(
                 "ext-table-list",
                 item_count,
-                cx.processor(move |this, range: Range<usize>, _, cx| {
+                cx.processor(move |this, range: Range<usize>, window, cx| {
                     let t = tokens(cx);
                     let offset_x = f32::from(this.h_scroll.offset().x);
                     let viewport_w = f32::from(this.h_scroll.bounds().size.width);
                     let scroll_x = (-offset_x).max(0.);
                     let vis_cols = visible_col_range(&this.col_origins, scroll_x, viewport_w);
                     let rows_len = this.order.len();
+
+                    let in_view = this.editing.as_ref().is_some_and(|edit| this.edit_in_view(edit, &vis_cols));
+                    if let Some(edit) = this.editing.as_mut() {
+                        if in_view {
+                            edit.was_visible = true;
+                        } else if edit.was_visible && !edit.scroll_commit_scheduled {
+                            edit.scroll_commit_scheduled = true;
+                            let view = cx.entity();
+                            window.defer(cx, move |window, cx| {
+                                view.update(cx, |this, cx| this.commit_edit(false, window, cx));
+                            });
+                        }
+                    }
 
                     // Clone the Rc handle so `this` can be passed to helpers without cloning rows.
                     let page = this.page.clone();
@@ -762,7 +1287,47 @@ impl Render for ExtTable {
             .aria_row_count(row_count + 1)
             .aria_column_count(col_count)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &input::Copy, _, cx| this.copy_selected_cell(cx)))
+            .capture_action(cx.listener(|this, _: &input::Enter, window, cx| {
+                if this.editing.is_some() {
+                    cx.stop_propagation();
+                    if !this.is_editing_composing(cx) {
+                        this.commit_edit(true, window, cx);
+                    }
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &input::Escape, window, cx| {
+                if this.editing.is_some() && !this.is_editing_composing(cx) {
+                    cx.stop_propagation();
+                    this.cancel_edit(true, window, cx);
+                }
+            }))
+            // While composing it is the input's, which passes it on when done.
+            .on_action(cx.listener(|this, _: &input::Escape, _, cx| {
+                if this.editing.is_none() {
+                    cx.propagate();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &input::IndentInline, window, cx| {
+                if this.editing.is_some() {
+                    cx.stop_propagation();
+                    if !this.is_editing_composing(cx) {
+                        this.commit_and_step(true, window, cx);
+                    }
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &input::OutdentInline, window, cx| {
+                if this.editing.is_some() {
+                    cx.stop_propagation();
+                    if !this.is_editing_composing(cx) {
+                        this.commit_and_step(false, window, cx);
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &input::Copy, _, cx| {
+                if this.editing.is_none() {
+                    this.copy_selected_cell(cx);
+                }
+            }))
             .on_key_down(cx.listener(Self::on_key_down))
             .relative()
             .flex()
@@ -800,15 +1365,42 @@ fn build_cell_menu(
 ) -> PopupMenu {
     let copy_shortcut = if cfg!(target_os = "macos") { "⌘C" } else { "Ctrl+C" };
 
+    let state = table_view.read(cx);
+    let editability = state.cell_editability(orig_row, col_ix);
+    let nullable = state.table().and_then(|table| table.columns.get(col_ix)).is_some_and(|col| col.nullable);
+    let is_null = state
+        .table()
+        .is_some_and(|table| matches!(state.shown_cell_ref(table, orig_row, col_ix), Some(Cell::Null)));
+
+    let mut menu = menu.min_w(px(170.));
+
+    if matches!(editability, Editability::Yes | Editability::Pending | Editability::Multiline) {
+        let is_pending = editability == Editability::Pending;
+        let view_edit = table_view.clone();
+        menu = menu.item(menu_item(t!("Edit cell"), "F2", false, is_pending).on_click(move |_, window, cx| {
+            if !is_pending {
+                view_edit.update(cx, |this, cx| this.try_start_edit_orig(orig_row, col_ix, window, cx));
+            }
+        }));
+        if nullable {
+            let null_disabled = is_pending || is_null;
+            let view_null = table_view.clone();
+            menu = menu.item(menu_item(t!("Set to NULL"), "", false, null_disabled).on_click(move |_, _, cx| {
+                if !null_disabled {
+                    view_null.update(cx, |this, cx| this.set_cell_null(orig_row, col_ix, cx));
+                }
+            }));
+        }
+        menu = menu.separator();
+    }
+
     let view_cell = table_view.clone();
     let view_row = table_view.clone();
     let view_all = table_view.clone();
 
     let mut menu = menu
-        .min_w(px(170.))
         .item(menu_item(t!("Copy cell"), copy_shortcut, false, false).on_click(move |_, _, cx| {
-            let text = view_cell.read(cx).table().map(|table| copy_cell(table, orig_row, col_ix));
-            if let Some(text) = text {
+            if let Some(text) = view_cell.read(cx).copy_cell_text(orig_row, col_ix) {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
         }))
@@ -859,12 +1451,12 @@ fn next_sort(current: Option<Sort>, col: usize) -> Option<Sort> {
     }
 }
 
-fn sort_rows(rows: &[TableRow], sort: Option<Sort>) -> Vec<usize> {
+fn sort_rows(rows: &[TableRow], overrides: &HashMap<(usize, usize), CellOverride>, sort: Option<Sort>) -> Vec<usize> {
     let mut order: Vec<usize> = (0..rows.len()).collect();
     let Some(Sort { col, dir }) = sort else { return order };
     order.sort_by(|&a, &b| {
-        let ca = rows[a].cells.get(col).unwrap_or(&Cell::Null);
-        let cb = rows[b].cells.get(col).unwrap_or(&Cell::Null);
+        let ca = overrides.get(&(a, col)).map(|ov| &ov.value).or_else(|| rows[a].cells.get(col)).unwrap_or(&Cell::Null);
+        let cb = overrides.get(&(b, col)).map(|ov| &ov.value).or_else(|| rows[b].cells.get(col)).unwrap_or(&Cell::Null);
         cmp_cells(ca, cb, dir)
     });
     order
@@ -889,8 +1481,10 @@ fn cmp_non_null_asc(a: &Cell, b: &Cell) -> Ordering {
     match (a, b) {
         (Cell::Number(a), Cell::Number(b)) => cmp_numbers(a, b),
         (Cell::Bool(a), Cell::Bool(b)) => a.cmp(b),
-        (Cell::Text(a), Cell::Text(b)) => cmp_natural_ci(a, b),
-        _ => cell_type_rank(a).cmp(&cell_type_rank(b)),
+        _ => match (a.as_text(), b.as_text()) {
+            (Some(a), Some(b)) => cmp_natural_ci(a, b),
+            _ => cell_type_rank(a).cmp(&cell_type_rank(b)),
+        },
     }
 }
 
@@ -898,7 +1492,7 @@ fn cell_type_rank(cell: &Cell) -> u8 {
     match cell {
         Cell::Number(_) => 0,
         Cell::Bool(_) => 1,
-        Cell::Text(_) => 2,
+        Cell::Text(_) | Cell::Cut(_) | Cell::Json(_) => 2,
         Cell::Null => 3,
     }
 }
@@ -1028,7 +1622,7 @@ fn estimate_column_width(column: &Column, col: usize, rows: &[TableRow]) -> f32 
             Cell::Null => 16.0 + 4.0 * 7.4,
             Cell::Bool(b) => 16.0 + if *b { 4.0 } else { 5.0 } * 7.4,
             Cell::Number(n) => 16.0 + n.to_string().len() as f32 * 7.4,
-            Cell::Text(text) => 16.0 + text_width_px(text, 7.4, 13.0, MAX_ESTIMATED_WIDTH),
+            Cell::Text(text) | Cell::Cut(text) | Cell::Json(text) => 16.0 + text_width_px(text, 7.4, 13.0, MAX_ESTIMATED_WIDTH),
         };
         if cell_px > px_width {
             px_width = cell_px;
@@ -1073,7 +1667,7 @@ fn cell_display_text(cell: &Cell) -> SharedString {
         Cell::Bool(true) => SharedString::new_static("true"),
         Cell::Bool(false) => SharedString::new_static("false"),
         Cell::Number(n) => SharedString::from(n.to_string()),
-        Cell::Text(text) => match one_line(text) {
+        Cell::Text(text) | Cell::Cut(text) | Cell::Json(text) => match one_line(text) {
             Cow::Borrowed(s) => SharedString::from(s.to_owned()),
             Cow::Owned(s) => SharedString::from(s),
         },
@@ -1101,40 +1695,67 @@ fn one_line(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-fn cell_full_text(cell: &Cell) -> String {
+fn cell_edit_initial_text(cell: &Cell) -> String {
     match cell {
         Cell::Null => String::new(),
         Cell::Bool(true) => "true".to_owned(),
         Cell::Bool(false) => "false".to_owned(),
         Cell::Number(n) => n.to_string(),
-        Cell::Text(text) => text.clone(),
+        Cell::Text(text) | Cell::Cut(text) | Cell::Json(text) => text.clone(),
     }
+}
+
+fn cell_full_text(cell: &Cell) -> String {
+    cell_edit_initial_text(cell)
 }
 
 fn sanitize_tsv(text: &str) -> String {
     one_line(text).into_owned()
 }
 
+#[cfg(test)]
 fn copy_cell(table: &Table, orig_row: usize, col: usize) -> String {
-    let cell = table.rows.get(orig_row).and_then(|row| row.cells.get(col)).unwrap_or(&Cell::Null);
+    copy_cell_with(table, &HashMap::new(), orig_row, col)
+}
+
+fn copy_cell_with(table: &Table, overrides: &HashMap<(usize, usize), CellOverride>, orig_row: usize, col: usize) -> String {
+    let cell = overrides
+        .get(&(orig_row, col))
+        .map(|ov| &ov.value)
+        .or_else(|| table.rows.get(orig_row).and_then(|row| row.cells.get(col)))
+        .unwrap_or(&Cell::Null);
     cell_full_text(cell)
 }
 
+#[cfg(test)]
 fn copy_row(table: &Table, orig_row: usize) -> String {
+    copy_row_with(table, &HashMap::new(), orig_row)
+}
+
+fn copy_row_with(table: &Table, overrides: &HashMap<(usize, usize), CellOverride>, orig_row: usize) -> String {
     let Some(row) = table.rows.get(orig_row) else { return String::new() };
     let mut out = String::new();
     for col in 0..table.columns.len() {
         if col > 0 {
             out.push('\t');
         }
-        let cell = row.cells.get(col).unwrap_or(&Cell::Null);
+        let cell = overrides
+            .get(&(orig_row, col))
+            .map(|ov| &ov.value)
+            .or_else(|| row.cells.get(col))
+            .unwrap_or(&Cell::Null);
         let raw = cell_full_text(cell);
         out.push_str(&sanitize_tsv(&raw));
     }
     out
 }
 
+#[cfg(test)]
 fn copy_table(table: &Table, order: &[usize]) -> String {
+    copy_table_with(table, &HashMap::new(), order)
+}
+
+fn copy_table_with(table: &Table, overrides: &HashMap<(usize, usize), CellOverride>, order: &[usize]) -> String {
     let mut out = String::new();
     for (col, column) in table.columns.iter().enumerate() {
         if col > 0 {
@@ -1144,7 +1765,7 @@ fn copy_table(table: &Table, order: &[usize]) -> String {
     }
     for &orig_row in order {
         out.push('\n');
-        out.push_str(&copy_row(table, orig_row));
+        out.push_str(&copy_row_with(table, overrides, orig_row));
     }
     out
 }
@@ -1167,6 +1788,7 @@ mod tests {
     use std::prelude::v1::test;
 
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui_component::WindowExt as _;
     use serde_json::{Value, json};
 
     use super::*;
@@ -1209,7 +1831,7 @@ mod tests {
                 .collect()
         };
 
-        let asc = sort_rows(&table.rows, Some(Sort { col: 0, dir: SortDir::Asc }));
+        let asc = sort_rows(&table.rows, &HashMap::new(), Some(Sort { col: 0, dir: SortDir::Asc }));
         assert_eq!(
             tags(&asc),
             [
@@ -1227,7 +1849,7 @@ mod tests {
             ]
         );
 
-        let desc = sort_rows(&table.rows, Some(Sort { col: 0, dir: SortDir::Desc }));
+        let desc = sort_rows(&table.rows, &HashMap::new(), Some(Sort { col: 0, dir: SortDir::Desc }));
         assert_eq!(
             tags(&desc),
             [
@@ -1245,7 +1867,7 @@ mod tests {
             ]
         );
 
-        let none = sort_rows(&table.rows, None);
+        let none = sort_rows(&table.rows, &HashMap::new(), None);
         assert_eq!(none, (0..table.rows.len()).collect::<Vec<_>>());
     }
 
@@ -1265,7 +1887,7 @@ mod tests {
                 { "cells": [9007199254740993i64] },
             ]
         }));
-        let asc = sort_rows(&table.rows, Some(Sort { col: 0, dir: SortDir::Asc }));
+        let asc = sort_rows(&table.rows, &HashMap::new(), Some(Sort { col: 0, dir: SortDir::Asc }));
         assert_eq!(asc, [2, 3, 4, 5, 6, 7, 1, 0]);
     }
 
@@ -1571,5 +2193,614 @@ mod tests {
         });
         assert!(offset_x < 0., "expected horizontal scroll; offset_x={offset_x}, bounds_w={bounds_w}, max_x={max_x}");
         assert!(cx.debug_bounds("ext-table-cell-0-20").is_some(), "scrolled-to cell must be visible");
+    }
+
+    fn double_click(place: Point<Pixels>, cx: &mut VisualTestContext) {
+        let modifiers = Modifiers::default();
+        for click_count in 1..=2 {
+            cx.simulate_event(MouseDownEvent { button: MouseButton::Left, position: place, modifiers, click_count, first_mouse: false });
+            cx.simulate_event(MouseUpEvent { button: MouseButton::Left, position: place, modifiers, click_count });
+        }
+        cx.run_until_parked();
+    }
+
+    fn open_table_in_root(
+        page_json: Value,
+        cx: &mut TestAppContext,
+    ) -> (Entity<ExtTable>, Part, Rc<FakeExtApi>, &mut VisualTestContext) {
+        cx.update(gpui_component::init);
+        let (part, page, api) = shown_part(page_json, "", cx);
+        let make_part = part.clone();
+        let holder = Rc::new(std::cell::RefCell::new(None));
+        let slot = holder.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| ExtTable::new(make_part, page, window, cx));
+            *slot.borrow_mut() = Some(table.clone());
+            gpui_component::Root::new(table, window, cx)
+        });
+        // Only an active window tells its inputs that they lost the focus.
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let view = holder.borrow().clone().unwrap();
+        (view, part, api, cx)
+    }
+
+    fn editable_page() -> Value {
+        json!({
+            "body": {
+                "type": "table",
+                "edit": { "command": "cell.save", "args": { "table": "items" } },
+                "columns": [
+                    { "title": "ID", "width": 60 },
+                    { "title": "Name", "width": 120, "editable": true },
+                    { "title": "Count", "width": 90, "align": "right", "editable": true, "nullable": true },
+                    { "title": "Note", "width": 120, "editable": true, "nullable": true }
+                ],
+                "rows": [
+                    { "id": "r1", "cells": [1, "Alpha", 10, null], "command": { "command": "row.open", "args": "r1" } },
+                    { "id": "r2", "cells": [2, "Beta", 20, "hi"] },
+                    { "cells": [3, "NoId", 30, "nope"] },
+                    { "id": "dup", "cells": [4, "Dup1", 40, "a"] },
+                    { "id": "dup", "cells": [5, "Dup2", 50, "b"] }
+                ]
+            }
+        })
+    }
+
+    #[gpui::test]
+    fn edit_triggers_double_click_f2_enter_and_skips_non_editable_cells(cx: &mut TestAppContext) {
+        let (view, _part, api, cx) = open_table_in_root(editable_page(), cx);
+
+        // Row 0 has a row command: Enter runs the row command, NOT edit.
+        let cell01 = cx.debug_bounds("ext-table-cell-0-1").unwrap();
+        cx.simulate_click(cell01.center(), Modifiers::default());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.editing.is_none()));
+        assert_eq!(api.commands().len(), 1);
+        assert_eq!(api.commands()[0].0, "row.open");
+
+        // Double click on an editable cell of row 0 edits instead of running the row command.
+        double_click(cell01.center(), cx);
+        assert!(cx.debug_bounds("ext-table-edit").is_some());
+        assert_eq!(api.commands().len(), 1);
+        // Cancel with Escape.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.editing.is_none()));
+
+        // Double click on a non-editable column (col 0) of row 0 runs the row command.
+        api.resolve_call(1, Ok(Value::Null));
+        cx.run_until_parked();
+        let cell00 = cx.debug_bounds("ext-table-cell-0-0").unwrap();
+        double_click(cell00.center(), cx);
+        assert!(view.read_with(cx, |v, _| v.editing.is_none()));
+        assert_eq!(api.commands().len(), 2);
+
+        // F2 on an editable cell of row 0 starts editing even though row 0 has a row command.
+        cx.simulate_click(cell01.center(), Modifiers::default());
+        cx.simulate_keystrokes("f2");
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.editing.is_some()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Row 1 has NO row command: Enter starts editing.
+        let cell11 = cx.debug_bounds("ext-table-cell-1-1").unwrap();
+        cx.simulate_click(cell11.center(), Modifiers::default());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.editing.is_some()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Row without id (row 2) and duplicated ids (rows 3 & 4) are NOT editable.
+        for (row, sel) in [(2, "ext-table-cell-2-1"), (3, "ext-table-cell-3-1"), (4, "ext-table-cell-4-1")] {
+            let cell = cx.debug_bounds(sel).unwrap();
+            double_click(cell.center(), cx);
+            assert!(view.read_with(cx, |v, _| v.editing.is_none()), "row {row} must not be editable");
+        }
+    }
+
+    #[gpui::test]
+    fn edit_save_unchanged_empty_string_null_and_failure_restores_old(cx: &mut TestAppContext) {
+        let (view, part, api, cx) = open_table_in_root(editable_page(), cx);
+        let toasts = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = toasts.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&part.host, move |_, ev, _| {
+                if let crate::ext_host::ExtHostEvent::Toast { text, tone, .. } = ev {
+                    seen.borrow_mut().push((text.clone(), *tone));
+                }
+            })
+        });
+
+        // 1. NULL left empty sends nothing.
+        let cell03 = cx.debug_bounds("ext-table-cell-0-3").unwrap();
+        double_click(cell03.center(), cx);
+        assert!(view.read_with(cx, |v, cx| v.editing.as_ref().unwrap().input.read(cx).value().is_empty()));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(api.commands().is_empty());
+
+        // 2. Unchanged non-null text sends nothing.
+        let cell11 = cx.debug_bounds("ext-table-cell-1-1").unwrap();
+        double_click(cell11.center(), cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(api.commands().is_empty());
+
+        // 3. Typing "" into a non-null cell sends Some(""), NOT null.
+        double_click(cell11.center(), cx);
+        cx.simulate_keystrokes("backspace enter");
+        cx.run_until_parked();
+        assert_eq!(api.commands().len(), 1);
+        assert_eq!(
+            api.edits()[0],
+            Some(CellEdit { row: "r2".into(), column: 1, value: Some(String::new()), old: Cell::Text("Beta".into()) })
+        );
+        // Cell is pending and cannot be edited again until it finishes.
+        assert_eq!(view.read_with(cx, |v, _| v.cell_editability(1, 1)), Editability::Pending);
+        double_click(cell11.center(), cx);
+        assert!(view.read_with(cx, |v, _| v.editing.is_none()));
+
+        // 4. Several cells may be pending at once: edit (0, 2) while (1, 1) is still pending.
+        let cell02 = cx.debug_bounds("ext-table-cell-0-2").unwrap();
+        double_click(cell02.center(), cx);
+        cx.simulate_input("99");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(api.commands().len(), 2);
+        assert_eq!(
+            api.edits()[1],
+            Some(CellEdit { row: "r1".into(), column: 2, value: Some("99".into()), old: Cell::Number(10.into()) })
+        );
+        assert_eq!(view.read_with(cx, |v, _| v.overrides.len()), 2);
+
+        // First call succeeds -> stays shown (not pending).
+        api.resolve_call(1, Ok(Value::Null));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.copy_cell_text(1, 1)), Some(String::new()));
+        assert_eq!(view.read_with(cx, |v, _| v.cell_editability(1, 1)), Editability::Yes);
+
+        // Second call fails -> old value (10) comes back and one error toast is emitted.
+        api.resolve_call(2, Err("bad number".into()));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.copy_cell_text(0, 2)), Some("10".into()));
+        assert_eq!(toasts.borrow().len(), 1);
+        assert!(toasts.borrow()[0].0.contains("bad number"));
+        assert_eq!(toasts.borrow()[0].1, baton_ext::page::Tone::Danger);
+    }
+
+    #[gpui::test]
+    fn tab_shift_tab_blur_ime_arrows_and_escape_isolation(cx: &mut TestAppContext) {
+        // Wrap ExtTable in a parent that counts Escape actions/keystrokes so we prove Escape does not leak.
+        struct Outer {
+            table: Entity<ExtTable>,
+            escapes: Rc<std::cell::Cell<usize>>,
+        }
+        impl Render for Outer {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let c1 = self.escapes.clone();
+                let c2 = self.escapes.clone();
+                div()
+                    .size_full()
+                    .on_action(move |_: &input::Escape, _, _| c1.set(c1.get() + 1))
+                    .on_key_down(move |ev, _, _| {
+                        if ev.keystroke.key == "escape" {
+                            c2.set(c2.get() + 1);
+                        }
+                    })
+                    .child(self.table.clone())
+            }
+        }
+
+        cx.update(gpui_component::init);
+        let (part, page, api) = shown_part(editable_page(), "", cx);
+        let escapes = Rc::new(std::cell::Cell::new(0));
+        let esc = escapes.clone();
+        let holder = Rc::new(std::cell::RefCell::new(None));
+        let slot = holder.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let table = cx.new(|cx| ExtTable::new(part, page, window, cx));
+            *slot.borrow_mut() = Some(table.clone());
+            let outer = cx.new(|_| Outer { table, escapes: esc });
+            gpui_component::Root::new(outer, window, cx)
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let view = holder.borrow().clone().unwrap();
+
+        // Start editing (0, 1) "Alpha".
+        let cell01 = cx.debug_bounds("ext-table-cell-0-1").unwrap();
+        double_click(cell01.center(), cx);
+
+        // Arrow keys and Cmd+C work inside input and do NOT move table selection.
+        cx.simulate_keystrokes("right left");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.selected), Some(Selection { row: 0, col: 1 }));
+        assert!(view.read_with(cx, |v, _| v.editing.is_some()));
+
+        // Enter during IME composition does not save.
+        let edit_input = view.read_with(cx, |v, _| v.editing.as_ref().unwrap().input.clone());
+        edit_input.update_in(cx, |input, window, cx| input.replace_and_mark_text_in_range(None, "한", None, window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.editing.is_some()));
+        assert!(api.commands().is_empty());
+
+        // End composition, then Escape cancels without saving and without leaking to Outer.
+        edit_input.update_in(cx, |input, window, cx| input.replace_text_in_range(None, "한", window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.editing.is_none()));
+        assert!(api.commands().is_empty());
+        assert_eq!(escapes.get(), 0, "Escape while editing must not propagate");
+
+        // Tab saves and steps across editable cells of row 0 -> row 1 (skipping col 0).
+        double_click(cell01.center(), cx);
+        cx.simulate_input("Alpha2");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(api.edits().len(), 1);
+        assert_eq!(api.edits()[0].as_ref().unwrap().value.as_deref(), Some("Alpha2"));
+        assert_eq!(view.read_with(cx, |v, _| v.editing.as_ref().map(|e| (e.shown_row, e.col))), Some((0, 2)));
+
+        // Tab to (0, 3), then Tab wraps to (1, 1) skipping non-editable (1, 0).
+        cx.simulate_keystrokes("tab tab");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.editing.as_ref().map(|e| (e.shown_row, e.col))), Some((1, 1)));
+
+        // Shift+Tab steps back to (0, 3).
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.editing.as_ref().map(|e| (e.shown_row, e.col))), Some((0, 3)));
+
+        // Another window in front doesn't end the editing, losing the focus in this one saves.
+        cx.simulate_input("memo");
+        cx.deactivate_window();
+        cx.run_until_parked();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.editing.is_some()));
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.editing.is_none()));
+        assert_eq!(api.edits().len(), 2);
+        assert_eq!(
+            api.edits()[1],
+            Some(CellEdit { row: "r1".into(), column: 3, value: Some("memo".into()), old: Cell::Null })
+        );
+    }
+
+    #[gpui::test]
+    fn scrolling_away_while_editing_saves_without_crashing(cx: &mut TestAppContext) {
+        let rows: Vec<Value> = (0..200).map(|r| json!({ "id": format!("r{r}"), "cells": [r, format!("name-{r}")] })).collect();
+        let page = json!({
+            "body": {
+                "type": "table",
+                "edit": { "command": "cell.save" },
+                "columns": [
+                    { "title": "ID", "width": 80 },
+                    { "title": "Name", "width": 160, "editable": true }
+                ],
+                "rows": rows
+            }
+        });
+        let (view, _part, api, cx) = open_table_in_root(page, cx);
+
+        let cell01 = cx.debug_bounds("ext-table-cell-0-1").unwrap();
+        double_click(cell01.center(), cx);
+        cx.simulate_input("edited-0");
+        cx.run_until_parked();
+
+        // Scroll far down so row 0 leaves the uniform_list visible range.
+        view.update(cx, |v, cx| {
+            v.v_scroll.scroll_to_item(180, ScrollStrategy::Top);
+            cx.notify();
+        });
+        let _ = cx.refresh();
+        cx.run_until_parked();
+
+        assert!(view.read_with(cx, |v, _| v.editing.is_none()));
+        assert_eq!(
+            api.edits(),
+            [Some(CellEdit { row: "r0".into(), column: 1, value: Some("edited-0".into()), old: Cell::Text("name-0".into()) })]
+        );
+    }
+
+    #[gpui::test]
+    fn set_to_null_cut_multiline_and_json_cells(cx: &mut TestAppContext) {
+        let over = "x".repeat(baton_ext::page::MAX_TEXT + 50);
+        let page = json!({
+            "body": {
+                "type": "table",
+                "edit": { "command": "cell.save" },
+                "columns": [
+                    { "title": "Text", "width": 120, "editable": true },
+                    { "title": "Nullable", "width": 120, "editable": true, "nullable": true }
+                ],
+                "rows": [
+                    { "id": "r1", "cells": ["line1\nline2", "val"] },
+                    { "id": "r2", "cells": [over, { "a": 1 }] }
+                ]
+            }
+        });
+        let (view, _part, api, cx) = open_table_in_root(page, cx);
+
+        // Multiline, cut, and JSON cells cannot be edited in place.
+        assert_eq!(view.read_with(cx, |v, _| v.cell_editability(0, 0)), Editability::Multiline);
+        assert_eq!(view.read_with(cx, |v, _| v.cell_editability(1, 0)), Editability::TooLong);
+        assert_eq!(view.read_with(cx, |v, _| v.cell_editability(1, 1)), Editability::No);
+
+        // One that can't be edited here says why, a JSON one is like any other that isn't editable.
+        for (cell, notes) in [("ext-table-cell-1-1", 0), ("ext-table-cell-0-0", 1), ("ext-table-cell-1-0", 1)] {
+            let place = cx.debug_bounds(cell).unwrap();
+            double_click(place.center(), cx);
+            assert!(view.read_with(cx, |v, _| v.editing.is_none()));
+            assert_eq!(cx.update(|window, cx| window.notifications(cx).len()), notes, "{cell}");
+        }
+
+        // Context menu "Set to NULL" on nullable column (0, 1) sends value: None.
+        let cell01 = cx.debug_bounds("ext-table-cell-0-1").unwrap();
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Right,
+            position: cell01.center(),
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Right,
+            position: cell01.center(),
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        });
+        cx.run_until_parked();
+        // Second item in menu is "Set to NULL" (after "Edit cell").
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        assert_eq!(
+            api.edits(),
+            [Some(CellEdit { row: "r1".into(), column: 1, value: None, old: Cell::Text("val".into()) })]
+        );
+        // Non-nullable column refuses set_cell_null.
+        view.update(cx, |v, cx| v.set_cell_null(0, 0, cx));
+        assert_eq!(api.edits().len(), 1);
+    }
+
+    #[gpui::test]
+    fn set_page_while_typing_while_pending_and_sort_while_editing(cx: &mut TestAppContext) {
+        let (view, _part, api, cx) = open_table_in_root(editable_page(), cx);
+
+        // 1. Start editing (0, 1) and type without saving.
+        let cell01 = cx.debug_bounds("ext-table-cell-0-1").unwrap();
+        double_click(cell01.center(), cx);
+        cx.simulate_input("Typed");
+        cx.run_until_parked();
+
+        // Resend page with same row id (moved to index 1) and same column title -> editor stays open with typed text.
+        let moved = Rc::new(
+            Page::read(json!({
+                "body": {
+                    "type": "table",
+                    "edit": { "command": "cell.save" },
+                    "columns": [
+                        { "title": "ID", "width": 60 },
+                        { "title": "Name", "width": 120, "editable": true },
+                        { "title": "Count", "width": 90, "align": "right", "editable": true, "nullable": true },
+                        { "title": "Note", "width": 120, "editable": true, "nullable": true }
+                    ],
+                    "rows": [
+                        { "id": "r2", "cells": [2, "Beta", 20, "hi"] },
+                        { "id": "r1", "cells": [1, "Alpha", 10, null] }
+                    ]
+                }
+            }))
+            .unwrap(),
+        );
+        view.update_in(cx, |v, window, cx| v.set_page(moved, window, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| {
+            let edit = v.editing.as_ref().expect("editor must stay open");
+            assert_eq!((edit.orig_row, edit.shown_row, edit.col), (1, 1, 1));
+            assert_eq!(edit.input.read(cx).value().as_str(), "Typed");
+        });
+
+        // Resend page with renamed column title -> editor closes without saving.
+        let renamed_col = Rc::new(
+            Page::read(json!({
+                "body": {
+                    "type": "table",
+                    "edit": { "command": "cell.save" },
+                    "columns": [
+                        { "title": "ID", "width": 60 },
+                        { "title": "Title", "width": 120, "editable": true }
+                    ],
+                    "rows": [
+                        { "id": "r2", "cells": [2, "Beta"] },
+                        { "id": "r1", "cells": [1, "Alpha"] }
+                    ]
+                }
+            }))
+            .unwrap(),
+        );
+        view.update_in(cx, |v, window, cx| v.set_page(renamed_col, window, cx));
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.editing.is_none()));
+        assert!(api.commands().is_empty());
+
+        // 2. Sort while editing saves typed text and sorts with the optimistic value; rows don't jump before click.
+        let head1 = cx.debug_bounds("ext-table-head-1").unwrap();
+        cx.simulate_click(head1.center(), Modifiers::default());
+        // Sorted asc: r1 ("Alpha") at shown 0, r2 ("Beta") at shown 1.
+        assert_eq!(view.read_with(cx, |v, _| v.order.clone()), [1, 0]);
+
+        let cell01 = cx.debug_bounds("ext-table-cell-0-1").unwrap();
+        double_click(cell01.center(), cx);
+        cx.simulate_input("Zebra");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        // Rows must NOT jump right after edit.
+        assert_eq!(view.read_with(cx, |v, _| v.order.clone()), [1, 0]);
+
+        // Clicking header sorts (Desc) using optimistic "Zebra" vs "Beta" -> r1 ("Zebra") first, r2 ("Beta") second.
+        cx.simulate_click(head1.center(), Modifiers::default());
+        assert_eq!(view.read_with(cx, |v, _| v.order.clone()), [1, 0]);
+        // Click again -> None (as sent: [0, 1]), click again -> Asc: "Beta" (0) before "Zebra" (1)!
+        cx.simulate_click(head1.center(), Modifiers::default());
+        cx.simulate_click(head1.center(), Modifiers::default());
+        assert_eq!(view.read_with(cx, |v, _| v.order.clone()), [0, 1]);
+
+        // 3. Page resent while a command is still pending shows the new page's value and ignores late completion.
+        let server_page = Rc::new(
+            Page::read(json!({
+                "body": {
+                    "type": "table",
+                    "edit": { "command": "cell.save" },
+                    "columns": [
+                        { "title": "ID", "width": 60 },
+                        { "title": "Title", "width": 120, "editable": true }
+                    ],
+                    "rows": [
+                        { "id": "r2", "cells": [2, "Beta"] },
+                        { "id": "r1", "cells": [1, "FromServer"] }
+                    ]
+                }
+            }))
+            .unwrap(),
+        );
+        view.update_in(cx, |v, window, cx| v.set_page(server_page, window, cx));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.copy_cell_text(1, 1)), Some("FromServer".into()));
+        // Late failure of the earlier edit must not touch the new page.
+        api.resolve_call(1, Err("late error".into()));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.copy_cell_text(1, 1)), Some("FromServer".into()));
+    }
+
+    fn right_click(place: Point<Pixels>, cx: &mut VisualTestContext) {
+        let (button, modifiers) = (MouseButton::Right, Modifiers::default());
+        cx.simulate_event(MouseDownEvent { button, position: place, modifiers, click_count: 1, first_mouse: false });
+        cx.simulate_event(MouseUpEvent { button, position: place, modifiers, click_count: 1 });
+        cx.run_until_parked();
+    }
+
+    fn redraw(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            let _ = cx.refresh();
+            cx.run_until_parked();
+        }
+    }
+
+    fn typed(view: &Entity<ExtTable>, cx: &mut VisualTestContext) -> Option<String> {
+        view.read_with(cx, |v, cx| Some(v.editing.as_ref()?.input.read(cx).value().to_string()))
+    }
+
+    #[gpui::test]
+    fn an_editor_below_the_first_row_stays_open_and_in_place_while_redrawn(cx: &mut TestAppContext) {
+        let (view, _part, api, cx) = open_table_in_root(editable_page(), cx);
+        let place = cx.debug_bounds("ext-table-cell-1-2").unwrap();
+        double_click(place.center(), cx);
+        for text in ["4", "5", "6"] {
+            cx.simulate_input(text);
+            redraw(cx);
+        }
+        assert_eq!(typed(&view, cx).as_deref(), Some("456"));
+        assert_eq!(cx.debug_bounds("ext-table-cell-1-2"), Some(place));
+        let input = view.read_with(cx, |v, _| v.editing.as_ref().unwrap().input.clone());
+        // The text has the room that the cell's own has between its padding, less the line on the right.
+        let text = input.read_with(cx, |input, _| input.text_bounds()).unwrap();
+        assert_eq!((text.left(), text.right()), (place.left() + px(8.), place.right() - px(9.)));
+        assert_eq!(text.center().y, place.center().y);
+
+        // Another width of the column leaves the text alone.
+        view.update(cx, |v, cx| {
+            v.start_resize(2, px(0.), cx);
+            v.drag_resize(&MouseMoveEvent { position: point(px(40.), px(0.)), ..Default::default() }, cx);
+            v.finish_resize(cx);
+        });
+        redraw(cx);
+        assert_eq!(typed(&view, cx).as_deref(), Some("456"));
+        assert!(api.commands().is_empty());
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(api.edits()[0].as_ref().unwrap().value.as_deref(), Some("456"));
+        // The keys are the table's again.
+        cx.simulate_keystrokes("up");
+        assert_eq!(view.read_with(cx, |v, _| v.selected), Some(Selection { row: 0, col: 2 }));
+    }
+
+    #[gpui::test]
+    fn an_edited_column_scrolled_away_is_saved_and_the_keys_stay_with_the_table(cx: &mut TestAppContext) {
+        let columns: Vec<Value> = (0..60).map(|c| json!({ "title": format!("c{c}"), "width": 100, "editable": true })).collect();
+        let rows: Vec<Value> = (0..5).map(|r| json!({ "id": format!("r{r}"), "cells": ["a", "b"] })).collect();
+        let page = json!({ "body": { "type": "table", "edit": { "command": "save" }, "columns": columns, "rows": rows } });
+        let (view, _part, api, cx) = open_table_in_root(page, cx);
+        let cell = cx.debug_bounds("ext-table-cell-3-1").unwrap();
+        double_click(cell.center(), cx);
+        cx.simulate_input("wide");
+        redraw(cx);
+        assert!(api.commands().is_empty());
+
+        view.update(cx, |v, cx| {
+            v.h_scroll.set_offset(point(px(-3_000.), px(0.)));
+            cx.notify();
+        });
+        redraw(cx);
+        assert_eq!(typed(&view, cx), None);
+        assert_eq!(api.edits()[0].as_ref().unwrap().value.as_deref(), Some("wide"));
+        cx.simulate_keystrokes("down");
+        assert_eq!(view.read_with(cx, |v, _| v.selected), Some(Selection { row: 4, col: 1 }));
+    }
+
+    #[gpui::test]
+    fn the_menu_opens_an_editor_that_stays(cx: &mut TestAppContext) {
+        let (view, _part, api, cx) = open_table_in_root(editable_page(), cx);
+        let cell = cx.debug_bounds("ext-table-cell-1-3").unwrap();
+        right_click(cell.center(), cx);
+        cx.simulate_keystrokes("down enter");
+        redraw(cx);
+        assert_eq!(typed(&view, cx).as_deref(), Some("hi"));
+        cx.simulate_input("ho");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(api.edits()[0].as_ref().unwrap().value.as_deref(), Some("ho"));
+    }
+
+    #[gpui::test]
+    fn a_page_sent_again_renews_an_untouched_editor_and_keeps_running_cells_closed(cx: &mut TestAppContext) {
+        let (view, _part, api, cx) = open_table_in_root(editable_page(), cx);
+        let mut value = editable_page();
+        value["body"]["rows"][1]["cells"] = json!([2, "Newer", 21, null]);
+        let newer = Rc::new(Page::read(value).unwrap());
+
+        // Nothing typed: the editor goes on with the new value, and leaving it doesn't write the old one back.
+        let name = cx.debug_bounds("ext-table-cell-1-1").unwrap();
+        double_click(name.center(), cx);
+        view.update_in(cx, |v, window, cx| v.set_page(newer.clone(), window, cx));
+        redraw(cx);
+        assert_eq!(typed(&view, cx).as_deref(), Some("Newer"));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(api.commands().is_empty());
+
+        // The command still runs after the page was sent: its value is shown, but the cell can't be edited yet.
+        double_click(name.center(), cx);
+        cx.simulate_input("Mine");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.update_in(cx, |v, window, cx| v.set_page(newer, window, cx));
+        redraw(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.copy_cell_text(1, 1)).as_deref(), Some("Newer"));
+        double_click(name.center(), cx);
+        assert_eq!(typed(&view, cx), None);
+        api.resolve_call(1, Ok(Value::Null));
+        cx.run_until_parked();
+        double_click(name.center(), cx);
+        assert_eq!(typed(&view, cx).as_deref(), Some("Newer"));
     }
 }

@@ -2,6 +2,7 @@
 //! questions nor learns more than what comes of them.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use tokio::sync::{mpsc, oneshot};
 
@@ -18,15 +19,34 @@ pub enum Ask {
     /// The key of all saved passwords, from the key store of the system; `new` is to be saved there if it has none.
     /// Nothing to show. Answered by `Key`, or `Deny` when the key store can't be used.
     Key { new: Key },
+    /// Where to save a file. `name` is the suggested file name. Answered by `Path` or `Deny`.
+    SaveFile { name: String },
+    /// Pick an existing file (or name a new one when `create` is true) for the extension to read, or read and change
+    /// when `write` is true. Answered by `Path` or `Deny`.
+    OpenFile { write: bool, create: bool },
 }
 
-#[derive(Debug)]
 pub enum Answer {
     Deny,
     Once,
     Always,
     Secret(Secret),
     Key(Key),
+    Path(PathBuf),
+}
+
+impl fmt::Debug for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Deny => f.write_str("Deny"),
+            Self::Once => f.write_str("Once"),
+            Self::Always => f.write_str("Always"),
+            Self::Secret(secret) => f.debug_tuple("Secret").field(secret).finish(),
+            Self::Key(key) => f.debug_tuple("Key").field(key).finish(),
+            // Never put file paths from the user's computer in a log.
+            Self::Path(_) => f.write_str("Path"),
+        }
+    }
 }
 
 /// A password. Never in a log.

@@ -1,7 +1,7 @@
 //! What a view of an extension shows, as data. Unknown fields are ignored and an unknown kind of body is
 //! [`Body::Unknown`], so extensions for a newer Baton still show what this one knows.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
 pub const MAX_ROWS: usize = 20_000;
@@ -192,6 +192,8 @@ pub struct Table {
     pub more: Option<Button>,
     /// Instead of the rows when there are none.
     pub empty: Option<String>,
+    /// Runs when the user changed a cell.
+    pub edit: Option<Invoke>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -202,6 +204,10 @@ pub struct Column {
     pub width: Option<f32>,
     #[serde(default)]
     pub align: Align,
+    #[serde(default)]
+    pub editable: bool,
+    #[serde(default)]
+    pub nullable: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -234,6 +240,20 @@ pub enum Cell {
     Bool(bool),
     Number(Number),
     Text(String),
+    /// Text cut off at [`MAX_TEXT`]; shown and copied like [`Cell::Text`], not editable.
+    Cut(String),
+    /// An object or array shown as its JSON; shown and copied like [`Cell::Text`], not editable.
+    Json(String),
+}
+
+impl Cell {
+    /// Text of `Text`, `Cut` or `Json`.
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) | Self::Cut(text) | Self::Json(text) => Some(text),
+            Self::Null | Self::Bool(_) | Self::Number(_) => None,
+        }
+    }
 }
 
 impl From<Value> for Cell {
@@ -243,7 +263,18 @@ impl From<Value> for Cell {
             Value::Bool(on) => Self::Bool(on),
             Value::Number(number) => Self::Number(number),
             Value::String(text) => Self::Text(text),
-            other => Self::Text(other.to_string()),
+            other => Self::Json(other.to_string()),
+        }
+    }
+}
+
+impl Serialize for Cell {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Null => serializer.serialize_unit(),
+            Self::Bool(on) => serializer.serialize_bool(*on),
+            Self::Number(number) => number.serialize(serializer),
+            Self::Text(text) | Self::Cut(text) | Self::Json(text) => serializer.serialize_str(text),
         }
     }
 }
@@ -504,8 +535,16 @@ fn cut_body(body: &mut Body, left: &mut usize, splits: usize) {
             for row in &mut table.rows {
                 row.cells.truncate(table.columns.len());
                 for cell in &mut row.cells {
-                    if let Cell::Text(text) = cell {
-                        clip(text, MAX_TEXT);
+                    match cell {
+                        Cell::Text(text) => {
+                            if clip(text, MAX_TEXT) {
+                                *cell = Cell::Cut(std::mem::take(text));
+                            }
+                        }
+                        Cell::Cut(text) | Cell::Json(text) => {
+                            clip(text, MAX_TEXT);
+                        }
+                        Cell::Null | Cell::Bool(_) | Cell::Number(_) => {}
                     }
                 }
                 row.menu.truncate(MAX_MENU);
@@ -514,7 +553,9 @@ fn cut_body(body: &mut Body, left: &mut usize, splits: usize) {
             table.more.iter_mut().for_each(cut_button);
             table.empty = table.empty.take().map(cut);
         }
-        Body::Markdown { text } => clip(text, MAX_MARKDOWN),
+        Body::Markdown { text } => {
+            clip(text, MAX_MARKDOWN);
+        }
         Body::Split(split) if splits < MAX_SPLITS => {
             split.size = if split.size.is_finite() { split.size.clamp(0.1, 0.9) } else { half() };
             cut_body(&mut split.first, left, splits + 1);
@@ -544,7 +585,9 @@ fn cut_fields(fields: &mut Vec<Field>, left: &mut usize, in_row: bool) {
                 one.options.iter_mut().for_each(|choice| choice.label = choice.label.take().map(cut));
             }
             Field::Check(one) => one.label = cut(std::mem::take(&mut one.label)),
-            Field::Note { text, .. } => clip(text, MAX_TEXT),
+            Field::Note { text, .. } => {
+                clip(text, MAX_TEXT);
+            }
             Field::Row { fields } if !in_row => cut_fields(fields, left, true),
             Field::Row { .. } => *field = Field::Unknown,
             Field::Unknown => {}
@@ -575,11 +618,13 @@ fn cut_button(button: &mut Button) {
     button.label = cut(std::mem::take(&mut button.label));
 }
 
-/// At most `max` characters, with their lines.
-fn clip(text: &mut String, max: usize) {
+/// At most `max` characters, with their lines. Returns whether anything was cut off.
+fn clip(text: &mut String, max: usize) -> bool {
     if text.len() > max && let Some((at, _)) = text.char_indices().nth(max) {
         text.truncate(at);
+        return true;
     }
+    false
 }
 
 /// One line of at most [`MAX_TEXT`] characters.
@@ -652,7 +697,7 @@ mod tests {
         let Some(Body::Table(table)) = page.body.part("11") else { panic!() };
         assert_eq!((table.columns[0].width, table.columns[0].align), (Some(40.), Align::Right));
         let cells: Vec<_> = table.rows.iter().map(|row| row.cells.clone()).collect();
-        assert_eq!(cells, [[json!(1.5).into()], [Cell::Text("{\"x\":[1]}".into())], [Cell::Null]]);
+        assert_eq!(cells, [[json!(1.5).into()], [Cell::Json("{\"x\":[1]}".into())], [Cell::Null]]);
 
         let mut deep = json!({ "type": "message", "text": "x" });
         for _ in 0..=MAX_SPLITS {
@@ -672,5 +717,45 @@ mod tests {
         assert_eq!((rows.len(), sections[0].rows.len()), (MAX_ROWS, 0));
         assert_eq!(rows[0].title.chars().count(), MAX_TEXT);
         assert!(!rows[0].title.contains('\n'));
+    }
+
+    #[test]
+    fn reads_editable_table_fields_and_marks_cut_and_json_cells() {
+        let exact = "가".repeat(MAX_TEXT);
+        let over = "가".repeat(MAX_TEXT + 5);
+        let page = Page::read(json!({
+            "body": {
+                "type": "table",
+                "edit": { "command": "cell.save", "args": { "table": "items" } },
+                "columns": [
+                    { "title": "Name", "editable": true },
+                    { "title": "Note", "editable": true, "nullable": true },
+                    { "title": "Raw" },
+                ],
+                "rows": [
+                    { "id": "1", "cells": [exact, over, { "k": 1 }] },
+                    { "id": "2", "cells": [[1, 2], null, true] },
+                ],
+            }
+        }))
+        .unwrap();
+        let Body::Table(table) = page.body else { panic!() };
+        assert_eq!(table.edit, Some(Invoke { command: "cell.save".into(), args: json!({ "table": "items" }) }));
+        assert_eq!((table.columns[0].editable, table.columns[0].nullable), (true, false));
+        assert_eq!((table.columns[1].editable, table.columns[1].nullable), (true, true));
+        assert_eq!((table.columns[2].editable, table.columns[2].nullable), (false, false));
+
+        assert_eq!(table.rows[0].cells[0], Cell::Text(exact.clone()));
+        assert_eq!(table.rows[0].cells[1], Cell::Cut(exact));
+        assert_eq!(table.rows[0].cells[2], Cell::Json("{\"k\":1}".into()));
+        assert_eq!(table.rows[1].cells[0], Cell::Json("[1,2]".into()));
+        assert_eq!(table.rows[1].cells[1], Cell::Null);
+        assert_eq!(table.rows[1].cells[2], Cell::Bool(true));
+
+        // Serialization preserves primitive JSON shapes for CellEdit.old.
+        assert_eq!(serde_json::to_value(&Cell::Null).unwrap(), json!(null));
+        assert_eq!(serde_json::to_value(Cell::Bool(true)).unwrap(), json!(true));
+        assert_eq!(serde_json::to_value(Cell::Number(42.into())).unwrap(), json!(42));
+        assert_eq!(serde_json::to_value(Cell::Text("hi".into())).unwrap(), json!("hi"));
     }
 }

@@ -1049,3 +1049,146 @@ fn an_address_is_only_opened_by_its_button(cx: &mut TestAppContext) {
     let no = Some(Ok(json!(false)));
     assert_eq!(replies, [no.clone(), no.clone(), no.clone(), no, Some(Ok(json!(true)))]);
 }
+
+#[gpui::test]
+fn ext_save_file_dialog_flows(cx: &mut TestAppContext) {
+    let (mut app, api) = open_running("ask-save-file", json!({}), cx);
+    let picked = std::env::temp_dir().join("exported.csv");
+
+    // 1. Cancel via button and via Escape.
+    app.ask(1, Ask::SaveFile { name: "report.csv".into() });
+    assert!(app.dialog() && app.shown("save-file-question") && app.shown("save-file-name"));
+    app.click("save-file-cancel");
+    app.settle();
+    assert!(!app.dialog());
+
+    app.ask(2, Ask::SaveFile { name: "report.csv".into() });
+    assert!(app.dialog());
+    app.keys("escape");
+    app.settle();
+    assert!(!app.dialog());
+
+    // 2. Choose location -> Baton's small dialog closes, question stays active while system dialog is open,
+    // so a queued second question does NOT open on top until the system dialog finishes.
+    app.ask(3, Ask::SaveFile { name: "report.csv".into() });
+    app.ask(4, Ask::SaveFile { name: "second.csv".into() });
+    app.click("save-file-choose");
+    app.settle();
+    assert!(!app.dialog(), "small dialog closed while system picker is open");
+    assert!(is_open_with(&mut app, 3), "question 3 must stay current until system dialog finishes");
+    assert!(api.answers().len() == 2, "not answered before system picker resolves");
+
+    let p = picked.clone();
+    app.cx.simulate_new_path_selection(move |_| Some(p.clone()));
+    app.settle();
+    // Now question 4 opens!
+    assert!(app.dialog() && is_open_with(&mut app, 4));
+
+    // 3. Cancel in the system save dialog -> Answer::Deny.
+    app.click("save-file-choose");
+    app.settle();
+    assert!(is_open_with(&mut app, 4));
+    app.cx.simulate_new_path_selection(|_| None);
+    app.settle();
+    assert!(!app.dialog());
+
+    // 4. Extension stops while Baton's small dialog is open -> closes & denies once.
+    app.ask(5, Ask::SaveFile { name: "stop1.csv".into() });
+    assert!(app.dialog());
+    app.host_event(ExtEvent::Stopped { ext: "todo".into(), error: "boom".into() });
+    assert!(!app.dialog());
+
+    // 5. Extension stops while the system save dialog is open -> denies once; late system selection is ignored.
+    let host = app.frame.read_with(app.cx, |frame, _| frame.ext_host.clone());
+    host.update(app.cx, |host, cx| {
+        host.restart("todo", cx);
+        host.on_event(ExtEvent::Started { ext: "todo".into() }, cx);
+    });
+    app.settle();
+    app.ask(6, Ask::SaveFile { name: "stop2.csv".into() });
+    app.click("save-file-choose");
+    app.settle();
+    assert!(is_open_with(&mut app, 6));
+    app.host_event(ExtEvent::Stopped { ext: "todo".into(), error: "boom".into() });
+    assert!(!is_open_with(&mut app, 6));
+    let p = picked.clone();
+    app.cx.simulate_new_path_selection(move |_| Some(p.clone()));
+    app.settle();
+
+    assert_eq!(
+        api.answers(),
+        [
+            (1, "Deny".to_owned()),
+            (2, "Deny".to_owned()),
+            (3, format!("Path {}", picked.display())),
+            (4, "Deny".to_owned()),
+            (5, "Deny".to_owned()),
+            (6, "Deny".to_owned()),
+        ]
+    );
+}
+
+#[gpui::test]
+fn ext_open_file_dialog_flows(cx: &mut TestAppContext) {
+    let (mut app, api) = open_running("ask-open-file", json!({}), cx);
+    let existing = std::env::temp_dir().join("data.sqlite");
+    let created = std::env::temp_dir().join("fresh.sqlite");
+
+    // 1. Read-only, no create: "New file…" button is absent; choose existing file works.
+    app.ask(1, Ask::OpenFile { write: false, create: false });
+    assert!(app.dialog() && app.shown("open-file-question") && app.shown("open-file-choose") && !app.shown("open-file-new"));
+    app.click("open-file-choose");
+    app.settle();
+    assert!(!app.dialog() && is_open_with(&mut app, 1));
+    let p = existing.clone();
+    app.cx.simulate_path_prompt_response(move |_| Some(vec![p.clone()]));
+    app.settle();
+
+    // 2. Cancel in existing-file system picker -> Deny.
+    app.ask(2, Ask::OpenFile { write: true, create: false });
+    assert!(app.dialog() && !app.shown("open-file-new"));
+    app.click("open-file-choose");
+    app.settle();
+    app.cx.simulate_path_prompt_response(|_| None);
+    app.settle();
+
+    // 3. With create: true, "New file…" button is shown and opens prompt_for_new_path.
+    app.ask(3, Ask::OpenFile { write: true, create: true });
+    assert!(app.dialog() && app.shown("open-file-new") && app.shown("open-file-choose"));
+    app.click("open-file-new");
+    app.settle();
+    assert!(!app.dialog() && is_open_with(&mut app, 3));
+    let p = created.clone();
+    app.cx.simulate_new_path_selection(move |_| Some(p.clone()));
+    app.settle();
+
+    // 4. Cancel in Baton's dialog and Escape.
+    app.ask(4, Ask::OpenFile { write: false, create: true });
+    app.click("open-file-cancel");
+    app.settle();
+    app.ask(5, Ask::OpenFile { write: false, create: true });
+    app.keys("escape");
+    app.settle();
+
+    // 5. Stop while system picker is open -> denies once; late pick ignored.
+    app.ask(6, Ask::OpenFile { write: true, create: true });
+    app.click("open-file-choose");
+    app.settle();
+    assert!(is_open_with(&mut app, 6));
+    app.host_event(ExtEvent::Stopped { ext: "todo".into(), error: "boom".into() });
+    let p = existing.clone();
+    app.cx.simulate_path_prompt_response(move |_| Some(vec![p.clone()]));
+    app.settle();
+
+    assert_eq!(
+        api.answers(),
+        [
+            (1, format!("Path {}", existing.display())),
+            (2, "Deny".to_owned()),
+            (3, format!("Path {}", created.display())),
+            (4, "Deny".to_owned()),
+            (5, "Deny".to_owned()),
+            (6, "Deny".to_owned()),
+        ]
+    );
+}

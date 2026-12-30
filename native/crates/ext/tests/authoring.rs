@@ -109,7 +109,7 @@ impl Host {
     }
 
     fn command(&mut self, invoke: &Invoke) {
-        self.call(Call::Command { command: invoke.command.clone(), args: invoke.args.clone(), values: Default::default(), selections: Default::default() });
+        self.call(Call::Command { command: invoke.command.clone(), args: invoke.args.clone(), values: Default::default(), selections: Default::default(), edit: None });
     }
 }
 
@@ -217,7 +217,7 @@ fn the_types_declare_just_what_scripts_are_given() {
         baton.commands.on("paths", () => paths);
         "#,
     );
-    let given = host.call(Call::Command { command: "paths".into(), args: Value::Null, values: Default::default(), selections: Default::default() });
+    let given = host.call(Call::Command { command: "paths".into(), args: Value::Null, values: Default::default(), selections: Default::default(), edit: None });
     let given: BTreeSet<String> = serde_json::from_value(given).unwrap();
     assert_eq!(declared, given);
     assert!(given.contains("baton.storage.workspace.get()") && given.contains("setTimeout()"));
@@ -258,7 +258,7 @@ fn the_types_have_the_fields_that_pages_are_read_with() {
     let markdown = fields!(Body, Body::Markdown { text });
     let form = fields!(Form, Form { fields, buttons, submit });
     let code = fields!(Code, Code { text, language, id, placeholder, submit, complete, wrap });
-    let table = fields!(Table, Table { columns, rows, more, empty });
+    let table = fields!(Table, Table { columns, rows, more, empty, edit });
     let split = fields!(Split, Split { direction, first, second, size });
     let text = fields!(TextField, TextField { id, label, value, placeholder, multiline, password, small, disabled });
     let select = fields!(SelectField, SelectField { id, label, value, options, change, small, disabled });
@@ -289,7 +289,8 @@ fn the_types_have_the_fields_that_pages_are_read_with() {
         ("NoteField", [tag(), note].concat()),
         ("RowField", [tag(), in_a_row].concat()),
         ("Choice", fields!(Choice, Choice { value, label })),
-        ("Column", fields!(Column, Column { title, width, align })),
+        ("Column", fields!(Column, Column { title, width, align, editable, nullable })),
+        ("CellEdit", fields!(baton_ext::protocol::CellEdit, baton_ext::protocol::CellEdit { row, column, value, old })),
         ("TableRow", fields!(TableRow, TableRow { id, cells, tone, menu, open, command })),
         ("Section", fields!(Section, Section { id, title, collapsed, rows })),
         ("Row", row),

@@ -734,6 +734,9 @@
         return { path: text(path, "path") };
       });
     },
+    saveAs: function (opts) {
+      return webBridge.saveAs(opts);
+    },
     onChange: makeOnChange(fileListeners, "files.onChange"),
   });
 
@@ -829,6 +832,16 @@
     },
   });
 
+  // SQLite databases are in `web.js`, beside the bytes and signals they need; it sets `webBridge.openSqlite` and `webBridge.pickSqlite`.
+  const sqliteObj = freeze({
+    open: function (opts) {
+      return webBridge.openSqlite(opts);
+    },
+    pick: function (opts) {
+      return webBridge.pickSqlite(opts);
+    },
+  });
+
   // Sockets are in `web.js`, beside the bytes and signals they need; it sets `webBridge.connect`.
   const socketObj = freeze({
     connect: function (opts) {
@@ -861,6 +874,7 @@
     ui: uiObj,
     editor: editorObj,
     files: filesObj,
+    sqlite: sqliteObj,
     git: gitObj,
     history: historyObj,
     secrets: secretsObj,

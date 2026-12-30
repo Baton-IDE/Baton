@@ -110,6 +110,16 @@ impl FakeExtApi {
         calls.iter().filter_map(one).collect()
     }
 
+    /// The cell edits sent with commands, in order (`None` for non-edit commands).
+    pub fn edits(&self) -> Vec<Option<baton_ext::protocol::CellEdit>> {
+        let calls = self.calls.borrow();
+        let one = |call: &CallRecord| match &call.1 {
+            Call::Command { edit, .. } => Some(edit.clone()),
+            _ => None,
+        };
+        calls.iter().filter_map(one).collect()
+    }
+
     pub fn resolve_call(&self, index: usize, result: Result<Value, String>) {
         self.calls.borrow()[index].2.give(result);
     }
@@ -119,6 +129,7 @@ impl FakeExtApi {
         let words = |answer: &Answer| match answer {
             Answer::Secret(Secret(value)) => format!("Secret {value}"),
             Answer::Key(Key(key)) => format!("Key {}", key[0]),
+            Answer::Path(path) => format!("Path {}", path.display()),
             other => format!("{other:?}"),
         };
         self.answers.borrow().iter().map(|(id, answer)| (*id, words(answer))).collect()
@@ -1887,4 +1898,83 @@ fn a_background_extension_that_cannot_start_is_not_tried_again(cx: &mut TestAppC
     assert!(matches!(state(&h, cx), ExtState::Failed(_)));
     save(&h, background_ext(2, background()), cx);
     assert_eq!(h.api.starts(), 2, "changed");
+}
+
+#[gpui::test]
+fn save_and_open_file_questions_queue_rate_limit_and_cancel_on_stop(cx: &mut TestAppContext) {
+    let h = both_running(cx);
+    let save_ask = Ask::SaveFile { name: format!(" report\n\u{202e}{}.csv", "a".repeat(250)) };
+    let open_ask = Ask::OpenFile { write: true, create: true };
+    // Even behind a full confirm queue, file questions get their turn.
+    for id in 1..=(MAX_WAITING_DIALOGS as u64 + 1) {
+        confirm(&h, id, cx);
+    }
+    ask(&h, 30, "todo-ext", save_ask, cx);
+    ask(&h, 31, "todo-ext", open_ask, cx);
+    ask(&h, 32, "other-ext", Ask::OpenFile { write: false, create: false }, cx);
+    assert!(h.api.answers().is_empty());
+
+    let picked_save = std::env::temp_dir().join("chosen.csv");
+    let picked_open = std::env::temp_dir().join("opened.db");
+    h.host.update(cx, |host, cx| {
+        for id in 1..=6 {
+            host.answer_dialog(id, Ok(json!(true)), cx);
+        }
+        assert!(host.is_asking(30));
+        host.answer_question(30, Answer::Path(picked_save.clone()), cx);
+        // Second answer for the same id is ignored.
+        host.answer_question(30, Answer::Deny, cx);
+        assert!(host.is_asking(31));
+        host.answer_question(31, Answer::Path(picked_open.clone()), cx);
+        assert!(host.is_asking(32));
+        host.answer_question(32, Answer::Deny, cx);
+        assert!(!host.is_asking(32));
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        h.api.answers(),
+        [
+            (30, format!("Path {}", picked_save.display())),
+            (31, format!("Path {}", picked_open.display())),
+            (32, "Deny".to_owned()),
+        ]
+    );
+    let events = h.events.borrow();
+    let shown_name = events.iter().find_map(|event| match event {
+        ExtHostEvent::ShowDialog(ExtDialogRequest {
+            request_id: 30,
+            kind: ExtDialogKind::SaveFile { name },
+            ..
+        }) => Some(name.clone()),
+        _ => None,
+    });
+    let shown_name = shown_name.unwrap();
+    assert!(shown_name.starts_with("report a") && shown_name.ends_with('…') && shown_name.chars().count() == 201, "{shown_name}");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ExtHostEvent::ShowDialog(ExtDialogRequest {
+            request_id: 31,
+            kind: ExtDialogKind::OpenFile { write: true, create: true },
+            ..
+        })
+    )));
+    drop(events);
+
+    // Stopping cancels active and queued file questions without affecting the other extension.
+    ask(&h, 40, "todo-ext", Ask::SaveFile { name: "a.csv".into() }, cx);
+    ask(&h, 41, "other-ext", Ask::OpenFile { write: false, create: false }, cx);
+    ask(&h, 42, "todo-ext", Ask::OpenFile { write: true, create: false }, cx);
+    stopped(&h, "boom", cx);
+    assert_eq!(h.api.answers()[3..], [(40, "Deny".to_owned()), (42, "Deny".to_owned())]);
+    assert!(h.host.read_with(cx, |host, _| host.is_asking(41)));
+    h.host.update(cx, |host, cx| host.answer_question(41, Answer::Deny, cx));
+
+    // Rate limiting applies via the shared question slot counter.
+    h.clock.advance(OPEN_WINDOW);
+    for id in 0..=(MAX_OPENS as u64) {
+        ask(&h, 100 + id, "other-ext", Ask::SaveFile { name: "x.csv".into() }, cx);
+        h.host.update(cx, |host, cx| host.answer_question(100 + id, Answer::Deny, cx));
+    }
+    assert_eq!(h.api.answers().last(), Some(&(100 + MAX_OPENS as u64, "Deny".to_owned())));
 }

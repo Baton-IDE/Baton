@@ -51,6 +51,15 @@ pub struct Selection {
     pub cursor: usize,
 }
 
+/// The cell the user changed in a table.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CellEdit {
+    pub row: String,
+    pub column: usize,
+    pub value: Option<String>,
+    pub old: crate::page::Cell,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Call {
@@ -65,6 +74,9 @@ pub enum Call {
         /// What is selected in the codes of that page, by their ids.
         #[serde(default)]
         selections: BTreeMap<String, Selection>,
+        /// The cell the user changed in a table, only for its `edit` command.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edit: Option<CellEdit>,
     },
     /// What could be typed next in a code of a page; the reply is read by [`crate::completions::read`].
     Complete { completer: String, code: crate::completions::CompletedCode },

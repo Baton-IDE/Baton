@@ -428,6 +428,10 @@ interface Column {
   width?: number;
   /** The side the text is aligned to. `"left"` by default. Numbers read better with `"right"`. */
   align?: "left" | "right";
+  /** If `true`, the user can edit the cells of this column, in rows that have an `id`. Needs {@link TableBody.edit}. */
+  editable?: boolean;
+  /** If `true`, the user can also set a cell of this column to NULL. */
+  nullable?: boolean;
 }
 
 /** One cell of a table. Text is up to 1,000 characters. `null` is shown as a faint `NULL`. An object or array is shown as JSON text. */
@@ -460,6 +464,8 @@ interface TableBody {
   more?: Button;
   /** Text shown when there are no rows. Up to 1,000 characters. */
   empty?: string;
+  /** Runs when the user changed a cell. The command finds what changed in {@link CommandContext.edit}. If it throws, the old value comes back and the error is shown. */
+  edit?: Invoke;
 }
 
 /** Markdown text. */
@@ -648,6 +654,18 @@ interface CodeSelection {
   cursor: number;
 }
 
+/** The cell the user changed in a table. */
+interface CellEdit {
+  /** {@link TableRow.id} of the row that was changed. */
+  row: string;
+  /** Index in {@link TableBody.columns}, as sent. */
+  column: number;
+  /** Always text as typed, or `null`. */
+  value: string | null;
+  /** The value that was in the cell before. */
+  old: Cell;
+}
+
 /** What a command function gets as its second argument. */
 interface CommandContext {
   /**
@@ -657,6 +675,8 @@ interface CommandContext {
   values: Record<string, any>;
   /** The selection and the cursor in the `code` parts with an `id` in the same view, named by `id`. One that was never shown isn't there. */
   selections: Record<string, CodeSelection | undefined>;
+  /** The cell the user changed. Only there for the `edit` command of a table. */
+  edit?: CellEdit;
 }
 
 /** The commands of this extension. To show one in the command palette, also list it in `contributes.commands` of extension.json. */
@@ -755,6 +775,19 @@ interface FileStat {
   modified: number;
 }
 
+/** A file being saved to a location the user chose. Only made with {@link BatonFiles.saveAs}. Call `close` when done, or `abort` to discard it. */
+interface SaveFile {
+  /** The file name the user chose, without the folder. */
+  readonly name: string;
+  /** Adds to the end, in the order of the calls. A string is UTF-8. */
+  write(data: string | BufferSource): Promise<void>;
+  /** Puts the finished file in its place. Until then nothing is there (or the old file is unchanged). */
+  close(): Promise<void>;
+  /** Throws away what was written. The old file stays. May be called several times. */
+  abort(): Promise<void>;
+  readonly closed: boolean;
+}
+
 /**
  * The files of the open folder. Write paths from the folder, with `/` between the parts.
  * Reading functions need the `files.read` permission and changing functions the `files.write` permission, and only the paths listed in the permission work.
@@ -775,11 +808,106 @@ interface BatonFiles {
   rename(from: string, to: string): Promise<void>;
   /** Moves one file to the trash. Needs the `files.write` permission. */
   trash(path: string): Promise<void>;
+  /** Asks the user where to save a file, with `options.name` as the suggested file name. `null` if they cancel. No permission is needed: the user picks the place each time. */
+  saveAs(options: { name: string }): Promise<SaveFile | null>;
   /**
    * Called when a file of the folder changes. You are not told what changed. Call the returned function to stop being told.
    * Not called without the `files.read` permission.
    */
   onChange(listener: () => void): () => void;
+}
+
+/** A value returned by a SQLite query. Integers outside ±(2^53 - 1) are `bigint`; others are `number`. */
+type SqliteValue = null | number | bigint | string | Uint8Array;
+
+/** A value bound to a SQLite parameter. `true` and `false` become `1` and `0`. Safe integers bind as INTEGER, other numbers as REAL. */
+type SqliteParam = SqliteValue | boolean | ArrayBuffer | ArrayBufferView;
+
+/** Positional (`?`, `?1`) or named (`:a`, `@a`, `$a`, with or without the leading symbol) parameters. */
+type SqliteParams = SqliteParam[] | Record<string, SqliteParam>;
+
+/** Settings of `baton.sqlite.open`. You need either `path` or `file`. */
+interface SqliteOpenOptions {
+  /** The path from the open folder, with `/` between the parts. */
+  path?: string;
+  /** The `id` of a file the user picked with {@link BatonSqlite.pick}. */
+  file?: string;
+  /** If `true`, allows writing to the database. With `path` it needs both `files.read` and `files.write`, with `file` one picked with `write: true`. `false` by default. */
+  write?: boolean;
+  /** If `true`, creates the file when it does not exist (the parent folder must exist). Only allowed with `write: true`. `false` by default. */
+  create?: boolean;
+}
+
+/** Settings of {@link SqliteDatabase.exec}. */
+interface SqliteExecOptions {
+  /** The longest time to run, in milliseconds. 30,000 by default, 600,000 at most. */
+  timeout?: number;
+  /** Cancels the running statement when aborted. */
+  signal?: AbortSignal | null;
+}
+
+/** Settings of {@link SqliteDatabase.query}. */
+interface SqliteQueryOptions extends SqliteExecOptions {
+  /** Maximum number of rows to return. 1 to 20,000; 1,000 by default. */
+  limit?: number;
+}
+
+/** One column of a {@link SqliteResult}. */
+interface SqliteColumn {
+  name: string;
+  /** The declared type of the column, or `null` for an expression. */
+  type: string | null;
+}
+
+/** The result of one SQLite statement. */
+interface SqliteResult {
+  columns: SqliteColumn[];
+  rows: SqliteValue[][];
+  /** `true` if more rows exist beyond `limit` or the 4 MB reply size cap. */
+  more: boolean;
+  /** The number of rows changed by this statement. */
+  changes: number;
+  /** The rowid of the last inserted row (`bigint` outside ±(2^53 - 1)). */
+  lastInsertRowid: number | bigint;
+}
+
+/** An open SQLite database. Only made with `baton.sqlite.open`. Be sure to `close` it when you're done. */
+interface SqliteDatabase {
+  /** Runs exactly one SQL statement and returns its result. Trailing comments, whitespace and `;` are allowed. */
+  query(sql: string, params?: SqliteParams | null, options?: SqliteQueryOptions): Promise<SqliteResult>;
+  /** Runs one or more SQL statements without returning rows. */
+  exec(sql: string, options?: SqliteExecOptions): Promise<void>;
+  /** Closes the database, canceling any running statement. You may call it several times. */
+  close(): Promise<void>;
+  /** `true` if `close` was called. */
+  readonly closed: boolean;
+}
+
+/** Settings of `baton.sqlite.pick`. */
+interface SqlitePickOptions {
+  /** If `true`, the user is asked for a file that you may change too. `false` by default. */
+  write?: boolean;
+  /** If `true`, the user can name a new file as well. Only allowed with `write: true`. `false` by default. */
+  create?: boolean;
+}
+
+/** A database file the user picked. */
+interface SqliteFile {
+  /** Give it to {@link BatonSqlite.open} as `file`. It works after a restart too, so you can keep it with `baton.storage`. */
+  id: string;
+  /** The file name, without the folder. */
+  name: string;
+}
+
+/**
+ * Opens SQLite database files. For files in the open folder, reading needs the `files.read` permission, and writing needs both `files.read` and `files.write`;
+ * protected files (such as `.git/`, `.baton/` and `.env*`) are refused. A file the user picked needs no permission, wherever it is.
+ */
+interface BatonSqlite {
+  /** Opens a SQLite database file. Up to 8 databases can be open at a time; all are closed when the extension stops. */
+  open(options: SqliteOpenOptions): Promise<SqliteDatabase>;
+  /** Lets the user pick a database file anywhere on the computer. `null` if they cancel. Baton remembers the last 100 for each extension. */
+  pick(options?: SqlitePickOptions): Promise<SqliteFile | null>;
 }
 
 interface GitStatusFile {
@@ -1121,6 +1249,7 @@ interface BatonApi {
   readonly ui: BatonUi;
   readonly editor: BatonEditor;
   readonly files: BatonFiles;
+  readonly sqlite: BatonSqlite;
   readonly git: BatonGit;
   readonly history: BatonHistory;
   readonly secrets: BatonSecrets;

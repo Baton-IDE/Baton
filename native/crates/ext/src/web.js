@@ -11,6 +11,7 @@
   const RangeError_ = RangeError;
   const String_ = String;
   const Number_ = Number;
+  const BigInt_ = BigInt;
   const Boolean_ = Boolean;
   const Math_ = Math;
   const JSON_ = JSON;
@@ -27,8 +28,10 @@
   const objectKeys = Object_.keys;
   const objectCreate = Object_.create;
   const hasOwn = Object_.prototype.hasOwnProperty;
+  const isArray = Array_.isArray;
   const isView = ArrayBuffer_.isView;
   const isFinite_ = Number_.isFinite;
+  const isNaN_ = Number_.isNaN;
   const mathFloor = Math_.floor;
   const jsonStringify = JSON_.stringify;
   const jsonParse = JSON_.parse;
@@ -1719,6 +1722,16 @@
     return usv(value);
   }
 
+  // A copy: the script may change its buffer before the data is sent.
+  function dataToBytes(data) {
+    if (typeof data === "string") {
+      return __host.utf8Encode(data);
+    }
+    const view = viewToUint8(data);
+    if (!view) throw new TypeError_("data must be a string, ArrayBuffer, or TypedArray");
+    return __host.copyBytes(view);
+  }
+
   function tlsOptions(value) {
     if (typeof value !== "object") throw new TypeError_("TLS options must be an object");
     const verify = value.verify;
@@ -1945,15 +1958,7 @@
       return new Promise_(function (resolve, reject) {
         requireWritable();
         if (ended) throw new Error_(texts.writeEnded);
-        // A copy: the script may change its buffer before the data is sent.
-        let bytes;
-        if (typeof data === "string") {
-          bytes = __host.utf8Encode(data);
-        } else {
-          const view = viewToUint8(data);
-          if (!view) throw new TypeError_("data must be a string, ArrayBuffer, or TypedArray");
-          bytes = __host.copyBytes(view);
-        }
+        const bytes = dataToBytes(data);
         const buffer = reflectApply(taBufferGet, bytes, []);
         const size = reflectApply(taByteLengthGet, bytes, []);
         reflectApply(arrPush, writes, [
@@ -2041,6 +2046,441 @@
     // A local app's connection has no TLS to start.
     if (!tls) delete socket.startTls;
     return freeze(socket);
+  }
+
+  // ---------- saving files (`baton.files.saveAs`) ----------
+
+  const MAX_SAVES = 4;
+  let nextSaveId = 1;
+  let openSaves = 0;
+
+  function saveAs(options) {
+    return new Promise_(function (resolve, reject) {
+      if (typeof options !== "object" || options === null) {
+        throw new TypeError_("saveAs requires { name }");
+      }
+      const name = options.name;
+      if (typeof name !== "string" || name.length === 0) {
+        throw new TypeError_("name must be a non-empty string");
+      }
+      if (openSaves >= MAX_SAVES) throw new Error_(texts.tooManySaves);
+
+      const id = nextSaveId++;
+      openSaves++;
+      __bridge.request(
+        "files.saveAs",
+        plain({ id: id, name: usv(name) }),
+        function (data) {
+          if (data === null) {
+            openSaves--;
+            resolve(null);
+            return;
+          }
+          resolve(makeSaveFile(id, data.name));
+        },
+        function (err) {
+          openSaves--;
+          reject(err);
+        }
+      );
+    });
+  }
+
+  function makeSaveFile(id, name) {
+    let closed = false;
+    let aborted = false;
+    let abortPromise = null;
+    let released = false;
+    let failure = null;
+    const writes = [];
+    let sending = false;
+
+    function release() {
+      if (!released) {
+        released = true;
+        openSaves--;
+      }
+    }
+
+    function dropWrites(message) {
+      while (writes.length > 0) reflectApply(arrShift, writes, []).reject(new Error_(message));
+    }
+
+    function pump() {
+      while (!sending && writes.length > 0) {
+        if (aborted) return;
+        const op = writes[0];
+        let method = "files.saveClose";
+        let params = plain({ id: id });
+        let length = 0;
+        if (op.sent < op.size) {
+          length = op.size - op.sent < WRITE_PIECE ? op.size - op.sent : WRITE_PIECE;
+          method = "files.saveWrite";
+          try {
+            params.base64 = __host.base64Encode(new Uint8Array_(op.buffer, op.sent, length));
+          } catch (err) {
+            failure = texts.notSent;
+            release();
+            reflectApply(arrShift, writes, []).reject(err);
+            dropWrites(failure);
+            return;
+          }
+        } else if (!op.close) {
+          reflectApply(arrShift, writes, []);
+          op.resolve();
+          continue;
+        }
+        sending = true;
+        __bridge.request(
+          method,
+          params,
+          function () {
+            if (aborted) return;
+            sending = false;
+            op.sent += length;
+            if (op.close && op.sent >= op.size) {
+              release();
+              reflectApply(arrShift, writes, []);
+              op.resolve();
+              return;
+            }
+            pump();
+          },
+          function (err) {
+            if (aborted) return;
+            sending = false;
+            failure = err.message;
+            release();
+            reflectApply(arrShift, writes, []).reject(err);
+            dropWrites(failure);
+          }
+        );
+      }
+    }
+
+    function write(data) {
+      return new Promise_(function (resolve, reject) {
+        if (failure !== null) throw new Error_(failure);
+        if (closed || aborted) throw new Error_(texts.saveClosed);
+        const bytes = dataToBytes(data);
+        const buffer = reflectApply(taBufferGet, bytes, []);
+        const size = reflectApply(taByteLengthGet, bytes, []);
+        reflectApply(arrPush, writes, [
+          { buffer: buffer, size: size, sent: 0, close: false, resolve: resolve, reject: reject },
+        ]);
+        pump();
+      });
+    }
+
+    function close() {
+      return new Promise_(function (resolve, reject) {
+        if (failure !== null) throw new Error_(failure);
+        if (closed || aborted) throw new Error_(texts.saveClosed);
+        closed = true;
+        reflectApply(arrPush, writes, [
+          { buffer: null, size: 0, sent: 0, close: true, resolve: resolve, reject: reject },
+        ]);
+        pump();
+      });
+    }
+
+    function abort() {
+      if (abortPromise) return abortPromise;
+      aborted = true;
+      if (released) {
+        abortPromise = reflectApply(promiseResolve, Promise_, [undefined]);
+        return abortPromise;
+      }
+      dropWrites(texts.saveAborted);
+      abortPromise = new Promise_(function (resolve) {
+        __bridge.request(
+          "files.saveAbort",
+          plain({ id: id }),
+          function () {
+            release();
+            resolve();
+          },
+          function () {
+            release();
+            resolve();
+          }
+        );
+      });
+      return abortPromise;
+    }
+
+    return freeze({
+      name: name,
+      write: write,
+      close: close,
+      abort: abort,
+      get closed() {
+        return closed || aborted;
+      },
+    });
+  }
+
+  // ---------- SQLite databases (`baton.sqlite`) ----------
+
+  const MAX_DATABASES = 8;
+  // 1 running on the database thread + 16 waiting in its queue.
+  const MAX_SQLITE_IN_FLIGHT = 17;
+  const SQLITE_I64_MIN = BigInt_("-9223372036854775808");
+  const SQLITE_I64_MAX = BigInt_("9223372036854775807");
+
+  let nextDatabaseId = 1;
+  let nextSqliteReqId = 1;
+  let openDatabases = 0;
+
+  function encodeSqliteParam(value) {
+    if (value === null) return null;
+    const kind = typeof value;
+    if (kind === "boolean") return value ? 1 : 0;
+    if (kind === "string") return usv(value);
+    if (kind === "number") {
+      if (isNaN_(value)) return null;
+      if (!isFinite_(value)) return plain({ f: value > 0 ? "inf" : "-inf" });
+      return value;
+    }
+    if (kind === "bigint") {
+      if (value < SQLITE_I64_MIN || value > SQLITE_I64_MAX) {
+        throw new RangeError_("BigInt parameter must fit in a 64-bit signed integer");
+      }
+      return plain({ i: String_(value) });
+    }
+    const bytes = viewToUint8(value);
+    if (bytes !== null) return plain({ b: __host.base64Encode(bytes) });
+    throw new TypeError_("Unsupported SQLite parameter value");
+  }
+
+  function encodeSqliteParams(params) {
+    if (params === undefined || params === null) return null;
+    if (isArray(params)) {
+      const out = [];
+      for (let i = 0; i < params.length; i++) {
+        reflectApply(arrPush, out, [encodeSqliteParam(params[i])]);
+      }
+      return plain(out);
+    }
+    if (typeof params === "object" && !isArrayBuffer(params) && !isView(params)) {
+      const keys = objectKeys(params);
+      const out = objectCreate(null);
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        out[usv(key)] = encodeSqliteParam(params[key]);
+      }
+      return out;
+    }
+    throw new TypeError_("params must be an array or an object");
+  }
+
+  function decodeSqliteValue(val) {
+    if (val === null || typeof val !== "object") return val;
+    if (hasKey(val, "i")) return BigInt_(val.i);
+    if (hasKey(val, "b")) return __host.base64Decode(val.b);
+    if (hasKey(val, "f")) {
+      if (val.f === "inf") return Infinity;
+      if (val.f === "-inf") return -Infinity;
+      return NaN;
+    }
+    return val;
+  }
+
+  function decodeSqliteResult(data) {
+    const columns = [];
+    const rawCols = data.columns;
+    for (let i = 0; i < rawCols.length; i++) {
+      reflectApply(arrPush, columns, [{ name: rawCols[i].name, type: rawCols[i].type }]);
+    }
+    const rows = [];
+    const rawRows = data.rows;
+    for (let i = 0; i < rawRows.length; i++) {
+      const rawRow = rawRows[i];
+      const row = [];
+      for (let j = 0; j < rawRow.length; j++) {
+        reflectApply(arrPush, row, [decodeSqliteValue(rawRow[j])]);
+      }
+      reflectApply(arrPush, rows, [row]);
+    }
+    return {
+      columns: columns,
+      rows: rows,
+      more: Boolean_(data.more),
+      changes: data.changes,
+      lastInsertRowid: decodeSqliteValue(data.lastInsertRowid),
+    };
+  }
+
+  function sqliteTimeout(value) {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== "number" || !isFinite_(value) || value < 0) {
+      throw new TypeError_("timeout must be a non-negative finite number");
+    }
+    return mathFloor(value);
+  }
+
+  function sqliteLimit(value) {
+    if (value === undefined || value === null) return null;
+    if (typeof value !== "number" || !isFinite_(value)) {
+      throw new TypeError_("limit must be a finite number");
+    }
+    return mathFloor(value);
+  }
+
+  function sqliteSignal(value) {
+    if (value === undefined || value === null) return null;
+    const st = getSlot(signalState, value);
+    if (!st) throw new TypeError_("signal must be an AbortSignal");
+    return [value, st];
+  }
+
+  function openSqlite(options) {
+    return new Promise_(function (resolve, reject) {
+      if (typeof options !== "object" || options === null) throw new TypeError_("open requires { path } or { file }");
+      const path = optionalString(options.path, "path");
+      const file = optionalString(options.file, "file");
+      if (!path === !file) throw new TypeError_("open requires either path or file");
+      const write = options.write === undefined ? false : options.write;
+      if (typeof write !== "boolean") throw new TypeError_("write must be a boolean");
+      const create = options.create === undefined ? false : options.create;
+      if (typeof create !== "boolean") throw new TypeError_("create must be a boolean");
+      if (create && !write) throw new TypeError_("create requires write: true");
+      if (openDatabases >= MAX_DATABASES) throw new Error_(texts.tooManyDatabases);
+
+      const id = nextDatabaseId++;
+      openDatabases++;
+      __bridge.request(
+        "sqlite.open",
+        plain({ id: id, path: path, file: file, write: write, create: create }),
+        function () {
+          resolve(makeDatabase(id));
+        },
+        function (err) {
+          openDatabases--;
+          reject(err);
+        }
+      );
+    });
+  }
+
+  function pickSqlite(options) {
+    return new Promise_(function (resolve, reject) {
+      if (options === undefined || options === null) options = {};
+      else if (typeof options !== "object") throw new TypeError_("pick options must be an object");
+      const write = options.write === undefined ? false : options.write;
+      if (typeof write !== "boolean") throw new TypeError_("write must be a boolean");
+      const create = options.create === undefined ? false : options.create;
+      if (typeof create !== "boolean") throw new TypeError_("create must be a boolean");
+      if (create && !write) throw new TypeError_("create requires write: true");
+      __bridge.request("sqlite.pick", plain({ write: write, create: create }), resolve, reject);
+    });
+  }
+
+  function makeDatabase(id) {
+    let closing = null;
+    let inFlight = 0;
+
+    function runOp(method, buildParams, decode, options) {
+      return new Promise_(function (resolve, reject) {
+        if (closing !== null) throw new Error_(texts.sqliteClosed);
+        const opts = options === undefined || options === null ? {} : options;
+        if (typeof opts !== "object") throw new TypeError_("options must be an object");
+        const timeout = sqliteTimeout(opts.timeout);
+        const sig = sqliteSignal(opts.signal);
+        const req = nextSqliteReqId++;
+        const params = buildParams(req, opts, timeout);
+        if (sig && sig[1].aborted) {
+          reject(sig[1].reason);
+          return;
+        }
+        if (inFlight >= MAX_SQLITE_IN_FLIGHT) throw new Error_(texts.tooManyQueries);
+
+        inFlight++;
+        let settled = false;
+        let unwatch = null;
+        function done() {
+          if (settled) return false;
+          settled = true;
+          inFlight--;
+          if (unwatch) unwatch();
+          return true;
+        }
+        __bridge.request(
+          method,
+          params,
+          function (data) {
+            if (!done()) return;
+            try {
+              resolve(decode ? decode(data) : undefined);
+            } catch (err) {
+              reject(err);
+            }
+          },
+          function (err) {
+            if (!done()) return;
+            reject(err);
+          }
+        );
+        if (sig && !settled) {
+          unwatch = addInternalAbort(sig[0], function () {
+            if (!done()) return;
+            __bridge.send("sqlite.cancel", plain({ id: id, req: req }));
+            reject(sig[1].reason);
+          });
+        }
+      });
+    }
+
+    function query(sql, params, options) {
+      return runOp(
+        "sqlite.query",
+        function (req, opts, timeout) {
+          if (typeof sql !== "string") throw new TypeError_("sql must be a string");
+          const limit = sqliteLimit(opts.limit);
+          const encoded = encodeSqliteParams(params);
+          return plain({ id: id, req: req, sql: usv(sql), params: encoded, limit: limit, timeout: timeout });
+        },
+        decodeSqliteResult,
+        options
+      );
+    }
+
+    function exec(sql, options) {
+      return runOp(
+        "sqlite.exec",
+        function (req, _opts, timeout) {
+          if (typeof sql !== "string") throw new TypeError_("sql must be a string");
+          return plain({ id: id, req: req, sql: usv(sql), timeout: timeout });
+        },
+        null,
+        options
+      );
+    }
+
+    function close() {
+      if (closing !== null) return closing;
+      openDatabases--;
+      closing = new Promise_(function (resolve, reject) {
+        __bridge.request(
+          "sqlite.close",
+          plain({ id: id }),
+          function () {
+            resolve();
+          },
+          reject
+        );
+      });
+      return closing;
+    }
+
+    return freeze({
+      query: query,
+      exec: exec,
+      close: close,
+      get closed() {
+        return closing !== null;
+      },
+    });
   }
 
   // ---------- local web servers (`baton.server`) ----------
@@ -2218,6 +2658,9 @@
 
   __bridge.connect = connect;
   __bridge.connectIpc = connectIpc;
+  __bridge.saveAs = saveAs;
+  __bridge.openSqlite = openSqlite;
+  __bridge.pickSqlite = pickSqlite;
   __bridge.startServer = startServer;
   __bridge.serveRequest = serveRequest;
   __bridge.urlText = urlText;

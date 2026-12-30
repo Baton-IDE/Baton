@@ -331,12 +331,60 @@ baton.commands.on("more", async () => {
 
 | Field | Meaning |
 | --- | --- |
-| `columns` | `{ title, width?, align? }`. `width` is the width at first (in pixels), `align` is `left` (the default) or `right`. |
+| `columns` | `{ title, width?, align?, editable?, nullable? }`. `width` is the width at first (in pixels), `align` is `left` (the default) or `right`, `editable` lets the user edit cells in that column, and `nullable` also lets them set a cell to `null`. |
 | `rows` | `{ id?, cells, tone?, menu?, open?, command? }`. `open` and `command` work on double-click or Enter. |
 | `cells` | Strings, numbers, `true`/`false` or `null`, in the order of the columns. Objects and arrays are shown as JSON text. |
-| `id` | Keeps the selection when the view is sent again. |
+| `id` | Keeps the selection when the view is sent again, and identifies rows when editing cells. |
 | `more` | A button below the last row. Send many rows in parts, and send more of them when it is clicked. |
 | `empty` | The text shown when there are no rows. |
+| `edit` | `{ command, args? }`. Runs when the user changed a cell in an `editable` column. |
+
+#### Editing cells
+
+To let the user edit cells in place, set `editable: true` on those columns, give each editable row a unique `id`, and set `edit` on the table.
+The user starts editing with a double-click, `F2`, `Enter` (when the row has no `open` or `command`), or the right-click menu. Columns with `nullable: true` also offer **Set to NULL**.
+
+When the user saves a change, Baton runs the `edit` command with `edit: { row, column, value, old }` in its second argument. `value` is always the typed string or `null`, so validate and convert numbers or booleans in the command. If the command throws, Baton puts the old value back and shows the error. Cells with line breaks, objects/arrays, or text cut off at 1,000 characters aren't edited in place.
+
+```js
+const items = [
+  { id: "1", name: "Apples", count: 3, note: null },
+  { id: "2", name: "Pears", count: 5, note: "ripe" },
+];
+
+baton.views.provide("main", () => ({
+  body: {
+    type: "table",
+    columns: [
+      { title: "Name", editable: true },
+      { title: "Count", align: "right", editable: true },
+      { title: "Note", editable: true, nullable: true },
+    ],
+    rows: items.map((item) => ({
+      id: item.id,
+      cells: [item.name, item.count, item.note],
+    })),
+    edit: { command: "items.edit" },
+  },
+}));
+
+baton.commands.on("items.edit", async (_args, { edit }) => {
+  if (!edit) return;
+  const item = items.find((one) => one.id === edit.row);
+  if (!item) throw new Error("The row no longer exists.");
+  if (edit.column === 0) {
+    if (!edit.value || !edit.value.trim()) throw new Error("Name can't be empty.");
+    item.name = edit.value;
+  } else if (edit.column === 1) {
+    const count = edit.value === null || edit.value.trim() === "" ? NaN : Number(edit.value);
+    if (!Number.isInteger(count) || count < 0) throw new Error("Enter a whole number of 0 or more.");
+    item.count = count;
+  } else if (edit.column === 2) {
+    item.note = edit.value;
+  }
+  await baton.views.refresh("main");
+});
+```
 
 ### Code: `type: "code"`
 
@@ -821,6 +869,125 @@ baton.files.onChange(() => baton.views.refresh("todos"));
 - In a large folder, you get an error if it does not finish within 20 seconds. The whole folder is walked even with a `glob`, so if your view is slow, keep the result in a variable and use that.
 - You can make many calls with `Promise.all`. File, Git and history requests start in order, 8 at a time.
 - If another folder is opened while you wait, the request ends with an error.
+
+### Saving where the user wants
+
+With `baton.files.saveAs({ name })`, the user chooses where to save a file in the system save dialog, and you write it in pieces of any size (text or binary). It needs no permission because the user picks the place each time, and it returns `null` if they cancel.
+
+```js
+baton.commands.on("exportCsv", async () => {
+  const file = await baton.files.saveAs({ name: "export.csv" });
+  if (!file) return;
+  try {
+    await file.write("id,name\n");
+    for (let i = 1; i <= 100; i++) {
+      await file.write(`${i},Item ${i}\n`);
+    }
+    await file.close();
+    await baton.ui.toast(`Saved ${file.name}.`, { tone: "ok" });
+  } catch (err) {
+    await file.abort();
+    throw err;
+  }
+});
+```
+
+- `file.name` is only the file name the user chose, without the folder path.
+- `write` accepts a string (UTF-8) or binary data (`Uint8Array`, `ArrayBuffer`, `DataView`) and adds pieces in the order you call it.
+- Nothing is placed at the destination until `close()` finishes (an existing file stays unchanged). Call `abort()` to discard what was written; it may be called several times.
+- Up to 4 files can be saved at once, up to 4 GB each.
+
+## SQLite databases
+
+With the `files.read` permission you can open SQLite database files in the open folder through `baton.sqlite.open`. To write (`write: true`), you need both `files.read` and `files.write` for that path. Protected files such as `.git/`, `.baton/` and `.env*`, paths outside the folder and links leading out are refused.
+
+```js
+/** @type {string[]} */
+let tables = [];
+/** @type {SqliteResult | null} */
+let result = null;
+let selected = "";
+
+/** @param {SqliteValue} value @returns {Cell} */
+function formatCell(value) {
+  if (typeof value === "bigint") return value.toString();
+  if (value instanceof Uint8Array) return `<${value.byteLength} bytes>`;
+  return value;
+}
+
+baton.commands.on("inspect", async () => {
+  const db = await baton.sqlite.open({ path: "data/app.db" });
+  try {
+    const list = await db.query(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    );
+    tables = list.rows.map((row) => String(row[0]));
+    selected = tables[0] ?? "";
+    if (selected) {
+      const escaped = selected.replace(/"/g, '""');
+      result = await db.query(`SELECT * FROM "${escaped}"`, null, { limit: 200 });
+    } else {
+      result = null;
+    }
+  } finally {
+    await db.close();
+  }
+  await baton.views.refresh("db");
+});
+
+baton.views.provide("db", () => ({
+  toolbar: [{ icon: "refresh-cw", label: "Load", command: "inspect" }],
+  body: {
+    type: "split",
+    direction: "right",
+    size: 0.3,
+    first: {
+      type: "list",
+      rows: tables.map((name) => ({ id: name, title: name })),
+    },
+    second: result
+      ? {
+          type: "table",
+          columns: result.columns.map((col) => ({ title: col.type ? `${col.name} (${col.type})` : col.name })),
+          rows: result.rows.map((row) => ({ cells: row.map(formatCell) })),
+          empty: selected ? `No rows in ${selected}.` : "No rows.",
+        }
+      : { type: "message", text: "Click Load to inspect data/app.db." },
+  },
+}));
+```
+
+- Pass `{ path, write: true, create: true }` to create a missing database file; `create` only works with `write: true`, and the parent folder must already exist.
+- `query(sql, params?, options?)` runs **exactly one** SQL statement (trailing comments, whitespace and `;` are fine). Bind positional parameters (`?`, `?1`) with an array, or named parameters (`:a`, `@a`, `$a`, with or without the leading symbol) with an object.
+- `exec(sql, options?)` runs a script with one or more statements and returns no rows. Transactions (`BEGIN` / `COMMIT` / `ROLLBACK`) stay open across calls on the same database handle.
+- Integers outside `±(2^53 - 1)` come back as `bigint`; smaller integers and floats come back as `number` (including `Infinity` and `-Infinity`); `BLOB` values come back as `Uint8Array`. For parameters, `true`/`false` become `1`/`0`, safe integers bind as `INTEGER`, other numbers as `REAL`, and `bigint` values must fit in 64 bits.
+- Each open database runs on its own thread. Up to 8 databases can be open at once, with up to 16 waiting requests per database. Always `close()` a database when you are done; Baton also closes all open databases when the extension stops.
+- `query` returns up to `limit` rows (1,000 by default, 20,000 at most) and stops around 4 MB of reply data, setting `more: true` when more rows remain (if the first row alone is too large, use `substr()`). Non-readonly statements with `RETURNING` still run to completion.
+- `timeout` defaults to 30 seconds (up to 10 minutes), and `signal` (`AbortSignal`) cancels a running statement at once. After a timeout or cancel, the connection stays usable.
+- For safety, `ATTACH`, `DETACH`, `VACUUM INTO`, `load_extension`, `fts3_tokenizer` and unsafe `PRAGMA`s (including `database_list` and `pragma_database_list`) are refused. Plain `VACUUM` and harmless metadata/session `PRAGMA`s (such as `table_info`, `table_list`, `index_list`, `foreign_keys`, `journal_mode`, `integrity_check` and `user_version`) work.
+
+### A database outside the folder
+
+`baton.sqlite.pick()` lets the user choose a database file anywhere on the computer. It needs no permission, because the user picks the file. You get an `id` and the file name, never the path. The `id` also works after Baton is restarted, so keep it to open the same file again.
+
+```js
+baton.commands.on("connect", async () => {
+  const file = await baton.sqlite.pick({ write: true });
+  if (!file) return;
+  await baton.storage.set("last", file.id);
+  const db = await baton.sqlite.open({ file: file.id, write: true });
+  try {
+    const { rows } = await db.query("SELECT count(*) FROM sqlite_master");
+    await baton.ui.toast(`${file.name}: ${rows[0]?.[0]} objects`);
+  } finally {
+    await db.close();
+  }
+});
+```
+
+- A file picked without `write: true` can only be read. To write to it, call `pick` again with `write: true`.
+- With `{ write: true, create: true }`, the user can also name a new file.
+- `open` fails if the file is gone, or if it isn't among the last 100 files the user picked for your extension. Let the user choose it again.
 
 ## Git and edit history
 
@@ -1717,6 +1884,7 @@ If a request of `baton` fails, it throws an `Error` that says why. `main.js:12:3
 | `key` of a tab / `params` to bring back | 256 bytes / 64 KB | The tab can't be opened / the tab does not come back |
 | Timers | 1,024 at once | `setTimeout` throws an error |
 | One file for `files.read` / `files.write` | 1 MB | The request fails |
+| Files being saved with `files.saveAs` | 4 at once, up to 4 GB each (sent in parts of 1 MB) | `saveAs` or `write` fails |
 | Body sent / body received by `fetch` | 5 MB / 5 MB | The request fails |
 | `fetch` requests sent at the same time | 6 | The rest wait in order |
 | `timeout` of `fetch` | 30 seconds by default, 120 seconds at most | The request fails |
@@ -1730,6 +1898,11 @@ If a request of `baton` fails, it throws an `Error` that says why. `main.js:12:3
 | Headers of the `Response` a server's `fetch` answers | 64 KB in total | 500 |
 | Answer of a server's `fetch` | 30 seconds | 504 |
 | `files.list` | 5,000 by default, 20,000 at most | The rest are left out |
+| Open SQLite databases | 8 | `open` fails |
+| Waiting requests per SQLite database | 16 | The request fails |
+| `limit` / reply size of `sqlite.query` | 1,000 by default (20,000 at most) / ~4 MB | `more` becomes `true` (first row over ~4 MB fails) |
+| `timeout` of `sqlite.query` and `sqlite.exec` | 30 seconds by default, 10 minutes at most | The query is canceled and fails |
+| Length of one SQL statement or script | 1 MB | The request fails |
 | `files.search` | 200 matches by default, 2,000 at most | The rest are left out |
 | One line in `files.search` | 500 characters | It is cut off |
 | `git.log` | 50 by default, 200 at most | Get the next ones with `skip` |

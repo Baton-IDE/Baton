@@ -413,7 +413,7 @@ async fn ask_origin(
         let allowed = match answer {
             Answer::Once => &mut state.once,
             Answer::Always => &mut state.always,
-            Answer::Deny | Answer::Secret(_) | Answer::Key(_) => {
+            Answer::Deny | Answer::Secret(_) | Answer::Key(_) | Answer::Path(_) => {
                 state.denied.insert(origin.clone(), Instant::now() + DENY_COOLDOWN);
                 return Err(t!("The user denied the request to {origin}.", origin));
             }

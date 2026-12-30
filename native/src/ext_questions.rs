@@ -2,6 +2,8 @@
 //! (`ExtEvent::Ask`), and whether it may open an address in the browser (`ui.openUrl`). They take their turn with the
 //! extension's own dialogs in [`ExtHost`].
 
+use std::{cell::Cell, path::PathBuf, rc::Rc};
+
 use baton_bridge::{Answer, Secret};
 use baton_ext::origin;
 use gpui::{prelude::*, *};
@@ -282,6 +284,200 @@ pub fn open_secret(
     })
 }
 
+fn start_folder(host: &Entity<ExtHost>, cx: &App) -> PathBuf {
+    host.read(cx)
+        .folder()
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(std::env::home_dir)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn finish_path(host: &Entity<ExtHost>, id: u64, picked: Option<PathBuf>, cx: &mut AsyncApp) {
+    let answer = picked.map_or(Answer::Deny, Answer::Path);
+    host.update(cx, |host, cx| host.answer_question(id, answer, cx));
+}
+
+fn pick_new_path(host: &Entity<ExtHost>, id: u64, suggested: Option<&str>, cx: &mut App) {
+    if !host.read(cx).is_asking(id) {
+        return;
+    }
+    let folder = start_folder(host, cx);
+    let picked = cx.prompt_for_new_path(&folder, suggested);
+    let host = host.clone();
+    cx.spawn(async move |cx| {
+        let path = match picked.await {
+            Ok(Ok(Some(path))) => Some(path),
+            _ => None,
+        };
+        finish_path(&host, id, path, cx);
+    })
+    .detach();
+}
+
+fn pick_existing_path(host: &Entity<ExtHost>, id: u64, cx: &mut App) {
+    if !host.read(cx).is_asking(id) {
+        return;
+    }
+    let picked = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: None,
+    });
+    let host = host.clone();
+    cx.spawn(async move |cx| {
+        let path = match picked.await {
+            Ok(Ok(Some(paths))) => paths.into_iter().next(),
+            _ => None,
+        };
+        finish_path(&host, id, path, cx);
+    })
+    .detach();
+}
+
+/// Asks whether the extension may save a file, then opens the system save dialog. The question stays active in
+/// [`ExtHost`] until the system dialog finishes so no other dialog opens on top.
+pub fn open_save_file(
+    host: Entity<ExtHost>,
+    id: u64,
+    name: &str,
+    file_name: String,
+    window: &mut Window,
+    cx: &mut App,
+) -> DialogId {
+    let title = SharedString::from(t!("“{name}” wants to save a file", name));
+    let shown_name = SharedString::from(file_name.clone());
+    let picking = Rc::new(Cell::new(false));
+    window.open_alert_dialog(cx, move |dialog, _, cx| {
+        let t = tokens(cx);
+        let cancel = {
+            let host = host.clone();
+            button("save-file-cancel", t!("Cancel")).on_click(move |_, window, cx| {
+                close_with(&host, id, Answer::Deny, window, cx);
+            })
+        };
+        let choose = {
+            let (host, picking, file_name) = (host.clone(), picking.clone(), file_name.clone());
+            button("save-file-choose", t!("Choose location…")).primary().on_click(move |_, window, cx| {
+                if picking.replace(true) {
+                    return;
+                }
+                window.close_dialog(cx);
+                pick_new_path(&host, id, Some(&file_name), cx);
+            })
+        };
+        let footer = DialogFooter::new().child(cancel).child(choose);
+        let (ok_host, ok_picking, ok_name) = (host.clone(), picking.clone(), file_name.clone());
+        let (close_host, close_picking) = (host.clone(), picking.clone());
+        dialog
+            .centered()
+            .title(title.clone())
+            .child(
+                div()
+                    .debug_selector(|| "save-file-question".into())
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .text_size(text(12.5))
+                    .child(address("save-file-name", shown_name.clone(), cx))
+                    .child(div().text_color(t.text_2).child(t!("Choose where to save it."))),
+            )
+            .footer(footer)
+            .on_ok(move |_, _, cx| {
+                if !ok_picking.replace(true) {
+                    pick_new_path(&ok_host, id, Some(&ok_name), cx);
+                }
+                true
+            })
+            .on_close(move |_, _, cx| {
+                if !close_picking.get() {
+                    close_host.update(cx, |host, cx| host.answer_question(id, Answer::Deny, cx));
+                }
+            })
+    })
+}
+
+fn open_file_note(write: bool) -> &'static str {
+    if write {
+        t!("It will be able to read and change this file.")
+    } else {
+        t!("It will be able to read this file.")
+    }
+}
+
+/// Asks whether the extension may open a file, then opens the system file picker (or new-file dialog when `create` is
+/// true). The question stays active in [`ExtHost`] until the system dialog finishes.
+pub fn open_open_file(
+    host: Entity<ExtHost>,
+    id: u64,
+    name: &str,
+    write: bool,
+    create: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> DialogId {
+    let title = SharedString::from(t!("“{name}” wants to open a file", name));
+    let note = open_file_note(write);
+    let picking = Rc::new(Cell::new(false));
+    window.open_alert_dialog(cx, move |dialog, _, cx| {
+        let t = tokens(cx);
+        let cancel = {
+            let host = host.clone();
+            button("open-file-cancel", t!("Cancel")).on_click(move |_, window, cx| {
+                close_with(&host, id, Answer::Deny, window, cx);
+            })
+        };
+        let new_file = create.then(|| {
+            let (host, picking) = (host.clone(), picking.clone());
+            button("open-file-new", t!("New file…")).on_click(move |_, window, cx| {
+                if picking.replace(true) {
+                    return;
+                }
+                window.close_dialog(cx);
+                pick_new_path(&host, id, None, cx);
+            })
+        });
+        let choose = {
+            let (host, picking) = (host.clone(), picking.clone());
+            button("open-file-choose", t!("Choose file…")).primary().on_click(move |_, window, cx| {
+                if picking.replace(true) {
+                    return;
+                }
+                window.close_dialog(cx);
+                pick_existing_path(&host, id, cx);
+            })
+        };
+        let footer = DialogFooter::new().child(cancel).children(new_file).child(choose);
+        let (ok_host, ok_picking) = (host.clone(), picking.clone());
+        let (close_host, close_picking) = (host.clone(), picking.clone());
+        dialog
+            .centered()
+            .title(title.clone())
+            .child(
+                div()
+                    .debug_selector(|| "open-file-question".into())
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .text_size(text(12.5))
+                    .child(div().debug_selector(|| "open-file-note".into()).text_color(t.text_2).child(note)),
+            )
+            .footer(footer)
+            .on_ok(move |_, _, cx| {
+                if !ok_picking.replace(true) {
+                    pick_existing_path(&ok_host, id, cx);
+                }
+                true
+            })
+            .on_close(move |_, _, cx| {
+                if !close_picking.get() {
+                    close_host.update(cx, |host, cx| host.answer_question(id, Answer::Deny, cx));
+                }
+            })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::prelude::v1::test;
@@ -304,5 +500,11 @@ mod tests {
             assert!(warn && !words.contains("can't see"), "{words}");
         }
         assert!(!secret_note(None, false).1);
+    }
+
+    #[test]
+    fn open_file_note_reflects_write_mode() {
+        assert_eq!(open_file_note(false), "It will be able to read this file.");
+        assert_eq!(open_file_note(true), "It will be able to read and change this file.");
     }
 }

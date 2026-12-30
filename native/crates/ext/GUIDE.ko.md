@@ -331,12 +331,60 @@ baton.commands.on("more", async () => {
 
 | 항목 | 뜻 |
 | --- | --- |
-| `columns` | `{ title, width?, align? }`. `width`는 처음 너비(픽셀), `align`은 `left`(기본값)나 `right`예요. |
+| `columns` | `{ title, width?, align?, editable?, nullable? }`. `width`는 처음 너비(픽셀), `align`은 `left`(기본값)나 `right`, `editable`은 그 열의 셀을 고칠 수 있게 하고, `nullable`은 `null`로 비울 수도 있게 해요. |
 | `rows` | `{ id?, cells, tone?, menu?, open?, command? }`. `open`과 `command`는 더블 클릭이나 Enter에 동작해요. |
 | `cells` | 열 순서대로 글, 숫자, `true`/`false`, `null`을 적어요. 객체나 배열은 JSON 글로 보여요. |
-| `id` | 화면을 새로 보내도 선택이 이어지게 해요. |
+| `id` | 화면을 새로 보내도 선택이 이어지게 하고, 셀을 고칠 때 어느 행인지 알려줘요. |
 | `more` | 마지막 행 아래의 버튼이에요. 많은 행은 나눠 보내고, 누르면 더 붙여 보내세요. |
 | `empty` | 행이 없을 때의 글이에요. |
+| `edit` | `{ command, args? }`. `editable`인 열의 셀을 고치면 실행돼요. |
+
+#### 셀 고치기
+
+사용자가 표 안에서 셀을 바로 고치게 하려면 해당 열에 `editable: true`를 적고, 각 행에 겹치지 않는 `id`를 주고, 표에 `edit`을 넣으세요.
+사용자는 더블 클릭, `F2`, `Enter`(행에 `open`이나 `command`가 없을 때), 또는 오른쪽 클릭 메뉴로 고치기 시작해요. `nullable: true`인 열에서는 **NULL로 설정**도 고를 수 있어요.
+
+바뀐 값을 저장하면 Baton은 두 번째 인자에 `edit: { row, column, value, old }`를 넣어 `edit` 명령을 실행해요. `value`는 항상 적은 글자열이거나 `null`이니 숫자나 불리언은 명령 안에서 확인하고 바꾸세요. 명령이 오류를 던지면 원래 값이 돌아오고 오류가 알림으로 떠요. 줄바꿈이 있는 글, 객체나 배열, 1,000자에서 잘린 글은 그 자리에서 고칠 수 없어요.
+
+```js
+const items = [
+  { id: "1", name: "사과", count: 3, note: null },
+  { id: "2", name: "배", count: 5, note: "잘 익음" },
+];
+
+baton.views.provide("main", () => ({
+  body: {
+    type: "table",
+    columns: [
+      { title: "이름", editable: true },
+      { title: "개수", align: "right", editable: true },
+      { title: "메모", editable: true, nullable: true },
+    ],
+    rows: items.map((item) => ({
+      id: item.id,
+      cells: [item.name, item.count, item.note],
+    })),
+    edit: { command: "items.edit" },
+  },
+}));
+
+baton.commands.on("items.edit", async (_args, { edit }) => {
+  if (!edit) return;
+  const item = items.find((one) => one.id === edit.row);
+  if (!item) throw new Error("그 행이 이제 없어요.");
+  if (edit.column === 0) {
+    if (!edit.value || !edit.value.trim()) throw new Error("이름은 비울 수 없어요.");
+    item.name = edit.value;
+  } else if (edit.column === 1) {
+    const count = edit.value === null || edit.value.trim() === "" ? NaN : Number(edit.value);
+    if (!Number.isInteger(count) || count < 0) throw new Error("0 이상의 정수를 적으세요.");
+    item.count = count;
+  } else if (edit.column === 2) {
+    item.note = edit.value;
+  }
+  await baton.views.refresh("main");
+});
+```
 
 ### 코드: `type: "code"`
 
@@ -821,6 +869,125 @@ baton.files.onChange(() => baton.views.refresh("todos"));
 - 큰 폴더에서 20초 안에 끝나지 않으면 오류가 나요. `glob`을 써도 폴더는 모두 둘러보니, 화면이 늦으면 결과를 변수에 두고 쓰세요.
 - `Promise.all`로 많이 불러도 돼요. 파일, Git, 기록 요청은 한 번에 8개씩 순서대로 시작해요.
 - 기다리는 사이에 다른 폴더를 열면 그 요청은 오류로 끝나요.
+
+### 사용자가 고른 곳에 저장하기
+
+`baton.files.saveAs({ name })`을 부르면 사용자가 시스템 저장 대화 상자에서 위치를 고르고, 확장이 글이나 바이너리 데이터를 원하는 크기만큼 나눠서 써요. 사용자가 매번 위치를 고르므로 권한이 필요 없고, 취소하면 `null`을 돌려줘요.
+
+```js
+baton.commands.on("exportCsv", async () => {
+  const file = await baton.files.saveAs({ name: "export.csv" });
+  if (!file) return;
+  try {
+    await file.write("id,name\n");
+    for (let i = 1; i <= 100; i++) {
+      await file.write(`${i},항목 ${i}\n`);
+    }
+    await file.close();
+    await baton.ui.toast(`${file.name}에 저장했어요.`, { tone: "ok" });
+  } catch (err) {
+    await file.abort();
+    throw err;
+  }
+});
+```
+
+- `file.name`에는 사용자가 고른 파일 이름만 들어 있고, 폴더 경로는 알려주지 않아요.
+- `write`는 문자열(UTF-8)이나 바이너리 데이터(`Uint8Array`, `ArrayBuffer`, `DataView`)를 부른 순서대로 이어서 써요.
+- `close()`가 끝나기 전에는 그 자리에 파일이 생기지 않아요(원래 있던 파일도 그대로예요). 쓰던 내용을 버리려면 `abort()`를 부르세요. 여러 번 불러도 괜찮아요.
+- 한꺼번에 4개까지, 파일 하나에 최대 4 GB까지 저장할 수 있어요.
+
+## SQLite 데이터베이스
+
+`files.read` 권한으로 열린 폴더의 SQLite 데이터베이스 파일을 `baton.sqlite.open`으로 열 수 있어요. 쓰려면(`write: true`) 그 경로에 `files.read`와 `files.write` 권한이 모두 필요해요. `.git/`, `.baton/`, `.env*` 같은 보호 파일, 폴더 밖 경로, 폴더 밖으로 나가는 링크는 거절해요.
+
+```js
+/** @type {string[]} */
+let tables = [];
+/** @type {SqliteResult | null} */
+let result = null;
+let selected = "";
+
+/** @param {SqliteValue} value @returns {Cell} */
+function formatCell(value) {
+  if (typeof value === "bigint") return value.toString();
+  if (value instanceof Uint8Array) return `<${value.byteLength}바이트>`;
+  return value;
+}
+
+baton.commands.on("inspect", async () => {
+  const db = await baton.sqlite.open({ path: "data/app.db" });
+  try {
+    const list = await db.query(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    );
+    tables = list.rows.map((row) => String(row[0]));
+    selected = tables[0] ?? "";
+    if (selected) {
+      const escaped = selected.replace(/"/g, '""');
+      result = await db.query(`SELECT * FROM "${escaped}"`, null, { limit: 200 });
+    } else {
+      result = null;
+    }
+  } finally {
+    await db.close();
+  }
+  await baton.views.refresh("db");
+});
+
+baton.views.provide("db", () => ({
+  toolbar: [{ icon: "refresh-cw", label: "불러오기", command: "inspect" }],
+  body: {
+    type: "split",
+    direction: "right",
+    size: 0.3,
+    first: {
+      type: "list",
+      rows: tables.map((name) => ({ id: name, title: name })),
+    },
+    second: result
+      ? {
+          type: "table",
+          columns: result.columns.map((col) => ({ title: col.type ? `${col.name} (${col.type})` : col.name })),
+          rows: result.rows.map((row) => ({ cells: row.map(formatCell) })),
+          empty: selected ? `${selected}에 행이 없어요.` : "행이 없어요.",
+        }
+      : { type: "message", text: "불러오기를 눌러 data/app.db를 확인하세요." },
+  },
+}));
+```
+
+- `{ path, write: true, create: true }`로 없는 데이터베이스 파일을 만들 수 있어요. `create`는 `write: true`와 함께만 쓸 수 있고, 부모 폴더가 이미 있어야 해요.
+- `query(sql, params?, options?)`는 **정확히 하나의** SQL 문을 실행해요(뒤에 오는 주석, 공백, `;`는 괜찮아요). 위치 매개변수(`?`, `?1`)는 배열로, 이름 매개변수(`:a`, `@a`, `$a`, 앞 기호는 있어도 없어도 돼요)는 객체로 넘겨요.
+- `exec(sql, options?)`는 여러 SQL 문이 든 스크립트를 실행하고 행을 돌려주지 않아요. 트랜잭션(`BEGIN` / `COMMIT` / `ROLLBACK`)은 같은 데이터베이스 핸들의 여러 호출에 걸쳐 이어져요.
+- `±(2^53 - 1)` 밖의 정수는 `bigint`로, 그 안의 정수와 실수는 `number`(`Infinity`, `-Infinity` 포함)로, `BLOB`은 `Uint8Array`로 와요. 매개변수의 `true`/`false`는 `1`/`0`이 되고, 안전한 정수는 `INTEGER`, 나머지 숫자는 `REAL`로 들어가며, `bigint`는 64비트 안에 들어야 해요.
+- 열린 데이터베이스마다 따로 스레드가 생겨요. 한 번에 8개까지 열 수 있고, 데이터베이스 하나당 16개까지 요청이 기다릴 수 있어요. 다 쓰면 `close()`로 닫으세요. 확장이 멈추면 Baton도 모두 닫아요.
+- `query`는 `limit`(기본 1,000, 최대 20,000)개까지, 그리고 응답 크기가 약 4 MB에 이를 때까지만 행을 담고 더 남아 있으면 `more: true`를 돌려줘요(첫 행부터 너무 크면 `substr()`를 쓰세요). `RETURNING`이 있는 쓰기 문은 한도를 넘어도 끝까지 실행해요.
+- `timeout`은 기본 30초(최대 10분)이고, `signal`(`AbortSignal`)로 실행 중인 쿼리를 바로 취소할 수 있어요. 시간 초과나 취소 뒤에도 연결은 계속 쓸 수 있어요.
+- 안전을 위해 `ATTACH`, `DETACH`, `VACUUM INTO`, `load_extension`, `fts3_tokenizer`와 안전하지 않은 `PRAGMA`(`database_list`, `pragma_database_list` 포함)는 막혀 있어요. 일반 `VACUUM`과 안전한 메타데이터·세션 `PRAGMA`(`table_info`, `table_list`, `index_list`, `foreign_keys`, `journal_mode`, `integrity_check`, `user_version` 등)는 쓸 수 있어요.
+
+### 폴더 밖의 데이터베이스
+
+`baton.sqlite.pick()`을 쓰면 사용자가 컴퓨터 어디에 있는 데이터베이스 파일이든 고를 수 있어요. 사용자가 직접 고르는 파일이라 권한은 필요 없어요. 확장은 `id`와 파일 이름만 받고, 경로는 알 수 없어요. `id`는 Baton을 다시 시작해도 쓸 수 있으니, 저장해 두면 같은 파일을 다시 열 수 있어요.
+
+```js
+baton.commands.on("connect", async () => {
+  const file = await baton.sqlite.pick({ write: true });
+  if (!file) return;
+  await baton.storage.set("last", file.id);
+  const db = await baton.sqlite.open({ file: file.id, write: true });
+  try {
+    const { rows } = await db.query("SELECT count(*) FROM sqlite_master");
+    await baton.ui.toast(`${file.name}: ${rows[0]?.[0]} objects`);
+  } finally {
+    await db.close();
+  }
+});
+```
+
+- `write: true` 없이 고른 파일은 읽을 수만 있어요. 쓰려면 `write: true`로 `pick`을 다시 부르세요.
+- `{ write: true, create: true }`로 부르면 사용자가 새 파일 이름을 정할 수도 있어요.
+- 파일이 없어졌거나, 이 확장에서 사용자가 최근에 고른 파일 100개 안에 없으면 `open`이 실패해요. 그때는 사용자가 다시 고르게 하세요.
 
 ## Git과 수정 기록
 
@@ -1717,6 +1884,7 @@ baton.views.provide("main", () => ({ body: { type: "message", text: text.empty }
 | 탭의 `key` / 되살릴 `params` | 256바이트 / 64 KB | 열지 못해요 / 탭이 되살아나지 않아요 |
 | 타이머 | 한꺼번에 1,024개 | `setTimeout`이 오류를 던져요 |
 | `files.read` / `files.write`의 파일 하나 | 1 MB | 요청이 실패해요 |
+| `files.saveAs`로 저장 중인 파일 | 한꺼번에 4개, 하나에 최대 4 GB(1 MB씩 나눠 보냄) | `saveAs`나 `write`가 실패해요 |
 | `fetch`의 보내는 본문 / 받는 본문 | 5 MB / 5 MB | 요청이 실패해요 |
 | 동시에 보내는 `fetch` | 6개 | 순서대로 기다려요 |
 | `fetch`의 `timeout` | 기본 30초, 최대 120초 | 요청이 실패해요 |
@@ -1730,6 +1898,11 @@ baton.views.provide("main", () => ({ body: { type: "message", text: text.empty }
 | 서버의 `fetch`가 답하는 `Response`의 헤더 | 모두 64 KB | 500이에요 |
 | 서버의 `fetch`의 답 | 30초 | 504예요 |
 | `files.list` | 기본 5,000개, 최대 20,000개 | 나머지가 빠져요 |
+| 열린 SQLite 데이터베이스 | 8개 | `open`이 실패해요 |
+| SQLite 데이터베이스당 기다리는 요청 | 16개 | 요청이 실패해요 |
+| `sqlite.query`의 `limit` / 응답 크기 | 기본 1,000개(최대 20,000개) / 약 4 MB | `more`가 `true`가 돼요(첫 행이 약 4 MB를 넘으면 실패해요) |
+| `sqlite.query`, `sqlite.exec`의 `timeout` | 기본 30초, 최대 10분 | 쿼리가 취소되고 실패해요 |
+| SQL 문·스크립트 하나의 길이 | 1 MB | 요청이 실패해요 |
 | `files.search` | 기본 200곳, 최대 2,000곳 | 나머지가 빠져요 |
 | `files.search`의 줄 하나 | 500자 | 잘려요 |
 | `git.log` | 기본 50개, 최대 200개 | `skip`으로 이어서 받아요 |
