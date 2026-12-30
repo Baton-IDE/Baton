@@ -277,13 +277,15 @@ impl ExtensionPage {
         let t = tokens(cx);
         let busy = state.busy(&one.id).is_some();
         let rows = origins.into_iter().map(|(origin, private)| {
+            let (shown, note) = origin_label(&origin);
+            let shown = shown.to_owned();
             let name = format!("page-forget-{origin}");
             let (selector, store, id, forgotten) = (name.clone(), self.store.clone(), one.id.clone(), origin.clone());
             let forget = Button::new(SharedString::from(name))
                 .debug_selector(move || selector.clone())
                 .xsmall()
                 .label(t!("Remove"))
-                .accessibility_label(t!("Remove {origin}", origin))
+                .accessibility_label(t!("Remove {origin}", origin = shown))
                 .disabled(busy)
                 .on_click(move |_, _, cx| store.update(cx, |store, cx| store.forget_origin(&id, &forgotten, cx)));
             let selector = format!("page-origin-{origin}");
@@ -300,7 +302,15 @@ impl ExtensionPage {
                         .min_w_0()
                         .gap(px(2.))
                         .text_size(text(12.))
-                        .child(div().font_family(MONO_FONT).child(origin.strip_prefix(baton_ext::origin::TCP).unwrap_or(&origin).to_owned()))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_baseline()
+                                .gap_x(px(6.))
+                                .child(div().font_family(MONO_FONT).child(shown))
+                                .children(note.map(|note| div().text_color(t.muted).child(note))),
+                        )
                         .when(private, |origin| origin.child(div().text_color(t.warn).child(t!("Allowed even on this computer or your local network.")))),
                 )
                 .child(div().flex_none().child(forget))
@@ -833,6 +843,17 @@ fn logs_text(logs: &[LogEntry]) -> String {
     lines.collect()
 }
 
+/// How an always-allowed origin is shown on the extension page: the address, and an optional faint note.
+fn origin_label(origin: &str) -> (&str, Option<&'static str>) {
+    if let Some(server) = origin.strip_prefix(baton_ext::origin::TCP) {
+        (server, None)
+    } else if let Some(host) = origin.strip_prefix(baton_ext::origin::DNS) {
+        (host, Some(t!("(servers of this name)")))
+    } else {
+        (origin, None)
+    }
+}
+
 fn note(words: &'static str, cx: &App) -> Div {
     div().text_size(text(12.5)).text_color(tokens(cx).muted).child(words)
 }
@@ -938,5 +959,22 @@ impl Render for ExtensionPage {
             .children(self.logs_section(&one, cx))
             .child(self.details(&one, cx));
         page.child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::prelude::v1::test;
+
+    use super::*;
+
+    #[test]
+    fn origin_label_formats_web_socket_and_dns_origins() {
+        assert_eq!(origin_label("https://api.github.com"), ("https://api.github.com", None));
+        assert_eq!(origin_label("tcp://db.example.com:5432"), ("db.example.com:5432", None));
+        assert_eq!(
+            origin_label("dns://cluster0.abcde.mongodb.net"),
+            ("cluster0.abcde.mongodb.net", Some("(servers of this name)")),
+        );
     }
 }

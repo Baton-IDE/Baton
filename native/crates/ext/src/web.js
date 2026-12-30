@@ -1732,16 +1732,71 @@
     return __host.copyBytes(view);
   }
 
-  function tlsOptions(value) {
-    if (typeof value !== "object") throw new TypeError_("TLS options must be an object");
+  function pemOption(val, name) {
+    if (val === undefined || val === null) return null;
+    if (typeof val === "string") return usv(val);
+    if (typeof val === "object") {
+      const file = val.file;
+      if (typeof file === "string" && file.length > 0) return plain({ file: usv(file) });
+    }
+    throw new TypeError_(name + " must be a string or { file }");
+  }
+
+  function alpnOption(val) {
+    if (val === undefined || val === null) return null;
+    if (!isArray(val)) throw new TypeError_("alpn must be an array of strings");
+    const len = val.length;
+    if (len > 8) throw new TypeError_("alpn can have up to 8 protocols");
+    const out = [];
+    for (let i = 0; i < len; i++) {
+      const item = val[i];
+      if (typeof item !== "string" || item.length === 0 || item.length > 255) {
+        throw new TypeError_("Each alpn protocol must be 1 to 255 ASCII characters");
+      }
+      for (let j = 0; j < item.length; j++) {
+        if (reflectApply(strCharCodeAt, item, [j]) > 0x7f) {
+          throw new TypeError_("Each alpn protocol must be 1 to 255 ASCII characters");
+        }
+      }
+      reflectApply(arrPush, out, [item]);
+    }
+    return plain(out);
+  }
+
+  function tlsOptions(value, allowWrap) {
+    if (typeof value !== "object" || value === null) throw new TypeError_("TLS options must be an object");
     const verify = value.verify;
     // Nothing but `false` itself may turn the check off.
     if (verify !== undefined && typeof verify !== "boolean") throw new TypeError_("verify must be a boolean");
-    return {
-      servername: optionalString(value.servername, "servername"),
+    const servername = optionalString(value.servername, "servername");
+    const ca = pemOption(value.ca, "ca");
+    const cert = pemOption(value.cert, "cert");
+    const key = pemOption(value.key, "key");
+    if ((cert === null) !== (key === null)) {
+      throw new TypeError_("cert and key must be given together");
+    }
+    const alpn = alpnOption(value.alpn);
+    const wrap = value.wrap;
+    if (wrap !== undefined && wrap !== null) {
+      if (!allowWrap) throw new TypeError_("wrap is only allowed with startTls");
+      if (wrap !== "tds") throw new TypeError_('wrap must be "tds"');
+    }
+    const out = plain({
+      servername: servername,
       verify: verify !== false,
-      ca: optionalString(value.ca, "ca"),
-    };
+      ca: ca,
+      cert: cert,
+      key: key,
+      alpn: alpn,
+    });
+    if (allowWrap) out.wrap = wrap === "tds" ? "tds" : null;
+    return out;
+  }
+
+  function pickPem() {
+    return new Promise_(function (resolve, reject) {
+      __bridge.request("socket.pickPem", plain({}), resolve, reject);
+    });
   }
 
   // Asks for a connection under a new number, within the limit both kinds share; `options` has the `timeout` and `signal`
@@ -1812,12 +1867,12 @@
       }
       const tls = options.tls;
       const secure =
-        tls === undefined || tls === null || tls === false ? null : tlsOptions(tls === true ? {} : tls);
+        tls === undefined || tls === null || tls === false ? null : tlsOptions(tls === true ? {} : tls, false);
       openSocket(
         options,
         "socket.connect",
         function (id, timeout) {
-          return { id: id, host: usv(host), port: port, tls: secure, timeout: timeout };
+          return plain({ id: id, host: usv(host), port: port, tls: secure, timeout: timeout });
         },
         true,
         resolve,
@@ -1982,13 +2037,22 @@
 
     function startTls(options) {
       return new Promise_(function (resolve, reject) {
-        const tls = tlsOptions(options === undefined || options === null ? {} : options);
+        const tls = tlsOptions(options === undefined || options === null ? {} : options, true);
         requireWritable();
         if (reading || writes.length > 0) throw new Error_(texts.tlsBusy);
         upgrading = reject;
         __bridge.request(
           "socket.startTls",
-          { id: id, servername: tls.servername, verify: tls.verify, ca: tls.ca },
+          plain({
+            id: id,
+            servername: tls.servername,
+            verify: tls.verify,
+            ca: tls.ca,
+            cert: tls.cert,
+            key: tls.key,
+            alpn: tls.alpn,
+            wrap: tls.wrap,
+          }),
           function () {
             if (upgrading !== reject) return;
             upgrading = null;
@@ -2046,6 +2110,89 @@
     // A local app's connection has no TLS to start.
     if (!tls) delete socket.startTls;
     return freeze(socket);
+  }
+
+  // ---------- DNS (`baton.dns`) ----------
+
+  let nextDnsId = 1;
+
+  function resolveDns(type, name, options) {
+    return new Promise_(function (resolve, reject) {
+      if (typeof name !== "string" || name.length === 0) {
+        throw new TypeError_("name must be a non-empty string");
+      }
+      let opts = options;
+      if (opts === undefined || opts === null) {
+        opts = {};
+      } else if (typeof opts !== "object") {
+        throw new TypeError_("options must be an object");
+      }
+      let timeout = opts.timeout;
+      if (timeout === undefined || timeout === null) {
+        timeout = null;
+      } else if (typeof timeout !== "number" || !isFinite_(timeout) || timeout < 0) {
+        throw new TypeError_("timeout must be a non-negative finite number");
+      } else {
+        timeout = mathFloor(timeout);
+      }
+      const signal = opts.signal;
+      let signalSt = null;
+      if (signal !== undefined && signal !== null) {
+        signalSt = getSlot(signalState, signal);
+        if (!signalSt) throw new TypeError_("signal must be an AbortSignal");
+        if (signalSt.aborted) {
+          reject(signalSt.reason);
+          return;
+        }
+      }
+
+      const id = nextDnsId++;
+      const paramsJson = jsonStringify(plain({ id: id, name: usv(name), type: type, timeout: timeout }));
+
+      let settled = false;
+      let started = false;
+      let unwatch = null;
+
+      function settle() {
+        if (settled) return false;
+        settled = true;
+        if (unwatch) unwatch();
+        return true;
+      }
+
+      const cancelQueued = __bridge.enqueueDns(
+        paramsJson,
+        function (data) {
+          if (settle()) resolve(data);
+        },
+        function (err) {
+          if (settle()) reject(err);
+        },
+        function () {
+          started = true;
+        }
+      );
+      if (cancelQueued === null) {
+        reject(new Error_(texts.tooManyDns));
+        return;
+      }
+      if (signalSt && !settled) {
+        unwatch = addInternalAbort(signal, function () {
+          if (!settle()) return;
+          if (started) __bridge.abortDns(id);
+          else cancelQueued();
+          reject(signalSt.reason);
+        });
+      }
+    });
+  }
+
+  function resolveSrv(name, options) {
+    return resolveDns("SRV", name, options);
+  }
+
+  function resolveTxt(name, options) {
+    return resolveDns("TXT", name, options);
   }
 
   // ---------- saving files (`baton.files.saveAs`) ----------
@@ -2657,7 +2804,10 @@
   }
 
   __bridge.connect = connect;
+  __bridge.pickPem = pickPem;
   __bridge.connectIpc = connectIpc;
+  __bridge.resolveSrv = resolveSrv;
+  __bridge.resolveTxt = resolveTxt;
   __bridge.saveAs = saveAs;
   __bridge.openSqlite = openSqlite;
   __bridge.pickSqlite = pickSqlite;

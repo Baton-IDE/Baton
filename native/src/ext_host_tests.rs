@@ -1977,4 +1977,16 @@ fn save_and_open_file_questions_queue_rate_limit_and_cancel_on_stop(cx: &mut Tes
         h.host.update(cx, |host, cx| host.answer_question(100 + id, Answer::Deny, cx));
     }
     assert_eq!(h.api.answers().last(), Some(&(100 + MAX_OPENS as u64, "Deny".to_owned())));
+
+    // Ask::PemFile routes to ExtDialogKind::PemFile and answers via Answer::Path.
+    h.clock.advance(OPEN_WINDOW);
+    ask(&h, 200, "other-ext", Ask::PemFile, cx);
+    assert!(h.events.borrow().iter().any(|event| matches!(
+        event,
+        ExtHostEvent::ShowDialog(ExtDialogRequest { request_id: 200, kind: ExtDialogKind::PemFile, .. })
+    )));
+    let picked_pem = std::env::temp_dir().join("ca.pem");
+    h.host.update(cx, |host, cx| host.answer_question(200, Answer::Path(picked_pem.clone()), cx));
+    cx.run_until_parked();
+    assert_eq!(h.api.answers().last(), Some(&(200, format!("Path {}", picked_pem.display()))));
 }

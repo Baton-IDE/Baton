@@ -50,9 +50,11 @@
 
   const MAX_LOG_CHARS = 4000;
   const MAX_TIMER_MS = 2147483647;
-  // What Baton does at the same time for one extension (`MAX_ACCESS` / `MAX_HTTP` in the bridge).
+  // What Baton does at the same time for one extension (`MAX_ACCESS` / `MAX_HTTP` / `MAX_DNS` in the bridge).
   const MAX_ACCESS = 8;
   const MAX_HTTP = 6;
+  const MAX_DNS = 4;
+  const MAX_DNS_WAITING = 64;
 
   const views = new Map_();
   const commands = new Map_();
@@ -215,9 +217,10 @@
     });
   }
 
-  function makeLane(limit) {
+  function makeLane(limit, maxWaiting) {
     const waiting = new Map_();
     let running = 0;
+    let queued = 0;
     let added = 0;
     let started = 0;
 
@@ -225,8 +228,9 @@
       while (running < limit && started < added) {
         const number = started++;
         const next = reflectApply(mapGet, waiting, [number]);
-        reflectApply(mapDelete, waiting, [number]);
         if (!next) continue;
+        reflectApply(mapDelete, waiting, [number]);
+        queued--;
         const id = __host.sendRequest(next[0], next[1]);
         if (!id) {
           next[3](new Error_(texts.noRequest));
@@ -240,11 +244,19 @@
 
     const lane = {
       enqueue: function (method, paramsJson, resolve, reject, onStart) {
+        if (maxWaiting !== undefined && running >= limit && queued >= maxWaiting) {
+          return null;
+        }
         const number = added++;
         reflectApply(mapSet, waiting, [number, [method, paramsJson, resolve, reject, onStart]]);
+        queued++;
         pump();
         return function () {
-          return reflectApply(mapDelete, waiting, [number]);
+          if (reflectApply(mapDelete, waiting, [number])) {
+            queued--;
+            return true;
+          }
+          return false;
         };
       },
       release: function () {
@@ -257,6 +269,7 @@
 
   const accessLane = makeLane(MAX_ACCESS);
   const httpLane = makeLane(MAX_HTTP);
+  const dnsLane = makeLane(MAX_DNS, MAX_DNS_WAITING);
 
   // Like `sendRequest`, for files, Git and history: any number may be asked for, and they start in that order.
   function sendAccess(method, params) {
@@ -842,10 +855,23 @@
     },
   });
 
-  // Sockets are in `web.js`, beside the bytes and signals they need; it sets `webBridge.connect`.
+  // Sockets are in `web.js`, beside the bytes and signals they need; it sets `webBridge.connect` and `webBridge.pickPem`.
   const socketObj = freeze({
     connect: function (opts) {
       return webBridge.connect(opts);
+    },
+    pickPem: function () {
+      return webBridge.pickPem();
+    },
+  });
+
+  // DNS lookups are in `web.js`, beside sockets; it sets `webBridge.resolveSrv` and `webBridge.resolveTxt`.
+  const dnsObj = freeze({
+    resolveSrv: function (name, opts) {
+      return webBridge.resolveSrv(name, opts);
+    },
+    resolveTxt: function (name, opts) {
+      return webBridge.resolveTxt(name, opts);
     },
   });
 
@@ -879,6 +905,7 @@
     history: historyObj,
     secrets: secretsObj,
     socket: socketObj,
+    dns: dnsObj,
     ipc: ipcObj,
     server: serverObj,
   });
@@ -1084,6 +1111,12 @@
     },
     sendAbort: function (fetchId) {
       __host.sendRequest("http.abort", jsonStringify({ id: fetchId }));
+    },
+    enqueueDns: function (paramsJson, resolve, reject, onStart) {
+      return dnsLane.enqueue("dns.resolve", paramsJson, resolve, reject, onStart);
+    },
+    abortDns: function (dnsId) {
+      __host.sendRequest("dns.abort", jsonStringify({ id: dnsId, toJSON: undefined }));
     },
     // With callbacks: no promise in between, whose `then` a script could change.
     request: function (method, params, onOk, onErr) {

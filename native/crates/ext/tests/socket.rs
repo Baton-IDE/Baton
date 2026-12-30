@@ -57,35 +57,54 @@ fn a_socket_sends_what_the_contract_says() {
         await socket.connect({ host: "a.test", port: 65535, tls: false, timeout: 1500.7, signal: null });
         await socket.connect({ host: "a.test", port: 1, tls: true, timeout: 0 });
         await socket.connect({ host: "a.test", port: 2, tls: {} });
-        await socket.connect({ host: "10.0.0.1", port: 3, tls: { servername: "db.test", verify: false, ca: "PEM" } });
+        const alpn = ["tds/8.0"];
+        const connectTls = socket.connect({
+            host: "10.0.0.1",
+            port: 3,
+            tls: { servername: "db.test", verify: false, ca: "PEM", cert: { file: "cid" }, key: { file: "kid" }, alpn },
+        });
+        // Mutating the array afterwards must not change what was sent.
+        alpn.push("mutated");
+        await connectTls;
+        const picked = await socket.pickPem();
         await plain.write("가\ud800");
         await plain.write(new Uint8Array([9, 0, 255, 9]).subarray(1, 3));
         await plain.write(new Uint16Array([1]).buffer);
         await plain.write(new DataView(new Uint8Array([7, 8, 9]).buffer, 1));
         const first = await plain.read();
         await plain.startTls();
-        await plain.startTls({ servername: "b.test", verify: true, ca: "PEM" });
+        await plain.startTls({ servername: "b.test", verify: true, ca: { file: "caid" }, cert: "C", key: "K", alpn: ["h2"], wrap: "tds" });
         await plain.end();
         const last = [await plain.read(), await plain.read()];
         const closed = [plain.closed, plain.close(), plain.close(), plain.closed];
         const shape = [Object.isFrozen(socket), Object.keys(socket), Object.isFrozen(plain), Object.keys(plain), typeof globalThis.Socket];
-        return [[first instanceof Uint8Array, [...first]], last, closed, shape];
+        return [[first instanceof Uint8Array, [...first]], last, closed, shape, picked];
         "##,
     );
-    let tls = |servername: Value, verify: bool, ca: Value| json!({ "servername": servername, "verify": verify, "ca": ca });
+    let tls = |servername: Value, verify: bool, ca: Value, cert: Value, key: Value, alpn: Value| {
+        json!({ "servername": servername, "verify": verify, "ca": ca, "cert": cert, "key": key, "alpn": alpn })
+    };
     let mut numbers = Vec::new();
     for (name, port, secure, timeout) in [
         ("localhost", 5432, Value::Null, Value::Null),
         ("a.test", 65535, Value::Null, json!(1500)),
-        ("a.test", 1, tls(Value::Null, true, Value::Null), json!(0)),
-        ("a.test", 2, tls(Value::Null, true, Value::Null), Value::Null),
-        ("10.0.0.1", 3, tls(json!("db.test"), false, json!("PEM")), Value::Null),
+        ("a.test", 1, tls(Value::Null, true, Value::Null, Value::Null, Value::Null, Value::Null), json!(0)),
+        ("a.test", 2, tls(Value::Null, true, Value::Null, Value::Null, Value::Null, Value::Null), Value::Null),
+        (
+            "10.0.0.1",
+            3,
+            tls(json!("db.test"), false, json!("PEM"), json!({ "file": "cid" }), json!({ "file": "kid" }), json!(["tds/8.0"])),
+            Value::Null,
+        ),
     ] {
         let mut params = accept(&mut host, "socket.connect");
         numbers.push(params.as_object_mut().unwrap().remove("id").unwrap().as_u64().unwrap());
         assert_eq!(params, json!({ "host": name, "port": port, "tls": secure, "timeout": timeout }));
     }
     assert!(numbers.windows(2).all(|pair| pair[0] < pair[1]), "{numbers:?}");
+    let (pick_req, pick_params) = expect(&host, "socket.pickPem");
+    assert_eq!(pick_params, json!({}));
+    host.answer(pick_req, Ok(json!({ "id": "p1", "name": "client.pem" })));
     let id = numbers[0];
     for sent in ["가\u{FFFD}".as_bytes(), &[0, 255], &[1, 0], &[8, 9]] {
         assert_eq!(accept(&mut host, "socket.write"), json!({ "id": id, "base64": STANDARD.encode(sent) }));
@@ -93,8 +112,14 @@ fn a_socket_sends_what_the_contract_says() {
     let (request, params) = expect(&host, "socket.read");
     assert_eq!(params, json!({ "id": id }));
     host.answer(request, Ok(chunk(&[1, 2, 255])));
-    assert_eq!(accept(&mut host, "socket.startTls"), json!({ "id": id, "servername": null, "verify": true, "ca": null }));
-    assert_eq!(accept(&mut host, "socket.startTls"), json!({ "id": id, "servername": "b.test", "verify": true, "ca": "PEM" }));
+    assert_eq!(
+        accept(&mut host, "socket.startTls"),
+        json!({ "id": id, "servername": null, "verify": true, "ca": null, "cert": null, "key": null, "alpn": null, "wrap": null })
+    );
+    assert_eq!(
+        accept(&mut host, "socket.startTls"),
+        json!({ "id": id, "servername": "b.test", "verify": true, "ca": { "file": "caid" }, "cert": "C", "key": "K", "alpn": ["h2"], "wrap": "tds" })
+    );
     assert_eq!(accept(&mut host, "socket.end"), json!({ "id": id }));
     // Only the first `read` after the end is asked.
     assert_eq!(accept(&mut host, "socket.read"), json!({ "id": id }));
@@ -103,7 +128,8 @@ fn a_socket_sends_what_the_contract_says() {
         [true, [1, 2, 255]],
         [null, null],
         [false, null, null, true],
-        [true, ["connect"], true, ["read", "write", "startTls", "end", "close", "closed"], "undefined"],
+        [true, ["connect", "pickPem"], true, ["read", "write", "startTls", "end", "close", "closed"], "undefined"],
+        { "id": "p1", "name": "client.pem" },
     ]);
     assert_eq!(host.result(), expected);
 }
@@ -118,6 +144,12 @@ fn wrong_arguments_reject_and_send_nothing() {
             { host: "a", port: 0 }, { host: "a", port: 65536 }, { host: "a", port: 1.5 }, { host: "a", port: "1" }, { host: "a", port: NaN },
             { host: "a", port: 1, tls: 1 }, { host: "a", port: 1, tls: "yes" }, { host: "a", port: 1, tls: { verify: 0 } },
             { host: "a", port: 1, tls: { verify: null } }, { host: "a", port: 1, tls: { servername: 1 } }, { host: "a", port: 1, tls: { ca: new Uint8Array(1) } },
+            { host: "a", port: 1, tls: { ca: {} } }, { host: "a", port: 1, tls: { ca: { file: "" } } },
+            { host: "a", port: 1, tls: { cert: "C" } }, { host: "a", port: 1, tls: { key: "K" } },
+            { host: "a", port: 1, tls: { alpn: "tds/8.0" } }, { host: "a", port: 1, tls: { alpn: [""] } },
+            { host: "a", port: 1, tls: { alpn: ["가"] } }, { host: "a", port: 1, tls: { alpn: ["a".repeat(256)] } },
+            { host: "a", port: 1, tls: { alpn: ["1","2","3","4","5","6","7","8","9"] } },
+            { host: "a", port: 1, tls: { wrap: "tds" } },
             { host: "a", port: 1, timeout: "1" }, { host: "a", port: 1, timeout: -1 }, { host: "a", port: 1, timeout: Infinity },
             { host: "a", port: 1, signal: {} },
         ];
@@ -128,12 +160,12 @@ fn wrong_arguments_reject_and_send_nothing() {
         }
         const socket = await open();
         for (const data of [undefined, null, 1, {}, [1]]) wrong.push((await why(socket.write(data))).split(":")[0]);
-        for (const options of [1, { verify: "no" }, { ca: 1 }]) wrong.push((await why(socket.startTls(options))).split(":")[0]);
+        for (const options of [1, { verify: "no" }, { ca: 1 }, { cert: "C" }, { wrap: "other" }]) wrong.push((await why(socket.startTls(options))).split(":")[0]);
         return wrong;
         "##,
     );
     accept(&mut host, "socket.connect");
-    assert_eq!(host.result(), json!(vec!["TypeError"; 8]));
+    assert_eq!(host.result(), json!(vec!["TypeError"; 10]));
 }
 
 const MB: usize = 1024 * 1024;
@@ -463,7 +495,7 @@ fn changed_built_ins_break_no_socket() {
         for (const holder of [JSON, Reflect, Math, Object, Promise, Number]) for (const key of Reflect.ownKeys(holder)) all.push([holder, key]);
         for (const key of ["catch", "finally"]) all.push([Promise.prototype, key]);
         for (const key of ["Uint8Array", "ArrayBuffer", "TypeError", "Error", "Promise", "Object", "Symbol", "String", "JSON"]) all.push([globalThis, key]);
-        const { connect } = baton.socket;
+        const { connect, pickPem } = baton.socket;
         const { getOwnPropertyDescriptor } = Object;
         const run = Function.prototype.call.bind(Function.prototype.call);
         const bytes = new Uint8Array([1, 2]);
@@ -472,31 +504,66 @@ fn changed_built_ins_break_no_socket() {
             if (writable && !get && all[i][1] !== "length") all[i][0][all[i][1]] = boom;
         }
 
-        const socket = await connect({ host: "a.test", port: 1, tls: true });
+        const picked = await pickPem();
+        const socket = await connect({ host: "a.test", port: 1, tls: { ca: { file: "a" }, cert: "c", key: "k", alpn: ["tds/8.0"] } });
         await socket.write(bytes);
         await socket.write("c");
         const got = await socket.read();
-        await socket.startTls();
+        await socket.startTls({ wrap: "tds" });
         let sum = 0;
         for await (const chunk of socket) sum += chunk[0];
         const waiting = socket.end();
         socket.close();
         let failed;
         try { await waiting; } catch (e) { failed = e.message; }
-        return [got[0], got[1], sum, failed, socket.closed];
+        return [got[0], got[1], sum, failed, socket.closed, picked];
         "##,
     );
+    assert_eq!(accept(&mut host, "socket.pickPem"), json!({}));
     assert_eq!(accept(&mut host, "socket.connect")["host"], "a.test");
     assert_eq!(bytes(&accept(&mut host, "socket.write")), [1, 2]);
     assert_eq!(bytes(&accept(&mut host, "socket.write")), b"c");
     let (id, _) = expect(&host, "socket.read");
     host.answer(id, Ok(chunk(&[7, 8])));
-    accept(&mut host, "socket.startTls");
+    assert_eq!(accept(&mut host, "socket.startTls")["wrap"], "tds");
     let (id, _) = expect(&host, "socket.read");
     host.answer(id, Ok(chunk(&[9])));
     let (id, _) = expect(&host, "socket.read");
     host.answer(id, Ok(Value::Null));
     accept(&mut host, "socket.end");
     accept(&mut host, "socket.close");
-    assert_eq!(host.result(), json!([7, 8, 9, "The socket is closed.", true]));
+    assert_eq!(host.result(), json!([7, 8, 9, "The socket is closed.", true, null]));
+}
+
+#[test]
+fn tls_option_getters_are_read_once() {
+    let mut host = start(
+        r##"
+        const counts = { servername: 0, verify: 0, ca: 0, caFile: 0, cert: 0, key: 0, alpn: 0, alpnItem: 0, wrap: 0 };
+        const caObj = { get file() { counts.caFile++; return "ca1"; } };
+        const alpnArr = [];
+        Object.defineProperty(alpnArr, 0, { enumerable: true, get() { counts.alpnItem++; return "tds/8.0"; } });
+        const tls = {
+            get servername() { counts.servername++; return "db.test"; },
+            get verify() { counts.verify++; return true; },
+            get ca() { counts.ca++; return caObj; },
+            get cert() { counts.cert++; return "CERT"; },
+            get key() { counts.key++; return "KEY"; },
+            get alpn() { counts.alpn++; return alpnArr; },
+            get wrap() { counts.wrap++; return "tds"; },
+        };
+        const socket = await open();
+        await socket.startTls(tls);
+        return counts;
+        "##,
+    );
+    accept(&mut host, "socket.connect");
+    let params = accept(&mut host, "socket.startTls");
+    assert_eq!(params["ca"], json!({ "file": "ca1" }));
+    assert_eq!(params["alpn"], json!(["tds/8.0"]));
+    assert_eq!(params["wrap"], json!("tds"));
+    assert_eq!(
+        host.result(),
+        json!({ "servername": 1, "verify": 1, "ca": 1, "caFile": 1, "cert": 1, "key": 1, "alpn": 1, "alpnItem": 1, "wrap": 1 })
+    );
 }

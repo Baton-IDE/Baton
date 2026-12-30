@@ -1192,3 +1192,26 @@ fn ext_open_file_dialog_flows(cx: &mut TestAppContext) {
         ]
     );
 }
+
+#[gpui::test]
+fn ext_pem_file_dialog_flows(cx: &mut TestAppContext) {
+    let (mut app, api) = open_running("ask-pem-file", json!({}), cx);
+    let cert = std::env::temp_dir().join("client.pem");
+
+    // 1. PemFile never shows "New file…" and opens the existing-file picker.
+    app.ask(1, Ask::PemFile);
+    assert!(app.dialog() && app.shown("open-file-question") && app.shown("open-file-choose") && !app.shown("open-file-new"));
+    app.click("open-file-choose");
+    app.settle();
+    assert!(!app.dialog() && is_open_with(&mut app, 1));
+    let p = cert.clone();
+    app.cx.simulate_path_prompt_response(move |_| Some(vec![p.clone()]));
+    app.settle();
+
+    // 2. Cancel in Baton's dialog -> Deny.
+    app.ask(2, Ask::PemFile);
+    app.click("open-file-cancel");
+    app.settle();
+
+    assert_eq!(api.answers(), [(1, format!("Path {}", cert.display())), (2, "Deny".to_owned())]);
+}

@@ -12,6 +12,7 @@ use super::*;
 use crate::ext_ask::Asker;
 use crate::ext_net::tests::test_core;
 use crate::ext_net::{Net, Origins};
+use crate::ext_picked::Picked;
 use crate::ext_socket::Sockets;
 
 const OFF: &str = "Discord isn't running.";
@@ -22,8 +23,10 @@ struct Demo(Sockets);
 impl Demo {
     fn new(places: Places) -> Self {
         let apps = Apps { allowed: vec!["discord".into()], places };
-        let origins = Origins::of_sockets(&["127.0.0.1:*".into()], BTreeMap::new());
-        Self(Sockets::new(Arc::new(Net::new(test_core("ipc").0)), origins, apps, Asker::fake(|_| panic!("should not ask"))))
+        let origins = Arc::new(Origins::of_sockets(&["127.0.0.1:*".into()], BTreeMap::new()));
+        let core = test_core("ipc").0;
+        let picked = Picked::certificates(core.data_dir(), "demo", "s");
+        Self(Sockets::new(Arc::new(Net::new(core)), origins, apps, picked, Asker::fake(|_| panic!("should not ask"))))
     }
 
     fn ask(&mut self, method: &str, params: Value) -> oneshot::Receiver<Result<Value, String>> {
@@ -172,8 +175,9 @@ mod unix {
         let other = tmp.listen("other/discord-ipc-0");
         std::fs::write(tmp.at("discord-ipc-0"), "").unwrap();
         symlink(tmp.at("other/discord-ipc-0"), tmp.at("discord-ipc-1")).unwrap();
-        // The app isn't running any more.
-        drop(tmp.listen("discord-ipc-2"));
+        // The app isn't running any more. Not a listener: a program another test starts at that moment could inherit it and
+        // keep it answering.
+        drop(std::os::unix::net::UnixDatagram::bind(tmp.at("discord-ipc-2")).unwrap());
         std::fs::create_dir(tmp.at("discord-ipc-3")).unwrap();
         symlink(tmp.at("other"), tmp.at("snap.discord")).unwrap();
         let mut demo = Demo::new(tmp.places());

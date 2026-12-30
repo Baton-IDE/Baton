@@ -192,7 +192,7 @@ fn pattern_private_matching() {
 fn a_denied_origin_is_asked_about_again_after_a_while() {
     let (origin, now) = ("https://a.b", Instant::now());
     let denied = HashMap::from([(origin.to_owned(), now + DENY_COOLDOWN)]);
-    let state = OriginState { always: BTreeMap::new(), once: BTreeMap::new(), denied };
+    let state = OriginState { always: BTreeMap::new(), once: BTreeMap::new(), srv_granted: 0, denied };
     let decide = |origin, now| decide_access(&[ASK.into()], &state, origin, false, now);
     assert!(matches!(decide(origin, now + Duration::from_secs(9)), Decision::Deny(_)));
     assert_eq!(decide(origin, now + DENY_COOLDOWN), Decision::Ask);
@@ -205,20 +205,23 @@ fn web_requests_and_sockets_are_allowed_apart() {
     let (web, socket) = ("http://db.example.com:5432", "tcp://db.example.com:5432");
     for listed in ["db.example.com:5432", "*.example.com:*"] {
         let origins = Origins::of_sockets(&[listed.into()], BTreeMap::new());
-        assert!(can_ever_allow(&origins.listed, socket));
-        assert!(!can_ever_allow(&origins.listed, web));
+        assert!(can_ever_allow(&origins, socket));
+        assert!(!can_ever_allow(&origins, web));
+        assert!(can_ever_allow(&origins, "dns://db.example.com"));
     }
     let listed = Origins::new(vec!["http://db.example.com:*".into()], BTreeMap::new());
-    assert!(!can_ever_allow(&listed.listed, socket));
+    assert!(!can_ever_allow(&listed, socket));
+    assert!(!can_ever_allow(&listed, "dns://db.example.com"));
 
     let decide = |origins: &Origins, origin| decide_access(&origins.listed, &origins.state.lock().unwrap(), origin, false, Instant::now());
-    for (saved, other) in [(web, socket), (socket, web)] {
+    for (saved, other) in [(web, socket), (socket, web), ("dns://db.example.com", socket), (socket, "dns://db.example.com")] {
         let origins = Origins::of_sockets(&[ASK.into()], BTreeMap::from([(saved.to_owned(), true)]));
         assert_eq!(decide(&origins, saved), Decision::Allow);
         assert_eq!(decide(&origins, other), Decision::Ask);
     }
     assert!(unlisted_origin_error(web).contains("http permission"));
     assert!(unlisted_origin_error(socket).starts_with("To connect to db.example.com:5432, list it in the socket permission"));
+    assert_eq!(unlisted_origin_error("dns://db.example.com"), "To look up db.example.com, list it in the socket permission.");
 }
 
 /// Only the copy from where the run's came from: what it was always allowed counts, and answers are saved for it.

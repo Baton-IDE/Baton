@@ -1111,6 +1111,14 @@ interface BatonSecrets {
   get(name: string): Promise<string | null>;
 }
 
+/** A certificate or key file (PEM) the user picked. Baton uses it for connections; what is in it is never shown to the extension. */
+interface PemFile {
+  /** Give it as `{ file: id }` in {@link TlsOptions}. Works after a restart too; can be kept with `baton.storage`. */
+  id: string;
+  /** The file name, without the folder. */
+  name: string;
+}
+
 /** TLS (encrypted connection) settings. */
 interface TlsOptions {
   /** The server name to check in the certificate. By default the `host` you connected to. */
@@ -1118,9 +1126,26 @@ interface TlsOptions {
   /** With `false`, the certificate is not checked, so anyone can pretend to be the server. `true` by default. */
   verify?: boolean;
   /**
-   * Only certificates issued by this certificate authority (PEM), or a certificate exactly like one put here, are trusted. For a server with a certificate you made yourself.
+   * PEM text or `{ file: id }` from {@link BatonSocket.pickPem}.
+   * Only certificates issued by this certificate authority, or a certificate exactly like one put here, are trusted. For a server with a certificate you made yourself.
    */
-  ca?: string;
+  ca?: string | { file: string };
+  /**
+   * The client's certificate, then its intermediates (PEM text or `{ file: id }` from {@link BatonSocket.pickPem}). Needs `key`.
+   */
+  cert?: string | { file: string };
+  /**
+   * The client's private key (PEM: PKCS#8, PKCS#1 or SEC1, not encrypted), as text or `{ file: id }` from {@link BatonSocket.pickPem}. May be in the same file as `cert`. Needs `cert`.
+   */
+  key?: string | { file: string };
+  /** Application protocols (ALPN) to offer, for example `["tds/8.0"]`. Up to 8, each 1–255 bytes ASCII. */
+  alpn?: string[];
+}
+
+/** Settings of {@link Socket.startTls}. */
+interface StartTlsOptions extends TlsOptions {
+  /** `"tds"`: the handshake is wrapped in TDS packets, as SQL Server (TDS 7.x) wants it after PRELOGIN. After it the connection is plain TLS (1.2). */
+  wrap?: "tds";
 }
 
 /** Settings of `baton.socket.connect`. */
@@ -1159,7 +1184,7 @@ interface IpcConnection {
 /** A socket connected to a server. Only made with `baton.socket.connect`. Be sure to `close` it when you're done. */
 interface Socket extends IpcConnection {
   /** Turns a plain connection into an encrypted one. You can't call it while reading or sending. */
-  startTls(options?: TlsOptions): Promise<void>;
+  startTls(options?: StartTlsOptions): Promise<void>;
 }
 
 /** Needs the `socket` permission. */
@@ -1169,6 +1194,33 @@ interface BatonSocket {
    * Up to 16 sockets at a time, counted together with the connections of {@link BatonIpc}.
    */
   connect(options: SocketOptions): Promise<Socket>;
+  /** Lets the user pick a PEM certificate or key file anywhere on the computer. `null` if they cancel. Needs the `socket` permission. */
+  pickPem(): Promise<PemFile | null>;
+}
+
+/** Settings of `baton.dns.resolveSrv` and `baton.dns.resolveTxt`. */
+interface DnsOptions {
+  /** The longest time to wait, in milliseconds. 10,000 by default, 60,000 at most. */
+  timeout?: number;
+  /** Cancels the lookup when aborted. */
+  signal?: AbortSignal | null;
+}
+
+/** One SRV record returned by {@link BatonDns.resolveSrv}. */
+interface SrvRecord {
+  /** The target host name, in lower case without a trailing dot. */
+  name: string;
+  port: number;
+  priority: number;
+  weight: number;
+}
+
+/** DNS lookups (SRV and TXT). Needs the `socket` permission. */
+interface BatonDns {
+  /** e.g. `resolveSrv("_mongodb._tcp.cluster0.abcde.mongodb.net")` */
+  resolveSrv(name: string, options?: DnsOptions): Promise<SrvRecord[]>;
+  /** Each record as its pieces, like Node.js: `join("")` them. */
+  resolveTxt(name: string, options?: DnsOptions): Promise<string[][]>;
 }
 
 /** The names of the apps on this computer that Baton knows. */
@@ -1254,6 +1306,7 @@ interface BatonApi {
   readonly history: BatonHistory;
   readonly secrets: BatonSecrets;
   readonly socket: BatonSocket;
+  readonly dns: BatonDns;
   readonly server: BatonServer;
   readonly ipc: BatonIpc;
 }

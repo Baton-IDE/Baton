@@ -2,8 +2,10 @@
 //! names a socket by a number of its own; the connection itself stays here.
 
 use std::collections::{BTreeSet, HashMap};
-use std::io;
+use std::fs;
+use std::io::{self, Read as _};
 use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -15,9 +17,9 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::client::{WebPkiServerVerifier, verify_server_name};
 use rustls::crypto::{self, CryptoProvider, ring};
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::ParsedCertificate;
-use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
+use rustls::{AlertDescription, CertificateError, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
@@ -26,9 +28,11 @@ use tokio::task::JoinSet;
 use tokio_rustls::TlsConnector;
 use url::{Host, Url};
 
-use crate::ext_ask::Asker;
+use crate::ext_ask::{Answer as Chosen, Ask, Asker};
 use crate::ext_ipc::Apps;
 use crate::ext_net::{Budget, Net, Origins, parse_timeout};
+use crate::ext_picked::Picked;
+use crate::ext_tds::TdsStream;
 
 /// Sockets of one extension at the same time, those connecting too.
 const MAX_SOCKETS: usize = 16;
@@ -39,6 +43,8 @@ const MAX_WRITE: usize = 5 * 1024 * 1024;
 /// What waits to be written to one socket.
 const MAX_QUEUED: usize = 8 * 1024 * 1024;
 const MAX_CA: usize = 100 * 1024;
+const MAX_ALPN: usize = 8;
+const MAX_ALPN_LEN: usize = 255;
 const MAX_HOST: usize = 255;
 /// Numbers remembered as used; anything below them counts as used too.
 const USED_IDS: usize = 1024;
@@ -61,6 +67,7 @@ pub(crate) struct Sockets {
     net: Arc<Net>,
     origins: Arc<Origins>,
     apps: Apps,
+    picked: Arc<Picked>,
     asker: Asker,
     /// By the helper's number.
     sockets: HashMap<u64, Socket>,
@@ -151,11 +158,12 @@ impl Sockets {
         self.origins.forget(origin);
     }
 
-    pub fn new(net: Arc<Net>, origins: Origins, apps: Apps, asker: Asker) -> Self {
+    pub fn new(net: Arc<Net>, origins: Arc<Origins>, apps: Apps, picked: Picked, asker: Asker) -> Self {
         Self {
             net,
-            origins: Arc::new(origins),
+            origins,
             apps,
+            picked: Arc::new(picked),
             asker,
             sockets: HashMap::new(),
             used: UsedIds::default(),
@@ -165,6 +173,9 @@ impl Sockets {
 
     /// Any request but `socket.close`. `answer` is called once, at once or later.
     pub fn request(&mut self, method: &str, params: &Value, answer: impl FnOnce(Result<Value, String>) + Send + 'static) {
+        if method == "socket.pickPem" {
+            return self.pick_pem(answer);
+        }
         let reply = Reply(Some(Box::new(answer)));
         let Ok(permit) = self.waiting.clone().try_acquire_owned() else {
             return reply.send(Err(t!("Too many socket requests are waiting. Try again after an earlier one finishes.").into()));
@@ -182,6 +193,19 @@ impl Sockets {
         }
     }
 
+    /// The user picks a PEM certificate or key file; its contents are validated and never returned to the extension.
+    fn pick_pem(&self, answer: impl FnOnce(Result<Value, String>) + Send + 'static) {
+        let (asker, picked) = (self.asker.clone(), self.picked.clone());
+        tokio::spawn(async move {
+            let Chosen::Path(path) = asker.ask(Ask::PemFile).await else {
+                return answer(Ok(Value::Null));
+            };
+            let kept = tokio::task::spawn_blocking(move || validate_and_remember_pem(&picked, &path)).await;
+            let kept = kept.unwrap_or_else(|_| Err(t!("Couldn't handle the request.").into()));
+            answer(kept.map(|(id, name)| json!({ "id": id, "name": name })));
+        });
+    }
+
     /// Requests of it that wait end with an error.
     pub fn close(&mut self, id: Option<u64>) {
         if let Some(id) = id {
@@ -195,12 +219,13 @@ impl Sockets {
             let (socket, work) = if method == "ipc.connect" { self.connect_app(id, params)? } else { self.connect(id, params)? };
             return Ok((self.sockets.entry(id).insert_entry(socket).into_mut(), work));
         }
+        let picked = self.picked.clone();
         let socket = self.sockets.get_mut(&id).ok_or(baton_i18n::text(NOT_OPEN_ERROR))?;
         let work = match method {
             "socket.read" => socket.read()?,
             "socket.write" => socket.write(params)?,
             "socket.end" => socket.end()?,
-            "socket.startTls" => socket.start_tls(Tls::read(params)?)?,
+            "socket.startTls" => socket.start_tls(Tls::read(params, true)?, picked)?,
             _ => return Err(t!("This request isn't allowed: {method}", method)),
         };
         Ok((socket, work))
@@ -214,13 +239,14 @@ impl Sockets {
         // The host as it was understood there.
         let url = Url::parse(&address.replacen(TCP, "http://", 1)).ok();
         let host = url.as_ref().and_then(Url::host).map(|host| host.to_owned()).ok_or(t!("The name of the server to connect to isn't valid."))?;
-        let tls = Some(&params["tls"]).filter(|tls| !tls.is_null()).map(Tls::read).transpose()?;
+        let tls = Some(&params["tls"]).filter(|tls| !tls.is_null()).map(|tls| Tls::read(tls, false)).transpose()?;
         let tls = tls.map(|tls| Ok::<_, String>((tls.name(&host)?, tls))).transpose()?;
         let mut budget = Budget::new(parse_timeout(params.get("timeout"))?);
 
         self.take_place(id)?;
 
-        let (net, origins, asker, at) = (self.net.clone(), self.origins.clone(), self.asker.clone(), host.clone());
+        let (net, origins, picked, asker, at) =
+            (self.net.clone(), self.origins.clone(), self.picked.clone(), self.asker.clone(), host.clone());
         let phase = if tls.is_some() { Phase::Tls } else { Phase::Plain };
         let (socket, halves) = Socket::new(Some(host));
         let work = open(socket.state.clone(), halves, phase, async move {
@@ -233,7 +259,7 @@ impl Sockets {
             let connected = async {
                 let stream: Stream = Box::new(connect_to(&checked.addrs).await?);
                 match tls {
-                    Some((name, tls)) => handshake(stream, name, tls).await,
+                    Some((name, tls)) => handshake(stream, name, tls, picked).await,
                     None => Ok(stream),
                 }
             };
@@ -395,7 +421,7 @@ impl Socket {
         }))
     }
 
-    fn start_tls(&mut self, tls: Tls) -> Result<Work, String> {
+    fn start_tls(&mut self, tls: Tls, picked: Arc<Picked>) -> Result<Work, String> {
         let host = self.host.as_ref().ok_or(t!("A connection to an app on this computer can't be encrypted. startTls is only for sockets."))?;
         let name = tls.name(host)?;
         let mut state = self.opened()?;
@@ -414,7 +440,7 @@ impl Socket {
         let (reader, writer) = (std::mem::replace(&mut self.reader, reader), std::mem::replace(&mut self.writer, writer));
         Ok(open(self.state.clone(), (to_reader, to_writer), Phase::Tls, async move {
             let (Ok(reader), Ok(writer)) = (reader.await, writer.await) else { return Err(baton_i18n::text(BROKEN_ERROR).into()) };
-            Budget::new(START_TLS_TIMEOUT).run(handshake(reader.unsplit(writer), name, tls)).await
+            Budget::new(START_TLS_TIMEOUT).run(handshake(reader.unsplit(writer), name, tls, picked)).await
         }))
     }
 }
@@ -424,6 +450,9 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 }
 
 fn read_error(error: &io::Error) -> String {
+    if let Some(rustls::Error::AlertReceived(alert)) = error.get_ref().and_then(|e| e.downcast_ref()) {
+        return alert_error(*alert).into();
+    }
     match error.kind() {
         // Without the end that TLS has of its own, anyone on the way may have cut it off.
         io::ErrorKind::UnexpectedEof => t!("The other side disconnected without properly closing the encrypted connection. The received data may be cut off."),
@@ -448,16 +477,34 @@ async fn connect_to(addrs: &[SocketAddr]) -> Result<TcpStream, String> {
     Err(if refused { t!("The server isn't accepting connections on that port.") } else { t!("Couldn't connect to the server.") }.into())
 }
 
+/// Never derives `Debug`: may hold private key material.
+enum PemInput<T> {
+    Inline(T),
+    File(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wrap {
+    Tds,
+}
+
+/// Never derives `Debug`: may hold private key material.
 struct Tls {
     /// The host if there is none.
     name: Option<ServerName<'static>>,
     verify: bool,
     /// Trusted instead of what the system trusts.
-    ca: Option<Vec<CertificateDer<'static>>>,
+    ca: Option<PemInput<Vec<CertificateDer<'static>>>>,
+    /// Client certificate chain and its private key (always both or neither).
+    client: Option<(PemInput<Vec<CertificateDer<'static>>>, PemInput<PrivateKeyDer<'static>>)>,
+    /// ALPN protocols to offer.
+    alpn: Vec<Vec<u8>>,
+    /// Handshake framing (`startTls` only).
+    wrap: Option<Wrap>,
 }
 
 impl Tls {
-    fn read(options: &Value) -> Result<Self, String> {
+    fn read(options: &Value, allow_wrap: bool) -> Result<Self, String> {
         let options = options.as_object().ok_or(baton_i18n::text(FORMAT_ERROR))?;
         let given = |name: &str| options.get(name).filter(|value| !value.is_null());
         let name = given("servername").map(|name| {
@@ -465,8 +512,30 @@ impl Tls {
             name.ok_or(t!("The servername isn't valid."))
         });
         let verify = given("verify").map(|verify| verify.as_bool().ok_or(t!("verify must be true or false.")));
-        let ca = given("ca").map(|ca| read_ca(ca.as_str().ok_or(baton_i18n::text(FORMAT_ERROR))?));
-        Ok(Self { name: name.transpose()?, verify: verify.transpose()?.unwrap_or(true), ca: ca.transpose()? })
+        let ca = given("ca").map(|value| parse_pem_input(value, read_ca)).transpose()?;
+        let cert = given("cert").map(|value| parse_pem_input(value, read_client_certs)).transpose()?;
+        let key = given("key").map(|value| parse_pem_input(value, read_private_key)).transpose()?;
+        let client = match (cert, key) {
+            (Some(cert), Some(key)) => Some((cert, key)),
+            (None, None) => None,
+            (Some(_), None) => return Err(t!("cert also requires key.").into()),
+            (None, Some(_)) => return Err(t!("key also requires cert.").into()),
+        };
+        let alpn = given("alpn").map(parse_alpn).transpose()?.unwrap_or_default();
+        let wrap = match given("wrap") {
+            None => None,
+            Some(_) if !allow_wrap => return Err(t!("wrap can only be used with startTls.").into()),
+            Some(value) if value.as_str() == Some("tds") => Some(Wrap::Tds),
+            Some(_) => return Err(t!("wrap must be \"tds\".").into()),
+        };
+        Ok(Self {
+            name: name.transpose()?,
+            verify: verify.transpose()?.unwrap_or(true),
+            ca,
+            client,
+            alpn,
+            wrap,
+        })
     }
 
     fn name(&self, host: &Host<String>) -> Result<ServerName<'static>, String> {
@@ -478,36 +547,101 @@ impl Tls {
         }
     }
 
-    /// May block, as it can read the certificates of the system.
-    fn config(self) -> Result<ClientConfig, rustls::Error> {
+    /// May block: reads picked PEM files and may read the certificates of the system.
+    fn config(self, picked: &Picked) -> Result<ClientConfig, String> {
+        let ca = match self.ca {
+            None => None,
+            Some(PemInput::Inline(certs)) => Some(certs),
+            Some(PemInput::File(id)) => Some(read_ca(&read_picked_pem(picked, &id)?)?),
+        };
+        let client = match self.client {
+            None => None,
+            Some((cert, key)) => {
+                let certs = match cert {
+                    PemInput::Inline(certs) => certs,
+                    PemInput::File(id) => read_client_certs(&read_picked_pem(picked, &id)?)?,
+                };
+                let key = match key {
+                    PemInput::Inline(key) => key,
+                    PemInput::File(id) => read_private_key(&read_picked_pem(picked, &id)?)?,
+                };
+                Some((certs, key))
+            }
+        };
         // Never the default of the process, which others may set.
         let provider = Arc::new(ring::default_provider());
-        let inner: Option<Arc<dyn ServerCertVerifier>> = match (self.verify, self.ca) {
+        let inner: Option<Arc<dyn ServerCertVerifier>> = match (self.verify, ca) {
             (false, _) => None,
             (true, Some(certs)) => {
                 let mut roots = RootCertStore::empty();
-                certs.iter().try_for_each(|cert| roots.add(cert.clone()))?;
-                let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build();
-                let inner = verifier.map_err(|error| rustls::Error::General(error.to_string()))?;
-                Some(Arc::new(GivenVerifier { inner, certs }))
+                for cert in &certs {
+                    roots.add(cert.clone()).map_err(|_| t!("Couldn't read the certificate in ca."))?;
+                }
+                let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+                    .build()
+                    .map_err(|_| t!("Couldn't prepare the encryption."))?;
+                Some(Arc::new(GivenVerifier { inner: verifier, certs }))
             }
-            (true, None) => Some(Arc::new(rustls_platform_verifier::Verifier::new(provider.clone())?)),
+            (true, None) => {
+                let verifier = rustls_platform_verifier::Verifier::new(provider.clone())
+                    .map_err(|_| t!("Couldn't prepare the encryption."))?;
+                Some(Arc::new(verifier))
+            }
         };
-        let config = ClientConfig::builder_with_provider(provider.clone())
-            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])?
+        let versions: &[&rustls::SupportedProtocolVersion] = match self.wrap {
+            Some(Wrap::Tds) => &[&rustls::version::TLS12],
+            None => &[&rustls::version::TLS13, &rustls::version::TLS12],
+        };
+        let builder = ClientConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(versions)
+            .map_err(|_| t!("Couldn't prepare the encryption."))?
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(Verifier { inner, provider }))
-            .with_no_client_auth();
+            .with_custom_certificate_verifier(Arc::new(Verifier { inner, provider }));
+        let mut config = match client {
+            Some((certs, key)) => builder.with_client_auth_cert(certs, key).map_err(client_auth_error)?,
+            None => builder.with_no_client_auth(),
+        };
+        if !self.alpn.is_empty() {
+            config.alpn_protocols = self.alpn;
+        }
         Ok(config)
     }
 }
 
-fn read_ca(pem: &str) -> Result<Vec<CertificateDer<'static>>, String> {
+fn parse_pem_input<T>(value: &Value, parse: impl FnOnce(&[u8]) -> Result<T, String>) -> Result<PemInput<T>, String> {
+    if let Some(text) = value.as_str() {
+        return Ok(PemInput::Inline(parse(text.as_bytes())?));
+    }
+    if let Some(obj) = value.as_object()
+        && obj.len() == 1
+        && let Some(id) = obj.get("file").and_then(Value::as_str).filter(|id| !id.is_empty())
+    {
+        return Ok(PemInput::File(id.to_owned()));
+    }
+    Err(baton_i18n::text(FORMAT_ERROR).into())
+}
+
+fn parse_alpn(value: &Value) -> Result<Vec<Vec<u8>>, String> {
+    let items = value.as_array().ok_or(t!("alpn must be an array of strings."))?;
+    if items.len() > MAX_ALPN {
+        return Err(t!("alpn can have up to 8 protocols.").into());
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(proto) = item.as_str().filter(|s| !s.is_empty() && s.len() <= MAX_ALPN_LEN && s.is_ascii()) else {
+            return Err(t!("Each alpn protocol must be 1 to 255 ASCII characters.").into());
+        };
+        out.push(proto.as_bytes().to_vec());
+    }
+    Ok(out)
+}
+
+fn read_ca(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, String> {
     if pem.len() > MAX_CA {
         return Err(t!("ca can be up to 100 KB.").into());
     }
     let mut certs = Vec::new();
-    for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+    for cert in CertificateDer::pem_slice_iter(pem) {
         let cert = cert.ok().filter(|cert| RootCertStore::empty().add(cert.clone()).is_ok());
         certs.push(cert.ok_or(t!("Couldn't read the certificate in ca."))?);
     }
@@ -515,6 +649,126 @@ fn read_ca(pem: &str) -> Result<Vec<CertificateDer<'static>>, String> {
         return Err(t!("ca has no certificate in PEM format.").into());
     }
     Ok(certs)
+}
+
+fn read_client_certs(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, String> {
+    if pem.len() > MAX_CA {
+        return Err(t!("cert can be up to 100 KB.").into());
+    }
+    let mut certs = Vec::new();
+    for cert in CertificateDer::pem_slice_iter(pem) {
+        let cert = cert.ok().filter(|cert| ParsedCertificate::try_from(cert).is_ok());
+        certs.push(cert.ok_or(t!("Couldn't read the certificate in cert."))?);
+    }
+    if certs.is_empty() {
+        return Err(t!("cert has no certificate in PEM format.").into());
+    }
+    Ok(certs)
+}
+
+fn is_encrypted_key(pem: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(pem);
+    text.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+        || text.lines().any(|line| {
+            let trimmed = line.trim();
+            // `get`: other text in the file may have wider characters.
+            trimmed.get(..10).is_some_and(|start| start.eq_ignore_ascii_case("proc-type:"))
+                && trimmed[10..].to_ascii_uppercase().contains("ENCRYPTED")
+        })
+}
+
+fn encrypted_key_error() -> String {
+    t!("Private keys with a passphrase aren't supported. Save an unencrypted copy with: openssl pkey -in key.pem -out new.pem").into()
+}
+
+fn read_private_key(pem: &[u8]) -> Result<PrivateKeyDer<'static>, String> {
+    if pem.len() > MAX_CA {
+        return Err(t!("key can be up to 100 KB.").into());
+    }
+    if is_encrypted_key(pem) {
+        return Err(encrypted_key_error());
+    }
+    if let Some(key) = PrivateKeyDer::pem_slice_iter(pem).next() {
+        return key.map_err(|_| t!("Couldn't read the private key in key.").into());
+    }
+    Err(t!("key has no private key in PEM format.").into())
+}
+
+fn client_auth_error(error: rustls::Error) -> String {
+    match error {
+        rustls::Error::InconsistentKeys(_) => t!("The private key doesn't match the certificate."),
+        rustls::Error::InvalidCertificate(_) => t!("Couldn't read the certificate in cert."),
+        _ => t!("Couldn't use the client certificate and private key."),
+    }
+    .into()
+}
+
+/// Validates a newly picked PEM file (regular file, ≤ 100 KB, contains a certificate or private key) before remembering.
+fn validate_and_remember_pem(picked: &Picked, path: &Path) -> Result<(String, String), String> {
+    if !path.is_absolute() {
+        return Err(t!("Couldn't remember the chosen file.").into());
+    }
+    let real = fs::canonicalize(path).map_err(|_| t!("Couldn't find the chosen file."))?;
+    let meta = fs::metadata(&real).map_err(|_| t!("Couldn't find the chosen file."))?;
+    if !meta.is_file() {
+        return Err(t!("What was chosen isn't a file.").into());
+    }
+    if meta.len() > MAX_CA as u64 {
+        return Err(t!("A certificate or key file can be up to 100 KB.").into());
+    }
+    let file = fs::File::open(&real).map_err(|_| t!("Couldn't read the chosen file."))?;
+    let mut bytes = Vec::new();
+    file.take((MAX_CA + 1) as u64).read_to_end(&mut bytes).map_err(|_| t!("Couldn't read the chosen file."))?;
+    if bytes.len() > MAX_CA {
+        return Err(t!("A certificate or key file can be up to 100 KB.").into());
+    }
+    let has_cert = CertificateDer::pem_slice_iter(&bytes).any(|res| res.is_ok());
+    let has_key = !is_encrypted_key(&bytes) && PrivateKeyDer::pem_slice_iter(&bytes).any(|res| res.is_ok());
+    if !has_cert && !has_key {
+        if is_encrypted_key(&bytes) {
+            return Err(encrypted_key_error());
+        }
+        return Err(t!("This file doesn't contain a certificate or private key in PEM format.").into());
+    }
+    picked.remember(&real, false, false)
+}
+
+/// Reads a previously picked PEM file without following links, enforcing the 100 KB limit and never leaking its path.
+fn read_picked_pem(picked: &Picked, id: &str) -> Result<Vec<u8>, String> {
+    let (path, name) = picked.find(id, false)?;
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.is_file() => return Err(t!("Not a file: {path}", path = name)),
+        Ok(meta) if meta.len() > MAX_CA as u64 => return Err(t!("{name} is too large (limit is 100 KB).", name)),
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Err(t!("File not found: {path}", path = name)),
+        Err(_) => return Err(t!("Couldn't read {name}.", name)),
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.open(&path).map_err(|err| {
+        if err.kind() == io::ErrorKind::NotFound {
+            return t!("File not found: {path}", path = name);
+        }
+        #[cfg(unix)]
+        if err.raw_os_error() == Some(libc::ELOOP) {
+            return t!("Not a file: {path}", path = name);
+        }
+        t!("Couldn't read {name}.", name)
+    })?;
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return Err(t!("Not a file: {path}", path = name));
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_CA + 1) as u64).read_to_end(&mut bytes).map_err(|_| t!("Couldn't read {name}.", name))?;
+    if bytes.len() > MAX_CA {
+        return Err(t!("{name} is too large (limit is 100 KB).", name));
+    }
+    Ok(bytes)
 }
 
 /// Trusts what the given certificates have issued, and a server that has one of them itself.
@@ -605,11 +859,42 @@ impl ServerCertVerifier for Verifier {
     }
 }
 
-async fn handshake(stream: Stream, name: ServerName<'static>, tls: Tls) -> Result<Stream, String> {
-    let config = tokio::task::spawn_blocking(move || tls.config()).await;
-    let config = config.ok().and_then(Result::ok).ok_or(t!("Couldn't prepare the encryption."))?;
-    let connected = TlsConnector::from(Arc::new(config)).connect(name, stream).await;
-    Ok(Box::new(connected.map_err(|error| handshake_error(&error))?))
+async fn handshake(stream: Stream, name: ServerName<'static>, tls: Tls, picked: Arc<Picked>) -> Result<Stream, String> {
+    let wrap = tls.wrap;
+    let config = tokio::task::spawn_blocking(move || tls.config(&picked)).await;
+    let config = config.map_err(|_| t!("Couldn't prepare the encryption.").to_owned())??;
+    let connector = TlsConnector::from(Arc::new(config));
+    match wrap {
+        Some(Wrap::Tds) => {
+            let mut connected = connector
+                .connect(name, TdsStream::new(stream))
+                .await
+                .map_err(|error| handshake_error(&error))?;
+            connected.get_mut().0.finish_handshake();
+            Ok(Box::new(connected))
+        }
+        None => {
+            let connected = connector.connect(name, stream).await.map_err(|error| handshake_error(&error))?;
+            Ok(Box::new(connected))
+        }
+    }
+}
+
+fn alert_error(alert: AlertDescription) -> &'static str {
+    use AlertDescription::{
+        AccessDenied, BadCertificate, CertificateExpired, CertificateRequired, CertificateRevoked,
+        CertificateUnknown, HandshakeFailure, NoApplicationProtocol, UnknownCA, UnsupportedCertificate,
+    };
+    match alert {
+        CertificateRequired => t!("The server requires a client certificate."),
+        UnknownCA => t!("The server doesn't trust the client certificate."),
+        BadCertificate | UnsupportedCertificate | CertificateRevoked | CertificateExpired | CertificateUnknown | AccessDenied => {
+            t!("The server rejected the client certificate.")
+        }
+        HandshakeFailure => t!("The server refused the encrypted connection (handshake failed — check the certificate and TLS settings)."),
+        NoApplicationProtocol => t!("The server doesn't support any of the requested ALPN protocols."),
+        _ => t!("The server refused the encrypted connection."),
+    }
 }
 
 fn handshake_error(error: &io::Error) -> String {
@@ -619,8 +904,11 @@ fn handshake_error(error: &io::Error) -> String {
         Some(rustls::Error::InvalidCertificate(Expired | ExpiredContext { .. })) => t!("The server's certificate has expired."),
         Some(rustls::Error::InvalidCertificate(UnknownIssuer)) => t!("The issuer of the server's certificate isn't trusted."),
         Some(rustls::Error::InvalidCertificate(_)) => t!("Couldn't verify the server's certificate."),
-        Some(rustls::Error::AlertReceived(_)) => t!("The server refused the encrypted connection."),
+        Some(rustls::Error::AlertReceived(alert)) => alert_error(*alert),
         Some(_) => t!("Couldn't encrypt because the server's reply isn't TLS or there is no method in common."),
+        None if error.kind() == io::ErrorKind::InvalidData => {
+            t!("Couldn't encrypt because the server's reply isn't TLS or there is no method in common.")
+        }
         None => t!("The connection was lost while starting encryption."),
     }
     .into()

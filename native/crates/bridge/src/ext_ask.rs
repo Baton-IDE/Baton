@@ -24,6 +24,9 @@ pub enum Ask {
     /// Pick an existing file (or name a new one when `create` is true) for the extension to read, or read and change
     /// when `write` is true. Answered by `Path` or `Deny`.
     OpenFile { write: bool, create: bool },
+    /// Pick an existing PEM certificate or key file for the extension to use for TLS connections (never read by the
+    /// extension itself). Answered by `Path` or `Deny`.
+    PemFile,
 }
 
 pub enum Answer {

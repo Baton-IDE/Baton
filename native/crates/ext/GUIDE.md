@@ -1399,14 +1399,41 @@ For a server that encrypts from the start, connect with `tls: true`. The certifi
 | `tls` setting | Meaning |
 | --- | --- |
 | `servername` | The name to check in the certificate. `host` by default. |
-| `ca` | PEM text. Only certificates issued by this certificate authority, or a certificate exactly like one you put here, are trusted. Use it for a server with a certificate you made yourself. |
+| `ca` | PEM text or `{ file: id }` from `baton.socket.pickPem()`. Only certificates issued by this certificate authority, or a certificate exactly like one you put here, are trusted. Use it for a server with a certificate you made yourself. |
+| `cert` | The client's certificate (and any intermediates), as PEM text or `{ file: id }`. Must be given together with `key`. |
+| `key` | The client's private key (unencrypted PEM: PKCS#8, PKCS#1 or SEC1), as text or `{ file: id }`. May be in the same file as `cert`. Must be given together with `cert`. |
+| `alpn` | Application protocol names (ALPN) to offer, such as `["tds/8.0"]`. Up to 8, each 1–255 bytes ASCII. |
 | `verify` | With `false`, the certificate is not checked. `true` by default. |
+
+Each `ca`, `cert` or `key` text or file can be up to 100 KB. Private keys encrypted with a passphrase aren't supported — ask the user to save an unencrypted copy (`openssl pkey -in key.pem -out new.pem`).
 
 **Don't use `verify: false`.** It still encrypts, but it does not check who is on the other side, so someone who intercepts the connection can pretend to be the server and see all
 passwords and data. For a server with a certificate you made yourself, get that certificate (PEM) from the user and put it in `ca`.
 The expiry date and the name are still checked then. If the address you connect to is not among the names in the certificate (`subjectAltName`), write a name that is there in `servername`.
 
-For protocols that start in plain text and switch to encryption, such as PostgreSQL, MySQL and SMTP, use `startTls`. It takes the same settings as `tls`.
+#### Client certificates (mTLS) and `pickPem`
+
+Private keys and `.pem`/`.key` files in the open folder are blocked from `files.read`. Instead, call `baton.socket.pickPem()` (needs the `socket` permission) so the user can choose a PEM file anywhere on the computer.
+Baton validates the file, remembers it (up to 100 per extension, kept across restarts), and returns `{ id, name }` — the extension never sees the file's path or content. Pass `{ file: id }` as `ca`, `cert` or `key`. If the certificate and private key are in the same file, the user picks it once and you pass `{ file: id }` for both `cert` and `key`.
+
+```js
+/** Lets the user pick a client certificate and private key, then connects with mTLS. */
+async function connectMtls() {
+  const cert = await baton.socket.pickPem();
+  const key = await baton.socket.pickPem();
+  if (!cert || !key) return null;
+  // You can keep cert.id and key.id in baton.storage to reuse them after a restart.
+  return baton.socket.connect({
+    host: "db.example.com",
+    port: 5432,
+    tls: { cert: { file: cert.id }, key: { file: key.id } },
+  });
+}
+```
+
+#### Starting TLS on an open connection
+
+For protocols that start in plain text and switch to encryption, such as PostgreSQL, MySQL and SMTP, use `startTls`. It takes the same settings as `tls`, plus `wrap: "tds"` for SQL Server.
 You can't call it while reading or sending, and you can't call `read` or `write` until it is done.
 
 ```js
@@ -1427,6 +1454,37 @@ async function connectPostgres() {
 }
 ```
 
+#### SQL Server (TDS)
+
+- **TDS 7.x**: open a plain socket, send a `PRELOGIN` packet requesting full encryption (`ENCRYPT_ON`), read the server's `PRELOGIN` reply, and call `await socket.startTls({ wrap: "tds" })`. Baton wraps the TLS 1.2 handshake inside TDS packets (`0x12`) and switches to plain TLS once the handshake finishes, so you can send `LOGIN7` and further TDS packets right after. "Encrypt only the login" isn't supported, so always request full encryption.
+- **TDS 8.0 ("strict" encryption)**: connect with TLS from the first byte using `alpn: ["tds/8.0"]` — no plain `PRELOGIN` or `wrap` is needed.
+
+```js
+/** Connects to SQL Server over TDS 7.x (`wrap: "tds"`) or TDS 8.0 strict mode (`alpn`). @param {boolean} strict */
+async function connectSqlServer(strict) {
+  if (strict) {
+    return baton.socket.connect({ host: "db.example.com", port: 1433, tls: { alpn: ["tds/8.0"] } });
+  }
+  const socket = await baton.socket.connect({ host: "db.example.com", port: 1433 });
+  try {
+    // Send a TDS PRELOGIN packet requesting ENCRYPT_ON and read the server's PRELOGIN reply.
+    await socket.write(buildPreloginPacket());
+    const reply = await socket.read();
+    if (!reply) throw new Error("The server closed the connection during PRELOGIN.");
+    await socket.startTls({ wrap: "tds" });
+    // Plain TLS 1.2 from here on: send LOGIN7 and normal TDS packets.
+    await socket.write(buildLogin7Packet());
+    return socket;
+  } catch (error) {
+    socket.close();
+    throw error;
+  }
+}
+
+function buildPreloginPacket() { return new Uint8Array(0); }
+function buildLogin7Packet() { return new Uint8Array(0); }
+```
+
 ### Close when you're done
 
 - Each extension can have up to 16 sockets, counted together with [app connections](#connecting-to-apps-on-this-computer). Even if the other side ended the connection or there was an error, you have to call `close` to free the place. Close in `finally`, as in the examples.
@@ -1442,6 +1500,33 @@ Don't send a password over a connection that is not encrypted.
 
 Packages that use Node's `net` and `tls` don't work as they are. Choose a pure JavaScript package that lets you swap the connection or that only deals with the protocol,
 and build the connecting part with `baton.socket`.
+
+### Finding servers by name (SRV and TXT)
+
+Services like MongoDB Atlas (`mongodb+srv://`) advertise their servers and connection options in DNS SRV and TXT records. Look them up with `baton.dns.resolveSrv` and `baton.dns.resolveTxt` before connecting with `baton.socket`.
+
+```js
+/** Resolves a `mongodb+srv` host into its servers and TXT options. @param {string} host */
+async function resolveMongoSrv(host) {
+  const [srv, txt] = await Promise.all([
+    baton.dns.resolveSrv(`_mongodb._tcp.${host}`),
+    baton.dns.resolveTxt(host),
+  ]);
+  const servers = srv.map(({ name, port }) => ({ host: name, port }));
+  const options = new URLSearchParams();
+  for (const pieces of txt) {
+    for (const [key, value] of new URLSearchParams(pieces.join(""))) {
+      options.append(key, value);
+    }
+  }
+  return { servers, options };
+}
+```
+
+- `resolveSrv` returns records sorted by `priority`, then `name`, with lower-case host names and no trailing dot (the root `.` target is left out). `resolveTxt` returns each record as its list of string pieces, like Node.js: join them with `pieces.join("")`. Both return `[]` if no such records exist (including when the name does not exist).
+- Both take an optional `{ timeout, signal }`. `timeout` is in milliseconds (10,000 by default, 60,000 at most), and `signal` is an `AbortSignal`.
+- **Permissions**: DNS lookups use the `socket` permission — no separate permission is needed. Leading `_` labels (such as `_mongodb._tcp.` or `_dmarc.`) are ignored when checking the host name; the rest must be a normal domain name with at least two labels (not an IP address). A lookup is allowed if a pattern in `socket` matches that host regardless of port (for example `cluster0.abcde.mongodb.net:27017` or `*.abcde.mongodb.net:*`), or if `"ask"` is listed and the user allows it.
+- **Connecting to SRV targets**: when an SRV lookup is allowed and the host name has at least three labels, every returned `target:port` under its parent domain (for example `*.abcde.mongodb.net` for `cluster0.abcde.mongodb.net`) can be opened with `baton.socket.connect` until the extension stops without asking again — up to 32 targets per lookup and 256 per run. That only covers public addresses: if a target points to this computer or a local network, Baton still asks (with `"ask"`) or refuses it.
 
 ## Local web server
 
@@ -1892,6 +1977,13 @@ If a request of `baton` fails, it throws an `Error` that says why. `main.js:12:3
 | Open or connecting sockets and app connections | 16 together | `connect` fails |
 | One `read` of a socket or app connection | 64 KB | The rest comes with the next `read` |
 | `write` of a socket or app connection | Sent in parts of 1 MB | Any size within the memory limit |
+| TLS `ca`, `cert`, `key` (PEM text or file) | 100 KB each | `connect`, `startTls` or `pickPem` fails |
+| TLS `alpn` protocols | Up to 8, 1–255 ASCII bytes each | `connect` or `startTls` fails |
+| Remembered PEM files from `socket.pickPem` | 100 per extension | The oldest is forgotten |
+| `baton.dns` lookups at once / waiting | 4 / 64 | Up to 64 wait in order; beyond that, the call fails |
+| `timeout` of `baton.dns` | 10 seconds by default, 60 seconds at most | The lookup fails |
+| Records / total size of one DNS answer | 100 / 64 KB | The lookup fails |
+| SRV targets allowed for `socket.connect` | 32 per lookup, 256 per run | Extra targets need their own permission |
 | Open or opening servers | 4 | `start` fails |
 | `fetch` calls a server answers at once | 32 | The rest wait in order |
 | Body a server's `fetch` receives / answers | 5 MB / 5 MB | The request is refused / 500 |

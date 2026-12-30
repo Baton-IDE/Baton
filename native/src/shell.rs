@@ -440,7 +440,10 @@ impl Shell {
                     ext_questions::open_save_file(ext_host, request_id, &req.ext_name, name, window, cx)
                 }
                 ExtDialogKind::OpenFile { write, create } => {
-                    ext_questions::open_open_file(ext_host, request_id, &req.ext_name, write, create, window, cx)
+                    ext_questions::open_open_file(ext_host, request_id, &req.ext_name, ext_questions::OpenFileKind::File { write, create }, window, cx)
+                }
+                ExtDialogKind::PemFile => {
+                    ext_questions::open_open_file(ext_host, request_id, &req.ext_name, ext_questions::OpenFileKind::Pem, window, cx)
                 }
                 ExtDialogKind::OpenUrl { url } => {
                     ext_questions::open_url(ext_host, request_id, &req.ext_name, url, window, cx)

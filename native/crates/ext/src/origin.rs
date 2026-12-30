@@ -36,6 +36,9 @@ pub fn is_pattern(text: &str) -> bool {
 /// Before the address of a socket where it stands among origins.
 pub const TCP: &str = "tcp://";
 
+/// Before a host name looked up with DNS where it stands among origins.
+pub const DNS: &str = "dns://";
+
 /// The address of a socket, written in the one way that is compared and shown.
 pub fn address_of(host: &str, port: u16) -> Option<String> {
     let host = if host.contains(':') && !host.starts_with('[') { format!("[{host}]") } else { host.to_owned() };

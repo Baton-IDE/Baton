@@ -270,6 +270,8 @@ pub enum ExtDialogKind {
     SaveFile { name: String },
     /// [`Ask::OpenFile`].
     OpenFile { write: bool, create: bool },
+    /// [`Ask::PemFile`].
+    PemFile,
     /// `ui.openUrl` for anything but a server of its own. The address is opened as it stands here.
     OpenUrl { url: String },
 }
@@ -277,7 +279,7 @@ pub enum ExtDialogKind {
 impl ExtDialogKind {
     /// Answered by [`ExtHost::answer_question`] instead of [`ExtHost::answer_dialog`].
     fn is_question(&self) -> bool {
-        matches!(self, Self::Origin { .. } | Self::Secret { .. } | Self::SaveFile { .. } | Self::OpenFile { .. })
+        matches!(self, Self::Origin { .. } | Self::Secret { .. } | Self::SaveFile { .. } | Self::OpenFile { .. } | Self::PemFile)
     }
 }
 
@@ -2046,6 +2048,7 @@ impl ExtHost {
             }
             Ask::SaveFile { name } => ExtDialogKind::SaveFile { name: one_line(&name, MAX_QUESTION_TITLE) },
             Ask::OpenFile { write, create } => ExtDialogKind::OpenFile { write, create },
+            Ask::PemFile => ExtDialogKind::PemFile,
         };
         // They have their own count, so that the extension's dialogs can't use it up.
         if !take_slot(&mut entry.question_times, now, OPEN_WINDOW, MAX_OPENS) {

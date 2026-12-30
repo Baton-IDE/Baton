@@ -734,12 +734,13 @@ fn clear_unhandled(state: &Rc<WorkerState>) {
 }
 
 /// What `prelude.js` and `web.js` say in the user's language, by the name they know it by.
-fn script_texts() -> [(&'static str, &'static str); 21] {
+fn script_texts() -> [(&'static str, &'static str); 22] {
     [
         ("noRequest", t!("Couldn't send the request.")),
         ("timerLimit", t!("The timer limit was exceeded.")),
         ("socketClosed", t!("The socket is closed.")),
         ("tooManySockets", t!("Up to 16 sockets can be open at a time.")),
+        ("tooManyDns", t!("Too many DNS lookups are waiting. Try again after an earlier one finishes.")),
         ("tlsStarting", t!("TLS is starting.")),
         ("alreadyReading", t!("This socket is already being read.")),
         ("notSent", t!("Couldn't send.")),
@@ -824,7 +825,7 @@ fn install_prelude(ctx: &Context, cfg: &WorkerConfig, state: &Rc<WorkerState>) -
                     // so many in a second are no flood. Opening and closing sockets counts.
                     // `server.respond` is one per request that came in, and at most 32 of those wait at a time.
                     let in_turn = ["files.", "git.", "history.", "http."].iter().any(|start| method.starts_with(start))
-                        || matches!(method.as_str(), "socket.read" | "socket.write" | "sqlite.query" | "sqlite.exec" | "server.respond");
+                        || matches!(method.as_str(), "socket.read" | "socket.write" | "sqlite.query" | "sqlite.exec" | "server.respond" | "dns.resolve");
                     if state.fatal().is_some() || (!in_turn && !state.record_event()) {
                         return 0.0;
                     }

@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::net::Ipv4Addr;
 
 use baton_core::Core;
 use baton_core::orchestra::Orchestra;
 use baton_ext::origin::ASK;
-use rustls::ServerConfig;
 use rustls::pki_types::PrivateKeyDer;
+use rustls::server::WebPkiClientVerifier;
+use rustls::{ProtocolVersion, ServerConfig, ServerConnection};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
@@ -20,6 +22,8 @@ const CA: &str = include_str!("../fixtures/throwaway-test-ca.pem");
 const OTHER_CA: &str = include_str!("../fixtures/throwaway-test-other-ca.pem");
 const CERT: &str = include_str!("../fixtures/throwaway-test-server.pem");
 const KEY: &str = include_str!("../fixtures/throwaway-test-server.key");
+const CLIENT_CERT: &str = include_str!("../fixtures/throwaway-test-client.pem");
+const CLIENT_KEY: &str = include_str!("../fixtures/throwaway-test-client.key");
 /// Both self-signed for `localhost` with `KEY`, and marked as an authority.
 const SELF_SIGNED: &str = include_str!("../fixtures/throwaway-test-self-signed.pem");
 const EXPIRED: &str = include_str!("../fixtures/throwaway-test-expired.pem");
@@ -40,8 +44,9 @@ impl Demo {
         let local = || vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
         let resolver = FakeResolver::new([("localhost", local()), ("db.example.com", local())]);
         let listed: Vec<String> = listed.iter().map(|&pattern| pattern.to_owned()).collect();
-        let origins = Origins::of_sockets(&listed, BTreeMap::new());
-        let sockets = Sockets::new(Arc::new(Net::with_resolver(core, Arc::new(resolver))), origins, Apps::new(Vec::new()), asker);
+        let origins = Arc::new(Origins::of_sockets(&listed, BTreeMap::new()));
+        let picked = Picked::certificates(core.data_dir(), "demo", "s");
+        let sockets = Sockets::new(Arc::new(Net::with_resolver(core, Arc::new(resolver))), origins, Apps::new(Vec::new()), picked, asker);
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = server.local_addr().unwrap().port();
         Self { sockets, server, port }
@@ -476,4 +481,338 @@ async fn injected_plaintext_fails_the_handshake() {
     let (started, _) = tokio::join!(done(starting), acceptor().accept(peer));
     assert!(started.unwrap_err().contains("TLS"));
     assert_eq!(demo.read(1).await, Err(NOT_OPEN_ERROR.into()));
+}
+
+fn mtls_acceptor(client_ca_pem: &str, versions: &[&'static rustls::SupportedProtocolVersion], alpn: &[&[u8]]) -> TlsAcceptor {
+    let provider = Arc::new(ring::default_provider());
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(client_ca_pem.as_bytes()) {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build().unwrap();
+    let certs = CertificateDer::pem_slice_iter(CERT.as_bytes()).map(Result::unwrap).collect();
+    let key = PrivateKeyDer::from_pem_slice(KEY.as_bytes()).unwrap();
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(versions)
+        .unwrap()
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(certs, key)
+        .unwrap();
+    config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    TlsAcceptor::from(Arc::new(config))
+}
+
+#[tokio::test]
+async fn alpn_negotiation_and_validation() {
+    let mut demo = Demo::new("alpn", &["localhost:*"]).await;
+    let certs = CertificateDer::pem_slice_iter(CERT.as_bytes()).map(Result::unwrap).collect();
+    let key = PrivateKeyDer::from_pem_slice(KEY.as_bytes()).unwrap();
+    let mut config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .unwrap();
+    config.alpn_protocols = vec![b"tds/8.0".to_vec()];
+    let srv_acceptor = TlsAcceptor::from(Arc::new(config));
+
+    let answer = demo.ask("socket.connect", demo.params(1, "localhost", json!({ "ca": CA, "alpn": ["h2", "tds/8.0"] })));
+    let peer = demo.server.accept().await.unwrap().0;
+    let (opened, accepted) = tokio::join!(done(answer), srv_acceptor.accept(peer));
+    assert_eq!(opened, Ok(Value::Null));
+    let mut peer = accepted.unwrap();
+    assert_eq!(peer.get_ref().1.alpn_protocol(), Some(b"tds/8.0".as_slice()));
+    peer.write_all(b"ok").await.unwrap();
+    assert_eq!(demo.read(1).await, Ok(Some(b"ok".to_vec())));
+
+    let too_many: Vec<&str> = vec!["a"; 9];
+    let too_long = "a".repeat(256);
+    for bad in [
+        json!({ "alpn": "tds/8.0" }),
+        json!({ "alpn": too_many }),
+        json!({ "alpn": [""] }),
+        json!({ "alpn": [too_long] }),
+        json!({ "alpn": ["가"] }),
+        json!({ "alpn": [123] }),
+    ] {
+        let params = demo.params(20, "localhost", bad.clone());
+        assert!(demo.call("socket.connect", params).await.is_err(), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn client_certificates_mtls_and_errors() {
+    let mut demo = Demo::new("mtls", &["localhost:*"]).await;
+    let combined = format!("{CLIENT_CERT}\n{CLIENT_KEY}");
+
+    // Both TLS 1.3 and TLS 1.2 succeed with inline cert + key (and combined cert+key).
+    for (id, versions, cert_val, key_val) in [
+        (1, &[&rustls::version::TLS13][..], CLIENT_CERT, CLIENT_KEY),
+        (2, &[&rustls::version::TLS12][..], combined.as_str(), combined.as_str()),
+    ] {
+        let srv = mtls_acceptor(CLIENT_CERT, versions, &[]);
+        let answer = demo.ask("socket.connect", demo.params(id, "localhost", json!({ "ca": CA, "cert": cert_val, "key": key_val })));
+        let peer = demo.server.accept().await.unwrap().0;
+        let (opened, accepted) = tokio::join!(done(answer), srv.accept(peer));
+        assert_eq!(opened, Ok(Value::Null), "id={id}");
+        let mut peer = accepted.unwrap();
+        demo.write(id, b"hi").await.unwrap();
+        let mut got = [0u8; 2];
+        peer.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"hi");
+        peer.write_all(b"yo").await.unwrap();
+        assert_eq!(demo.read(id).await, Ok(Some(b"yo".to_vec())));
+    }
+
+    // Missing client certificate: TLS 1.2 fails during handshake; TLS 1.3 fails on first read.
+    {
+        let srv = mtls_acceptor(CLIENT_CERT, &[&rustls::version::TLS12], &[]);
+        let answer = demo.ask("socket.connect", demo.params(3, "localhost", json!({ "ca": CA })));
+        let peer = demo.server.accept().await.unwrap().0;
+        let (opened, _) = tokio::join!(done(answer), srv.accept(peer));
+        let err = opened.unwrap_err();
+        assert!(err.contains("client certificate"), "{err}");
+    }
+    {
+        let srv = mtls_acceptor(CLIENT_CERT, &[&rustls::version::TLS13], &[]);
+        let answer = demo.ask("socket.connect", demo.params(4, "localhost", json!({ "ca": CA })));
+        let peer = demo.server.accept().await.unwrap().0;
+        let (opened, accepted) = tokio::join!(done(answer), srv.accept(peer));
+        assert_eq!(opened, Ok(Value::Null));
+        assert!(accepted.is_err());
+        let err = demo.read(4).await.unwrap_err();
+        assert!(err.contains("client certificate"), "{err}");
+    }
+
+    // Untrusted client certificate (signed by CA, not trusted by server's client CA).
+    {
+        let srv = mtls_acceptor(CLIENT_CERT, &[&rustls::version::TLS13], &[]);
+        let answer = demo.ask("socket.connect", demo.params(5, "localhost", json!({ "ca": CA, "cert": CERT, "key": KEY })));
+        let peer = demo.server.accept().await.unwrap().0;
+        let (opened, accepted) = tokio::join!(done(answer), srv.accept(peer));
+        assert_eq!(opened, Ok(Value::Null));
+        assert!(accepted.is_err());
+        let err = demo.read(5).await.unwrap_err();
+        assert!(err.contains("client certificate"), "{err}");
+    }
+
+    // Validation and key-error messages.
+    let encrypted_pkcs8 = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n";
+    let encrypted_traditional = "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nAAAA\n-----END RSA PRIVATE KEY-----\n";
+    let bad_cases = [
+        (json!({ "ca": CA, "cert": CLIENT_CERT }), "key"),
+        (json!({ "ca": CA, "key": CLIENT_KEY }), "cert"),
+        (json!({ "ca": CA, "cert": "", "key": CLIENT_KEY }), "no certificate"),
+        (json!({ "ca": CA, "cert": CLIENT_CERT, "key": "" }), "no private key"),
+        (json!({ "ca": CA, "cert": CLIENT_CERT, "key": encrypted_pkcs8 }), "openssl pkey -in key.pem -out new.pem"),
+        (json!({ "ca": CA, "cert": CLIENT_CERT, "key": encrypted_traditional }), "openssl pkey -in key.pem -out new.pem"),
+        (json!({ "ca": CA, "cert": " ".repeat(MAX_CA + 1), "key": CLIENT_KEY }), "100 KB"),
+        (json!({ "ca": CA, "cert": CLIENT_CERT, "key": " ".repeat(MAX_CA + 1) }), "100 KB"),
+    ];
+    for (tls, expected) in bad_cases {
+        let err = demo.call("socket.connect", demo.params(30, "localhost", tls.clone())).await.unwrap_err();
+        assert!(err.contains(expected), "{tls}: {err}");
+    }
+
+    // Mismatched key and certificate.
+    let err = demo.call("socket.connect", demo.params(31, "localhost", json!({ "ca": CA, "cert": CLIENT_CERT, "key": KEY }))).await.unwrap_err();
+    assert!(err.contains("doesn't match"), "{err}");
+    assert!(!err.contains("BEGIN PRIVATE KEY"), "leaked key: {err}");
+}
+
+#[tokio::test]
+async fn picked_pem_files_work_and_never_leak_paths() {
+    let (core, tmp) = test_core("picked-pem");
+    let ca_path = tmp.join("my-ca.pem");
+    let client_path = tmp.join("my-client.pem");
+    let bad_path = tmp.join("not-pem.txt");
+    let big_path = tmp.join("huge.pem");
+    let enc_path = tmp.join("enc.key");
+    fs::write(&ca_path, CA).unwrap();
+    fs::write(&client_path, format!("{CLIENT_CERT}\n{CLIENT_KEY}")).unwrap();
+    fs::write(&bad_path, "just some text").unwrap();
+    fs::write(&big_path, format!("{CA}{}", " ".repeat(MAX_CA))).unwrap();
+    fs::write(&enc_path, "-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----\n").unwrap();
+
+    let next_answer: Arc<Mutex<Answer>> = Arc::new(Mutex::new(Answer::Deny));
+    let shared_answer = next_answer.clone();
+    let asker = Asker::fake(move |ask| {
+        assert_eq!(ask, Ask::PemFile);
+        std::mem::replace(&mut *shared_answer.lock().unwrap(), Answer::Deny)
+    });
+    let mut demo = Demo::with(core.clone(), &["localhost:*"], asker).await;
+
+    // Cancel -> null.
+    assert_eq!(demo.call("socket.pickPem", json!({})).await, Ok(Value::Null));
+
+    // Invalid files are refused at pick time.
+    *next_answer.lock().unwrap() = Answer::Path(bad_path.clone());
+    assert!(demo.call("socket.pickPem", json!({})).await.unwrap_err().contains("PEM"));
+    *next_answer.lock().unwrap() = Answer::Path(big_path.clone());
+    assert!(demo.call("socket.pickPem", json!({})).await.unwrap_err().contains("100 KB"));
+    *next_answer.lock().unwrap() = Answer::Path(enc_path.clone());
+    assert!(demo.call("socket.pickPem", json!({})).await.unwrap_err().contains("openssl pkey"));
+
+    // Pick CA and combined client cert+key.
+    *next_answer.lock().unwrap() = Answer::Path(ca_path.clone());
+    let ca_picked = demo.call("socket.pickPem", json!({})).await.unwrap();
+    assert_eq!(ca_picked["name"], "my-ca.pem");
+    let ca_id = ca_picked["id"].as_str().unwrap().to_owned();
+
+    *next_answer.lock().unwrap() = Answer::Path(client_path.clone());
+    let client_picked = demo.call("socket.pickPem", json!({})).await.unwrap();
+    assert_eq!(client_picked["name"], "my-client.pem");
+    let client_id = client_picked["id"].as_str().unwrap().to_owned();
+
+    // Connect with mTLS using only `{ file: id }` references.
+    let srv = mtls_acceptor(CLIENT_CERT, &[&rustls::version::TLS13], &[]);
+    let tls = json!({ "ca": { "file": ca_id }, "cert": { "file": client_id }, "key": { "file": client_id } });
+    let answer = demo.ask("socket.connect", demo.params(1, "localhost", tls));
+    let peer = demo.server.accept().await.unwrap().0;
+    let (opened, accepted) = tokio::join!(done(answer), srv.accept(peer));
+    assert_eq!(opened, Ok(Value::Null));
+    let mut peer = accepted.unwrap();
+    peer.write_all(b"ok").await.unwrap();
+    assert_eq!(demo.read(1).await, Ok(Some(b"ok".to_vec())));
+
+    // A database id from `databases.json` must not work as a certificate id.
+    let db_picked = Picked::databases(core.data_dir(), "demo", "s");
+    let (db_id, _) = db_picked.remember(&ca_path, false, false).unwrap();
+    let err = demo.call("socket.connect", demo.params(2, "localhost", json!({ "ca": { "file": db_id } }))).await.unwrap_err();
+    assert!(err.contains("certificate or key file"), "{err}");
+
+    // Bad `{ file }` shapes fail without leaking paths.
+    let abs = ca_path.to_string_lossy().into_owned();
+    for bad in [json!({}), json!({ "file": "" }), json!({ "file": ca_id, "extra": 1 })] {
+        assert!(demo.call("socket.connect", demo.params(3, "localhost", json!({ "ca": bad }))).await.is_err());
+    }
+    let err = demo.call("socket.connect", demo.params(4, "localhost", json!({ "ca": { "file": abs } }))).await.unwrap_err();
+    assert!(!err.contains(&abs), "leaked path: {err}");
+
+    // Missing file at connect time reports ONLY its name, never its path.
+    fs::remove_file(&client_path).unwrap();
+    let err = demo.call("socket.connect", demo.params(5, "localhost", json!({ "ca": CA, "cert": { "file": client_id }, "key": { "file": client_id } }))).await.unwrap_err();
+    assert_eq!(err, "File not found: my-client.pem");
+
+    // Replacing with a symlink (Unix) is refused with only the file name.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&ca_path, &client_path).unwrap();
+        let err = demo.call("socket.connect", demo.params(6, "localhost", json!({ "ca": { "file": client_id } }))).await.unwrap_err();
+        assert_eq!(err, "Not a file: my-client.pem");
+    }
+}
+
+#[tokio::test]
+async fn tds_start_tls_over_tcp_after_prelogin() {
+    let mut demo = Demo::new("tds-tcp", &["localhost:*"]).await;
+
+    // `wrap` in connect({ tls }) is an error, and unknown wrap in startTls is an error.
+    assert!(demo.call("socket.connect", demo.params(99, "localhost", json!({ "ca": CA, "wrap": "tds" }))).await.unwrap_err().contains("startTls"));
+
+    let mut peer = demo.open(1).await;
+    assert!(demo.call("socket.startTls", json!({ "id": 1, "ca": CA, "wrap": "other" })).await.is_err());
+
+    // 1. Plain PRELOGIN exchange before TLS.
+    let prelogin_req = [0x12, 0x01, 0x00, 0x0C, 0, 0, 1, 0, 0xFF, 0x01, 0x02, 0x03];
+    let prelogin_rep = [0x04, 0x01, 0x00, 0x0A, 0, 0, 1, 0, 0xAA, 0xBB];
+    demo.write(1, &prelogin_req).await.unwrap();
+    let mut got_req = [0u8; 12];
+    peer.read_exact(&mut got_req).await.unwrap();
+    assert_eq!(got_req, prelogin_req);
+    peer.write_all(&prelogin_rep).await.unwrap();
+    assert_eq!(demo.read(1).await, Ok(Some(prelogin_rep.to_vec())));
+
+    // 2. TLS 1.2 handshake wrapped in TDS packets (also exercising client cert + TDS together).
+    let srv_task = tokio::spawn(async move {
+        let provider = Arc::new(ring::default_provider());
+        let mut roots = RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_slice(CLIENT_CERT.as_bytes()).unwrap()).unwrap();
+        let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build().unwrap();
+        let certs = CertificateDer::pem_slice_iter(CERT.as_bytes()).map(Result::unwrap).collect();
+        let key = PrivateKeyDer::from_pem_slice(KEY.as_bytes()).unwrap();
+        let config = ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS12])
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(certs, key)
+            .unwrap();
+        let mut conn = ServerConnection::new(Arc::new(config)).unwrap();
+        while conn.is_handshaking() {
+            let mut msg = Vec::new();
+            loop {
+                let mut hdr = [0u8; 8];
+                peer.read_exact(&mut hdr).await.unwrap();
+                assert_eq!(hdr[0], 0x12);
+                let len = u16::from_be_bytes([hdr[2], hdr[3]]) as usize;
+                let start = msg.len();
+                msg.resize(start + len - 8, 0);
+                peer.read_exact(&mut msg[start..]).await.unwrap();
+                if hdr[1] == 0x01 {
+                    break;
+                }
+            }
+            let mut slice = msg.as_slice();
+            while !slice.is_empty() {
+                conn.read_tls(&mut slice).unwrap();
+                conn.process_new_packets().unwrap();
+            }
+            let mut out = Vec::new();
+            while conn.wants_write() {
+                conn.write_tls(&mut out).unwrap();
+            }
+            if !out.is_empty() {
+                let total = (8 + out.len()) as u16;
+                let mut hdr = [0x12, 0x01, 0, 0, 0, 0, 1, 0];
+                hdr[2..4].copy_from_slice(&total.to_be_bytes());
+                peer.write_all(&hdr).await.unwrap();
+                peer.write_all(&out).await.unwrap();
+                peer.flush().await.unwrap();
+            }
+        }
+        assert_eq!(conn.protocol_version(), Some(ProtocolVersion::TLSv1_2));
+
+        // 3. Plain TLS after handshake: read LOGIN7 and send reply.
+        let mut login = Vec::new();
+        let mut raw = [0u8; 256];
+        let mut plain = [0u8; 256];
+        while login.len() < 6 {
+            let n = peer.read(&mut raw).await.unwrap();
+            let mut slice = &raw[..n];
+            while !slice.is_empty() {
+                conn.read_tls(&mut slice).unwrap();
+                conn.process_new_packets().unwrap();
+                while let Ok(k) = conn.reader().read(&mut plain) {
+                    if k == 0 {
+                        break;
+                    }
+                    login.extend_from_slice(&plain[..k]);
+                }
+            }
+        }
+        assert_eq!(login, b"LOGIN7");
+        conn.writer().write_all(b"OK-TDS").unwrap();
+        let mut reply = Vec::new();
+        while conn.wants_write() {
+            conn.write_tls(&mut reply).unwrap();
+        }
+        peer.write_all(&reply).await.unwrap();
+        peer.flush().await.unwrap();
+    });
+
+    let started = demo
+        .call("socket.startTls", json!({ "id": 1, "ca": CA, "cert": CLIENT_CERT, "key": CLIENT_KEY, "wrap": "tds" }))
+        .await;
+    assert_eq!(started, Ok(Value::Null));
+    demo.write(1, b"LOGIN7").await.unwrap();
+    assert_eq!(demo.read(1).await, Ok(Some(b"OK-TDS".to_vec())));
+    srv_task.await.unwrap();
+}
+
+#[test]
+fn a_key_with_wide_characters_around_it_is_read() {
+    let key = format!("가나다라마 메모\n한글 설명: 암호 없음\n{CLIENT_KEY}");
+    assert!(read_private_key(key.as_bytes()).is_ok());
+    let locked = format!("설명입니다아\n{CLIENT_KEY}\nProc-Type: 4,ENCRYPTED\n");
+    assert_eq!(read_private_key(locked.as_bytes()).err(), Some(encrypted_key_error()));
 }

@@ -1,6 +1,6 @@
-//! The database files a user picked for an extension (`sqlite.pick`), kept in `<data>/extension-storage/<ext>/databases.json`
-//! so that it can open them again later. The extension only knows an id and the file's name, never where it is.
-//! `storage.*` has no scope that leads there.
+//! Files a user picked for an extension (`sqlite.pick`, `socket.pickPem`), kept separately under
+//! `<data>/extension-storage/<ext>/` (`databases.json`, `certificates.json`) so that it can use them again later.
+//! The extension only knows an id and the file's name, never where it is. `storage.*` has no scope that leads there.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -15,13 +15,37 @@ const MAX_PICKED: usize = 100;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 const SAVE_ERROR: &str = mark!("Couldn't remember the chosen file.");
-const GONE_ERROR: &str = mark!("Baton doesn't know this database file any more. Let the user choose it again.");
+const DATABASE_GONE_ERROR: &str = mark!("Baton doesn't know this database file any more. Let the user choose it again.");
+const CERTIFICATE_GONE_ERROR: &str = mark!("Baton doesn't know this certificate or key file any more. Let the user choose it again.");
 
 /// Several windows may run the same extension.
 static LOCK: Mutex<()> = Mutex::new(());
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PickedKind {
+    Database,
+    Certificate,
+}
+
+impl PickedKind {
+    fn file_name(self) -> &'static str {
+        match self {
+            Self::Database => "databases.json",
+            Self::Certificate => "certificates.json",
+        }
+    }
+
+    fn gone_error(self) -> &'static str {
+        match self {
+            Self::Database => DATABASE_GONE_ERROR,
+            Self::Certificate => CERTIFICATE_GONE_ERROR,
+        }
+    }
+}
+
 pub(crate) struct Picked {
     file: PathBuf,
+    kind: PickedKind,
     /// Where the extension came from: another one with the same id gets nothing.
     source: String,
 }
@@ -41,12 +65,22 @@ struct Entry {
 
 impl Picked {
     /// `ext` must be installed: its id becomes part of the path.
-    pub fn new(data_dir: &Path, ext: &str, source: &str) -> Self {
-        Self { file: data_dir.join("extension-storage").join(ext).join("databases.json"), source: source.to_owned() }
+    pub fn new(data_dir: &Path, ext: &str, source: &str, kind: PickedKind) -> Self {
+        Self { file: data_dir.join("extension-storage").join(ext).join(kind.file_name()), kind, source: source.to_owned() }
+    }
+
+    pub fn databases(data_dir: &Path, ext: &str, source: &str) -> Self {
+        Self::new(data_dir, ext, source, PickedKind::Database)
+    }
+
+    pub fn certificates(data_dir: &Path, ext: &str, source: &str) -> Self {
+        Self::new(data_dir, ext, source, PickedKind::Certificate)
     }
 
     /// Keeps what the user picked and gives its id and name. One that doesn't exist is made if `create`. Blocks.
     pub fn remember(&self, path: &Path, write: bool, create: bool) -> Result<(String, String), String> {
+        let write = write && self.kind == PickedKind::Database;
+        let create = create && write;
         if !path.is_absolute() {
             return Err(baton_i18n::text(SAVE_ERROR).into());
         }
@@ -86,8 +120,8 @@ impl Picked {
     /// Where the file `id` is, and its name, if the user allowed what is asked for. Blocks.
     pub fn find(&self, id: &str, write: bool) -> Result<(PathBuf, String), String> {
         let _guard = lock();
-        let entry = self.load().files.into_iter().find(|one| one.id == id).ok_or(baton_i18n::text(GONE_ERROR))?;
-        if write && !entry.write {
+        let entry = self.load().files.into_iter().find(|one| one.id == id).ok_or(baton_i18n::text(self.kind.gone_error()))?;
+        if write && (!entry.write || self.kind != PickedKind::Database) {
             return Err(t!("The user only allowed reading this file. Use pick with write to ask for more.").into());
         }
         let name = entry.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();

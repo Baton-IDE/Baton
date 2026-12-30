@@ -24,6 +24,7 @@ use tokio::time::Instant;
 use crate::SHUTDOWN_MESSAGE;
 use crate::ext_access::{self, Access};
 use crate::ext_ask::{Answer, Ask, Asker, Question};
+use crate::ext_dns::{Dns, DnsResolver, SystemDnsResolver};
 use crate::ext_http::Http;
 use crate::ext_ipc::Apps;
 use crate::ext_net::{Net, Origins};
@@ -113,6 +114,8 @@ pub(crate) struct Shared {
     storage: Arc<StorageManager>,
     /// With the key, so that one answer serves them all.
     secrets: Arc<Secrets>,
+    /// Shared lazy system DNS resolver for `baton.dns`.
+    dns: Arc<dyn DnsResolver>,
     /// The file with the texts of Baton's language, unless that is English.
     language_pack: Mutex<Option<PathBuf>>,
     managers: Mutex<Vec<Peer>>,
@@ -130,6 +133,7 @@ impl Shared {
             launcher,
             storage: Arc::default(),
             secrets: Arc::new(Secrets::of_installed(core.clone())),
+            dns: Arc::new(SystemDnsResolver::new()),
             language_pack: Mutex::default(),
             managers: Mutex::default(),
         }
@@ -688,6 +692,8 @@ struct ExtEntry {
     fetches: Vec<Fetch>,
     /// Closed with the entry.
     sockets: Sockets,
+    /// Canceled with the entry.
+    dns: Dns,
     /// Temporary files removed with the entry.
     saves: Saves,
     /// Closed with the entry too.
@@ -812,14 +818,16 @@ impl Manager {
         let run_id = self.next_run_id;
         self.next_run_id += 1;
         let owner = Arc::new(Owner { ext: ext.clone(), source });
-        let picked = Picked::new(self.core.data_dir(), &ext, &owner.source);
+        let picked_db = Picked::databases(self.core.data_dir(), &ext, &owner.source);
+        let picked_cert = Picked::certificates(self.core.data_dir(), &ext, &owner.source);
         let asker = Asker { ext: ext.clone(), run_id, host_tx: self.host_tx.clone() };
         let saves = Saves::new(asker.clone());
-        let socket_origins = Origins::of_sockets(&allowed.socket, origins.clone()).saved_for(&owner.source);
-        let sockets = Sockets::new(self.net.clone(), socket_origins, Apps::new(allowed.ipc.clone()), asker.clone());
+        let socket_origins = Arc::new(Origins::of_sockets(&allowed.socket, origins.clone()).saved_for(&owner.source));
+        let sockets = Sockets::new(self.net.clone(), socket_origins.clone(), Apps::new(allowed.ipc.clone()), picked_cert, asker.clone());
+        let dns = Dns::new(self.core.clone(), self.shared.dns.clone(), socket_origins, asker.clone());
         let origins = Arc::new(Origins::new(allowed.http.clone(), origins).saved_for(&owner.source));
         let access = Arc::new(Access::new(allowed));
-        let sqlites = Sqlites::new(access.clone(), picked, asker);
+        let sqlites = Sqlites::new(access.clone(), picked_db, asker);
         let (host_tx, to) = (self.host_tx.clone(), ext.clone());
         let servers = Servers::new(access.clone(), move |data| {
             let _ = host_tx.send(HostMsg::ServerRequest { proc_epoch, ext: to.clone(), run_id, data });
@@ -836,6 +844,7 @@ impl Manager {
                 origins,
                 fetches: Vec::new(),
                 sockets,
+                dns,
                 saves,
                 sqlites,
                 servers,
@@ -1219,6 +1228,11 @@ impl Manager {
                     return;
                 }
 
+                if method == "dns.resolve" || method == "dns.abort" {
+                    self.start_dns(host_id, ext, &method, &params);
+                    return;
+                }
+
                 if method.starts_with("sqlite.") {
                     self.start_sqlite(host_id, ext, &method, &params);
                     return;
@@ -1310,7 +1324,7 @@ impl Manager {
         let Some(entry) = self.extensions.get_mut(&ext) else { return };
         let permitted = match method {
             "ipc.connect" => entry.access.require("ipc"),
-            "socket.connect" | "socket.startTls" => entry.access.require("socket"),
+            "socket.connect" | "socket.startTls" | "socket.pickPem" => entry.access.require("socket"),
             // Either opened what this is about.
             _ => entry.access.require("socket").or_else(|error| entry.access.require("ipc").map_err(|_| error)),
         };
@@ -1323,6 +1337,22 @@ impl Manager {
         }
         let (proc_epoch, run_id, host_tx) = (entry.proc_epoch, entry.run_id, self.host_tx.clone());
         entry.sockets.request(method, params, move |result| {
+            let _ = host_tx.send(HostMsg::StorageDone { proc_epoch, ext, run_id, host_id, result });
+        });
+    }
+
+    /// Passes a DNS lookup or cancel request on to the extension's [`Dns`]; uses the `socket` permission.
+    fn start_dns(&mut self, host_id: u64, ext: String, method: &str, params: &Value) {
+        let Some(entry) = self.extensions.get_mut(&ext) else { return };
+        if let Err(error) = entry.access.require("socket") {
+            return self.answer(host_id, Err(error));
+        }
+        if method == "dns.abort" {
+            entry.dns.abort(params["id"].as_u64());
+            return self.answer(host_id, Ok(Value::Null));
+        }
+        let (proc_epoch, run_id, host_tx) = (entry.proc_epoch, entry.run_id, self.host_tx.clone());
+        entry.dns.resolve(params, move |result| {
             let _ = host_tx.send(HostMsg::StorageDone { proc_epoch, ext, run_id, host_id, result });
         });
     }
@@ -2424,6 +2454,20 @@ mod tests {
                     _ => false,
                 };
                 assert_eq!(refused, expected, "{ext} {method}");
+            }
+            mgr.handle_host_line(2, request(1, ext, "socket.pickPem", json!({})));
+            if ext == "apps" {
+                let ToHost::Reply { result, .. } = read_sent(&mut sent) else { panic!("{ext} socket.pickPem") };
+                assert!(result.is_err_and(|error| error.contains("permission is required")));
+            } else {
+                let Some(HostMsg::Ask(question)) = host_rx.recv().await else { panic!("expected PemFile question") };
+                assert_eq!(question.ask, Ask::PemFile);
+                let _ = question.reply.send(Answer::Deny);
+                let Some(HostMsg::StorageDone { proc_epoch, ext, run_id, host_id, result }) = host_rx.recv().await else {
+                    panic!("expected StorageDone")
+                };
+                mgr.handle_storage_done(proc_epoch, ext, run_id, host_id, result);
+                assert_eq!(read_sent(&mut sent), ToHost::Reply { id: 1, result: Ok(Value::Null) });
             }
         }
 

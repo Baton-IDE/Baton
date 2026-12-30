@@ -1399,14 +1399,41 @@ async function readMessage() {
 | `tls` 설정 | 뜻 |
 | --- | --- |
 | `servername` | 인증서에서 확인할 이름이에요. 기본값은 `host`예요. |
-| `ca` | PEM 글이에요. 이 인증 기관이 발급한 인증서나, 여기 넣은 것과 똑같은 인증서만 믿어요. 직접 만든 인증서를 쓰는 서버에 써요. |
+| `ca` | PEM 글이나 `baton.socket.pickPem()`으로 고른 `{ file: id }`예요. 이 인증 기관이 발급한 인증서나, 여기 넣은 것과 똑같은 인증서만 믿어요. 직접 만든 인증서를 쓰는 서버에 써요. |
+| `cert` | 클라이언트의 인증서(중간 인증서 포함)예요. PEM 글이나 `{ file: id }`로 넣어요. `key`와 함께 넣어야 해요. |
+| `key` | 클라이언트의 비밀 키(암호로 잠기지 않은 PEM: PKCS#8, PKCS#1, SEC1)예요. 글이나 `{ file: id }`로 넣어요. `cert`와 같은 파일에 있어도 돼요. `cert`와 함께 넣어야 해요. |
+| `alpn` | 핸드셰이크에서 제안할 응용 프로토콜(ALPN) 목록이에요(예: `["tds/8.0"]`). 최대 8개, 각 1~255바이트 ASCII예요. |
 | `verify` | `false`면 인증서를 확인하지 않아요. 기본값은 `true`예요. |
+
+`ca`, `cert`, `key`의 글이나 파일은 각각 최대 100 KB까지예요. 비밀번호로 잠긴 비밀 키는 지원하지 않아요. 사용자에게 비밀번호를 푼 사본을 저장하도록 안내하세요(`openssl pkey -in key.pem -out new.pem`).
 
 **`verify: false`는 쓰지 마세요.** 암호화는 하지만 상대가 누구인지 확인하지 않아서, 중간에서 가로채는 사람이 서버인 척하고 비밀번호와 데이터를
 모두 볼 수 있어요. 직접 만든 인증서를 쓰는 서버라면 사용자에게 그 인증서(PEM)를 받아 `ca`에 넣으세요.
 이때도 만료일과 이름은 확인해요. 연결하는 주소가 인증서의 이름(`subjectAltName`)에 없으면, 있는 이름을 `servername`에 적으세요.
 
-PostgreSQL, MySQL, SMTP처럼 평문으로 시작해 암호화로 바꾸는 규약은 `startTls`를 써요. 받는 것과 설정은 `tls`와 같아요.
+#### 클라이언트 인증서(mTLS)와 `pickPem`
+
+열린 폴더의 비밀 키나 `.pem`·`.key` 파일은 `files.read`로 읽을 수 없어요. 대신 `baton.socket.pickPem()`을 부르면(`socket` 권한 필요) 사용자가 컴퓨터 어디에서나 PEM 파일을 고를 수 있어요.
+Baton이 파일을 확인하고 기억한 뒤(확장마다 최근 100개, 다시 열어도 유지) `{ id, name }`만 돌려줘요. 확장은 파일 경로도 내용도 볼 수 없어요. 돌려받은 `id`를 `ca`, `cert`, `key`에 `{ file: id }`로 넘기세요. 인증서와 비밀 키가 한 파일에 들어 있으면 한 번만 골라 `cert`와 `key` 양쪽에 같은 `{ file: id }`를 넘기면 돼요.
+
+```js
+/** 사용자에게 클라이언트 인증서와 비밀 키를 고르게 한 뒤 mTLS로 연결해요. */
+async function connectMtls() {
+  const cert = await baton.socket.pickPem();
+  const key = await baton.socket.pickPem();
+  if (!cert || !key) return null;
+  // cert.id와 key.id는 baton.storage에 저장해 두면 다시 열어도 쓸 수 있어요.
+  return baton.socket.connect({
+    host: "db.example.com",
+    port: 5432,
+    tls: { cert: { file: cert.id }, key: { file: key.id } },
+  });
+}
+```
+
+#### 열린 연결에서 암호화 시작하기
+
+PostgreSQL, MySQL, SMTP처럼 평문으로 시작해 암호화로 바꾸는 규약은 `startTls`를 써요. `tls`와 같은 설정을 받고, SQL Server용 `wrap: "tds"`도 쓸 수 있어요.
 읽거나 보내는 중에는 부를 수 없고, 끝날 때까지 `read`와 `write`도 부를 수 없어요.
 
 ```js
@@ -1427,6 +1454,37 @@ async function connectPostgres() {
 }
 ```
 
+#### SQL Server(TDS)
+
+- **TDS 7.x**: 평문 소켓으로 연결한 뒤 전체 암호화(`ENCRYPT_ON`)를 요청하는 `PRELOGIN` 패킷을 보내고, 서버의 `PRELOGIN` 응답을 읽은 다음 `await socket.startTls({ wrap: "tds" })`를 부르세요. Baton이 TLS 1.2 핸드셰이크를 TDS 패킷(`0x12`)으로 감싸 주고받은 뒤 핸드셰이크가 끝나면 일반 TLS로 전환해요. 그 뒤부터는 `LOGIN7`과 일반 TDS 패킷을 그대로 주고받으면 돼요. 로그인 패킷만 암호화하는 방식은 지원하지 않으니 항상 전체 암호화(`ENCRYPT_ON`)를 요청하세요.
+- **TDS 8.0(strict 암호화)**: 평문 `PRELOGIN`이나 `wrap` 없이 처음부터 `alpn: ["tds/8.0"]`을 넣어 `baton.socket.connect`로 TLS 연결을 열어요.
+
+```js
+/** SQL Server에 TDS 7.x(`wrap: "tds"`) 또는 TDS 8.0 strict 모드(`alpn`)로 연결해요. @param {boolean} strict */
+async function connectSqlServer(strict) {
+  if (strict) {
+    return baton.socket.connect({ host: "db.example.com", port: 1433, tls: { alpn: ["tds/8.0"] } });
+  }
+  const socket = await baton.socket.connect({ host: "db.example.com", port: 1433 });
+  try {
+    // ENCRYPT_ON을 요청하는 TDS PRELOGIN 패킷을 보내고 서버의 PRELOGIN 응답을 읽어요.
+    await socket.write(buildPreloginPacket());
+    const reply = await socket.read();
+    if (!reply) throw new Error("PRELOGIN 중에 서버가 연결을 닫았어요.");
+    await socket.startTls({ wrap: "tds" });
+    // 여기부터 일반 TLS 1.2예요: LOGIN7과 일반 TDS 패킷을 보내요.
+    await socket.write(buildLogin7Packet());
+    return socket;
+  } catch (error) {
+    socket.close();
+    throw error;
+  }
+}
+
+function buildPreloginPacket() { return new Uint8Array(0); }
+function buildLogin7Packet() { return new Uint8Array(0); }
+```
+
 ### 다 쓰면 닫기
 
 - 소켓은 [앱 연결](#이-컴퓨터의-앱과-연결하기)과 합쳐 확장마다 16개까지예요. 상대가 연결을 끝냈거나 오류가 났어도 `close`를 불러야 자리가 나요. 예제처럼 `finally`에서 닫으세요.
@@ -1442,6 +1500,33 @@ async function connectPostgres() {
 
 Node의 `net`, `tls`를 쓰는 패키지는 그대로 동작하지 않아요. 연결을 바꿔 끼울 수 있거나 규약만 다루는 순수 JavaScript 패키지를 고르고,
 연결하는 부분은 `baton.socket`으로 만드세요.
+
+### 이름으로 서버 찾기(SRV와 TXT)
+
+MongoDB Atlas(`mongodb+srv://`)처럼 서버 목록과 연결 옵션을 DNS SRV·TXT 레코드로 알려 주는 서비스는 `baton.socket`으로 연결하기 전에 `baton.dns.resolveSrv`와 `baton.dns.resolveTxt`로 조회할 수 있어요.
+
+```js
+/** `mongodb+srv` 호스트를 서버 목록과 TXT 옵션으로 풀어요. @param {string} host */
+async function resolveMongoSrv(host) {
+  const [srv, txt] = await Promise.all([
+    baton.dns.resolveSrv(`_mongodb._tcp.${host}`),
+    baton.dns.resolveTxt(host),
+  ]);
+  const servers = srv.map(({ name, port }) => ({ host: name, port }));
+  const options = new URLSearchParams();
+  for (const pieces of txt) {
+    for (const [key, value] of new URLSearchParams(pieces.join(""))) {
+      options.append(key, value);
+    }
+  }
+  return { servers, options };
+}
+```
+
+- `resolveSrv`는 `priority`, 그다음 `name` 순으로 정렬해 돌려줘요. 호스트 이름은 소문자이고 끝의 점(`.`)은 빼며, 루트(`.`) 대상은 제외해요. `resolveTxt`는 Node.js처럼 레코드 하나를 조각 배열로 돌려주니 `pieces.join("")`으로 이어 쓰세요. 해당 레코드가 없거나(이름이 없는 경우도 포함) 비어 있으면 `[]`를 돌려줘요.
+- 둘 다 선택 인자로 `{ timeout, signal }`을 받아요. `timeout`은 밀리초 단위예요(기본 10,000, 최대 60,000). `signal`에는 `AbortSignal`을 넘겨 취소할 수 있어요.
+- **권한**: DNS 조회는 따로 권한을 추가하지 않고 기존 `socket` 권한을 써요. 앞쪽의 `_` 라벨(예: `_mongodb._tcp.`, `_dmarc.`)은 떼고 나머지 호스트 이름으로 검사하며, 그 이름은 두 단계 이상의 일반 도메인 이름이어야 해요(IP 주소는 안 돼요). `socket` 권한에 포트와 상관없이 그 호스트가 맞는 패턴(예: `cluster0.abcde.mongodb.net:27017`, `*.abcde.mongodb.net:*`)이 있거나, `"ask"`가 들어 있어 사용자가 허락하면 조회할 수 있어요.
+- **SRV 대상 서버에 연결하기**: SRV 조회가 허락되었고 호스트 이름이 세 단계 이상이면, 그 상위 도메인 아래에 있는 반환 `target:port`(예: `cluster0.abcde.mongodb.net`의 경우 `*.abcde.mongodb.net`)는 확장이 멈출 때까지 다시 묻지 않고 `baton.socket.connect`로 연결할 수 있어요(조회당 최대 32개, 실행당 최대 256개). 단, 공인 주소일 때만 해당해요. 대상이 이 컴퓨터나 내부망을 가리키면 `"ask"`가 있을 때 다시 묻거나 거절해요.
 
 ## 로컬 웹 서버
 
@@ -1892,6 +1977,13 @@ baton.views.provide("main", () => ({ body: { type: "message", text: text.empty }
 | 열었거나 연결 중인 소켓과 앱 연결 | 합쳐서 16개 | `connect`가 실패해요 |
 | 소켓과 앱 연결의 `read` 한 번 | 64 KB | 나머지는 다음 `read`에 와요 |
 | 소켓과 앱 연결의 `write` | 1 MB씩 나눠 보냄 | 크기는 메모리 한도 안에서 자유예요 |
+| TLS `ca`, `cert`, `key`(PEM 글 또는 파일) | 각각 100 KB | `connect`, `startTls`, `pickPem`이 실패해요 |
+| TLS `alpn` 프로토콜 | 최대 8개, 각 1~255바이트 ASCII | `connect`, `startTls`가 실패해요 |
+| `socket.pickPem`으로 기억하는 PEM 파일 | 확장마다 100개 | 가장 오래된 것부터 잊어요 |
+| 동시에 실행·대기하는 `baton.dns` 조회 | 동시 4개 / 대기 64개 | 64개까지는 순서대로 기다리고, 그 이상은 실패해요 |
+| `baton.dns`의 `timeout` | 기본 10초, 최대 60초 | 조회가 실패해요 |
+| DNS 응답 하나의 레코드 수 / 전체 크기 | 100개 / 64 KB | 조회가 실패해요 |
+| SRV 결과로 `socket.connect`에 자동 허용되는 대상 | 조회당 32개, 실행당 256개 | 초과한 대상은 따로 권한이 필요해요 |
 | 열었거나 여는 중인 서버 | 4개 | `start`가 실패해요 |
 | 서버가 한 번에 답하는 `fetch` | 32개 | 순서대로 기다려요 |
 | 서버의 `fetch`가 받는 본문 / 답하는 본문 | 5 MB / 5 MB | 요청이 거절돼요 / 500이에요 |

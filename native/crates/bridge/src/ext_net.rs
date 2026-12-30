@@ -11,7 +11,7 @@ use std::time::Duration;
 use baton_core::Core;
 use baton_core::extensions::ext_set_origin;
 use baton_core::orchestra::Orchestra;
-use baton_ext::origin::{self, ASK, TCP};
+use baton_ext::origin::{self, ASK, DNS, TCP};
 use serde_json::Value;
 use tokio::time::Instant;
 use url::{Host, Url};
@@ -43,6 +43,8 @@ struct OriginState {
     always: BTreeMap<String, bool>,
     /// Allowed until this run ends: origin -> whether private addresses are allowed.
     once: BTreeMap<String, bool>,
+    /// How many `tcp://` targets were granted by SRV lookups in this run.
+    srv_granted: usize,
     /// Recently denied origins -> cooldown deadline.
     denied: HashMap<String, Instant>,
 }
@@ -52,7 +54,12 @@ impl Origins {
     pub fn new(listed: Vec<String>, always: BTreeMap<String, bool>) -> Self {
         Self {
             listed,
-            state: Arc::new(Mutex::new(OriginState { always, once: BTreeMap::new(), denied: HashMap::new() })),
+            state: Arc::new(Mutex::new(OriginState {
+                always,
+                once: BTreeMap::new(),
+                srv_granted: 0,
+                denied: HashMap::new(),
+            })),
             ask_lock: Arc::default(),
             source: None,
         }
@@ -73,6 +80,24 @@ impl Origins {
     pub fn of_sockets(listed: &[String], always: BTreeMap<String, bool>) -> Self {
         let address = |pattern: &String| if pattern == ASK { pattern.clone() } else { format!("{TCP}{pattern}") };
         Self::new(listed.iter().map(address).collect(), always)
+    }
+
+    /// Grants `tcp://target:port` origins from an allowed SRV lookup for this run (public addresses only),
+    /// capped at `per_lookup` for this call and `per_run` across the whole run.
+    pub fn grant_srv_targets(&self, targets: &[String], per_lookup: usize, per_run: usize) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut granted_now = 0usize;
+        for target in targets {
+            if granted_now >= per_lookup || state.srv_granted >= per_run {
+                break;
+            }
+            if !target.starts_with(TCP) || state.once.contains_key(target) {
+                continue;
+            }
+            state.once.insert(target.clone(), false);
+            granted_now += 1;
+            state.srv_granted += 1;
+        }
     }
 }
 
@@ -139,7 +164,7 @@ impl Net {
         host: Host<&str>,
         port: u16,
     ) -> Result<Checked, String> {
-        if !can_ever_allow(&origins.listed, origin) {
+        if !can_ever_allow(origins, origin) {
             return Err(unlisted_origin_error(origin));
         }
         let addrs = match host {
@@ -188,11 +213,19 @@ enum Decision {
     Deny(String),
 }
 
+/// How `origin` is written in messages returned to extension scripts (never exposes `dns://`).
+fn shown_origin(origin: &str) -> &str {
+    origin.strip_prefix(DNS).unwrap_or(origin)
+}
+
 fn unlisted_origin_error(origin: &str) -> String {
     // As it is written in the permission.
-    match origin.strip_prefix(TCP) {
-        Some(address) => t!("To connect to {address}, list it in the socket permission.", address),
-        None => t!("To send requests to {origin}, list it in the http permission.", origin),
+    if let Some(address) = origin.strip_prefix(TCP) {
+        t!("To connect to {address}, list it in the socket permission.", address)
+    } else if let Some(host) = origin.strip_prefix(DNS) {
+        t!("To look up {host}, list it in the socket permission.", host)
+    } else {
+        t!("To send requests to {origin}, list it in the http permission.", origin)
     }
 }
 
@@ -310,16 +343,32 @@ fn pattern_allows_private(pattern: &str) -> bool {
     }
 }
 
-/// False when no pattern and no `ask` could ever permit `origin` (checked before DNS to avoid leaks).
-fn can_ever_allow(listed: &[String], origin: &str) -> bool {
-    listed.iter().any(|p| p == ASK || origin::matches(p, origin))
+/// Whether `pattern` from `listed` covers `origin`. A `tcp://host:port` socket pattern also covers `dns://host`
+/// regardless of port; `http(s)://` patterns never cover `dns://` or `tcp://`.
+fn pattern_matches(pattern: &str, origin: &str) -> bool {
+    if origin.starts_with(DNS) {
+        let Some((host, _port)) = pattern.strip_prefix(TCP).and_then(|rest| rest.rsplit_once(':')) else {
+            return false;
+        };
+        return origin::matches(&format!("{DNS}{host}"), origin);
+    }
+    origin::matches(pattern, origin)
+}
+
+/// False when no pattern, no `ask`, and no SRV-granted target could ever permit `origin` (checked before DNS to avoid leaks).
+fn can_ever_allow(origins: &Origins, origin: &str) -> bool {
+    if origins.listed.iter().any(|p| p == ASK || pattern_matches(p, origin)) {
+        return true;
+    }
+    origin.starts_with(TCP)
+        && origins.state.lock().unwrap_or_else(|e| e.into_inner()).once.contains_key(origin)
 }
 
 fn decide_access(listed: &[String], state: &OriginState, origin: &str, private: bool, now: Instant) -> Decision {
     let matched: Vec<&str> = listed
         .iter()
         .map(String::as_str)
-        .filter(|&p| p != ASK && origin::matches(p, origin))
+        .filter(|&p| p != ASK && pattern_matches(p, origin))
         .collect();
     if !matched.is_empty() {
         if !private || matched.iter().any(|p| pattern_allows_private(p)) {
@@ -328,7 +377,22 @@ fn decide_access(listed: &[String], state: &OriginState, origin: &str, private: 
         return Decision::Deny(t!("The request was refused because {origin} points to this computer or a local network.", origin));
     }
 
-    if !listed.iter().any(|p| p == ASK) {
+    let has_ask = listed.iter().any(|p| p == ASK);
+
+    // Targets granted by an allowed SRV lookup work for `socket.connect` even without `ask` or a matching pattern,
+    // but only for public addresses.
+    if origin.starts_with(TCP)
+        && let Some(&allow_private) = state.once.get(origin)
+    {
+        if !private || allow_private {
+            return Decision::Allow;
+        }
+        if !has_ask {
+            return Decision::Deny(t!("The request was refused because {origin} points to this computer or a local network.", origin));
+        }
+    }
+
+    if !has_ask {
         return Decision::Deny(unlisted_origin_error(origin));
     }
 
@@ -339,13 +403,14 @@ fn decide_access(listed: &[String], state: &OriginState, origin: &str, private: 
     }
 
     if state.denied.get(origin).is_some_and(|&until| now < until) {
-        return Decision::Deny(t!("Requests to {origin} are being refused. Try again in a moment.", origin));
+        let shown = shown_origin(origin);
+        return Decision::Deny(t!("Requests to {origin} are being refused. Try again in a moment.", origin = shown));
     }
 
     Decision::Ask
 }
 
-async fn authorize_origin(
+pub(crate) async fn authorize_origin(
     core: &Core,
     origins: &Origins,
     asker: &Asker,
@@ -415,7 +480,8 @@ async fn ask_origin(
             Answer::Always => &mut state.always,
             Answer::Deny | Answer::Secret(_) | Answer::Key(_) | Answer::Path(_) => {
                 state.denied.insert(origin.clone(), Instant::now() + DENY_COOLDOWN);
-                return Err(t!("The user denied the request to {origin}.", origin));
+                let shown = shown_origin(&origin);
+                return Err(t!("The user denied the request to {origin}.", origin = shown));
             }
         };
         // Asked again only for more than before, so `private` is never less than what is there.

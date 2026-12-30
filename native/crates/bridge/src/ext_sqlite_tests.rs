@@ -58,7 +58,7 @@ impl Demo {
         let tmp = Temp::new(name);
         let perms = Permissions::read(allowed.as_object().unwrap()).unwrap();
         // It counts as denied whatever is asked, unless a test puts another one there.
-        let sqlites = Sqlites::new(Arc::new(Access::new(perms)), Picked::new(&tmp.0, "demo", "s"), Asker::fake(|_| Chosen::Deny));
+        let sqlites = Sqlites::new(Arc::new(Access::new(perms)), Picked::databases(&tmp.0, "demo", "s"), Asker::fake(|_| Chosen::Deny));
         Self { tmp, sqlites }
     }
 
@@ -708,9 +708,11 @@ async fn picked_files_need_no_permission_and_are_remembered() {
     demo.close(5).await.unwrap();
 
     // After a restart too, but not for another extension that took its place, and no made-up ids or paths.
-    let again = Picked::new(&demo.tmp.0, "demo", "s");
+    let again = Picked::databases(&demo.tmp.0, "demo", "s");
     assert_eq!(again.find(&id, true).unwrap().1, "elsewhere.db");
-    assert!(Picked::new(&demo.tmp.0, "demo", "other").find(&id, false).is_err());
+    assert!(Picked::databases(&demo.tmp.0, "demo", "other").find(&id, false).is_err());
+    // An id from databases.json must not work as a certificate file.
+    assert!(Picked::certificates(&demo.tmp.0, "demo", "s").find(&id, false).is_err());
     let path = picked_db.to_str().unwrap();
     for (n, wrong) in [json!({ "file": "x" }), json!({ "file": path }), json!({}), json!({ "file": id, "path": "a" })].into_iter().enumerate() {
         let mut params = wrong.clone();

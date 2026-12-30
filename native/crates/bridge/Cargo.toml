@@ -15,6 +15,7 @@ async-channel = "=2.5.0"
 base64 = "=0.22.1"
 dirs = "=6.0.0"
 globset = "=0.4.22"
+hickory-resolver = { version = "=0.26.4", default-features = false, features = ["system-config", "tokio"] }
 # What axum in baton-core uses; it is too much for one handler that answers everything itself.
 hyper = { version = "=1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "=0.1.21", features = ["tokio"] }

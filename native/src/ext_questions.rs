@@ -54,9 +54,12 @@ fn address(id: &'static str, origin: SharedString, cx: &App) -> impl IntoElement
 
 /// What the extension wants, and the address as it is shown.
 fn origin_words(name: &str, origin: &str) -> (SharedString, SharedString) {
-    match origin.strip_prefix(origin::TCP) {
-        Some(server) => (t!("“{name}” wants to connect directly to this server", name).into(), server.to_owned().into()),
-        None => (t!("“{name}” wants to send requests to this address", name).into(), origin.to_owned().into()),
+    if let Some(server) = origin.strip_prefix(origin::TCP) {
+        (t!("“{name}” wants to connect directly to this server", name).into(), server.to_owned().into())
+    } else if let Some(host) = origin.strip_prefix(origin::DNS) {
+        (t!("“{name}” wants to look up this address and connect to its servers", name).into(), host.to_owned().into())
+    } else {
+        (t!("“{name}” wants to send requests to this address", name).into(), origin.to_owned().into())
     }
 }
 
@@ -398,6 +401,12 @@ pub fn open_save_file(
     })
 }
 
+#[derive(Clone, Copy)]
+pub enum OpenFileKind {
+    File { write: bool, create: bool },
+    Pem,
+}
+
 fn open_file_note(write: bool) -> &'static str {
     if write {
         t!("It will be able to read and change this file.")
@@ -406,19 +415,30 @@ fn open_file_note(write: bool) -> &'static str {
     }
 }
 
-/// Asks whether the extension may open a file, then opens the system file picker (or new-file dialog when `create` is
-/// true). The question stays active in [`ExtHost`] until the system dialog finishes.
+fn open_file_copy(name: &str, kind: OpenFileKind) -> (SharedString, &'static str, bool) {
+    match kind {
+        OpenFileKind::File { write, create } => {
+            (SharedString::from(t!("“{name}” wants to open a file", name)), open_file_note(write), create)
+        }
+        OpenFileKind::Pem => (
+            SharedString::from(t!("“{name}” wants to use a certificate or key file", name)),
+            t!("It can use this file to connect to servers, but it can't see what's in it."),
+            false,
+        ),
+    }
+}
+
+/// Asks whether the extension may open a file (or use a certificate/key file), then opens the system file picker
+/// (or new-file dialog when `create` is true). The question stays active in [`ExtHost`] until the system dialog finishes.
 pub fn open_open_file(
     host: Entity<ExtHost>,
     id: u64,
     name: &str,
-    write: bool,
-    create: bool,
+    kind: OpenFileKind,
     window: &mut Window,
     cx: &mut App,
 ) -> DialogId {
-    let title = SharedString::from(t!("“{name}” wants to open a file", name));
-    let note = open_file_note(write);
+    let (title, note, create) = open_file_copy(name, kind);
     let picking = Rc::new(Cell::new(false));
     window.open_alert_dialog(cx, move |dialog, _, cx| {
         let t = tokens(cx);
@@ -488,6 +508,10 @@ mod tests {
     fn a_server_is_told_from_a_web_address() {
         let words = |origin| origin_words("DB", origin);
         assert_eq!(words("tcp://a.b:5432"), ("“DB” wants to connect directly to this server".into(), "a.b:5432".into()));
+        assert_eq!(
+            words("dns://cluster0.abcde.mongodb.net"),
+            ("“DB” wants to look up this address and connect to its servers".into(), "cluster0.abcde.mongodb.net".into()),
+        );
         assert_eq!(words("https://a.b"), ("“DB” wants to send requests to this address".into(), "https://a.b".into()));
     }
 
@@ -506,5 +530,9 @@ mod tests {
     fn open_file_note_reflects_write_mode() {
         assert_eq!(open_file_note(false), "It will be able to read this file.");
         assert_eq!(open_file_note(true), "It will be able to read and change this file.");
+        let (title, note, create) = open_file_copy("DB", OpenFileKind::Pem);
+        assert_eq!(title, "“DB” wants to use a certificate or key file");
+        assert_eq!(note, "It can use this file to connect to servers, but it can't see what's in it.");
+        assert!(!create);
     }
 }
