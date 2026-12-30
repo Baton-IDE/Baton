@@ -46,7 +46,7 @@
       "kind": "other",
       "title": "mcp_fetch",
       "status": "completed",
-      "rawOutput": { "status": 200, "body": "ok" }
+      "rawOutput": { "body": "ok", "status": 200 }
     },
     {
       "sessionUpdate": "tool_call",
