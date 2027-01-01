@@ -853,6 +853,9 @@ pub struct QuotaEntry {
     pub resets_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Raw group name from the usage report (never translated); `None` for ungrouped limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 /// Latest quota entries reported for one account.
@@ -925,5 +928,17 @@ impl Session {
     /// Whether what is in memory counts, not the file.
     pub fn in_use(&self) -> bool {
         self.attached || self.busy || self.draft
+    }
+
+    /// Current model id from `config_options` (the option with id or category `"model"`).
+    pub fn model(&self) -> Option<&str> {
+        let opt = self
+            .config_options
+            .iter()
+            .find(|o| o.id == "model" || o.category.as_deref() == Some("model"))?;
+        match &opt.current_value {
+            ConfigValue::String(s) if !s.is_empty() => Some(s.as_str()),
+            _ => None,
+        }
     }
 }

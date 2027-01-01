@@ -64,6 +64,7 @@ pub fn lead_limit(state: &AppState, session: &Session, now: u64) -> Option<Accou
         state
             .account_usage
             .get(&account_key(&session.agent_id, profile_of(&session.launch))),
+        session.model(),
         now,
     );
     if let Some(lim) = session.limited {
@@ -278,7 +279,8 @@ mod tests {
     use super::*;
     use crate::{
         team::{Lead, TaskParent},
-        types::{AccountUsage, Attachment, QuotaEntry, QuotaStatus, SessionLimit},
+        types::{AccountUsage, Attachment, ConfigOption, ConfigValue, QuotaEntry, QuotaStatus, SessionLimit},
+        usage::quotas_from_usage_report,
     };
     use serde_json::Map;
     use std::collections::BTreeMap;
@@ -381,6 +383,7 @@ mod tests {
                 utilization: None,
                 resets_at: Some(now + 60_000),
                 detail: None,
+                group: None,
             },
         );
         let mut state = AppState::new();
@@ -431,6 +434,51 @@ mod tests {
                 now,
             ),
             Some(AccountLimit { resets_at: None })
+        );
+    }
+
+    #[test]
+    fn lead_limit_checks_antigravity_model_group() {
+        let now_sec = 1_000_000u64;
+        let now = now_sec * 1000;
+        let reset = (now_sec + 600) * 1000;
+        let report = serde_json::json!({ "groups": [
+            { "name": "Gemini Models", "buckets": [
+                { "id": "g-5h", "window": "5h", "remaining_fraction": 0.6 },
+            ]},
+            { "name": "Claude and GPT models", "buckets": [
+                { "id": "c-5h", "window": "5h", "remaining_fraction": 0.0, "resets_at": now_sec + 600 },
+            ]},
+        ]});
+        let entries = quotas_from_usage_report(&report)
+            .into_iter()
+            .map(|e| (e.id.clone(), e))
+            .collect();
+        let mut state = AppState::new();
+        state.account_usage.insert(
+            "antigravity/default".to_owned(),
+            AccountUsage { entries, updated_at: now },
+        );
+
+        let with_model = |model: &str| Session {
+            agent_id: "antigravity".to_owned(),
+            config_options: vec![ConfigOption {
+                id: "model".to_owned(),
+                name: "Model".to_owned(),
+                description: None,
+                category: Some("model".to_owned()),
+                option_type: "select".to_owned(),
+                current_value: ConfigValue::String(model.to_owned()),
+                options: None,
+                extra: Map::new(),
+            }],
+            ..make_session("antigravity:s1")
+        };
+
+        assert_eq!(lead_limit(&state, &with_model("gemini-4-neon"), now), None);
+        assert_eq!(
+            lead_limit(&state, &with_model("claude-opus-4"), now),
+            Some(AccountLimit { resets_at: Some(reset) })
         );
     }
 

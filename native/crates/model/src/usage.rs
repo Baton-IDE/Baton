@@ -3,6 +3,7 @@
 
 use crate::types::{AccountUsage, QuotaEntry, QuotaStatus};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// Active limit returned by [`account_limit`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +55,7 @@ fn claude_entry(kind: &str, w: &serde_json::Map<String, Value>, detail: Option<&
         utilization,
         resets_at,
         detail: detail.map(ToOwned::to_owned),
+        group: None,
     }
 }
 
@@ -153,6 +155,7 @@ pub fn quotas_from_usage_report(usage: &Value) -> Vec<QuotaEntry> {
             continue;
         };
         let g_name = g_obj.get("name").and_then(Value::as_str);
+        let raw_group = g_name.unwrap_or_default().to_owned();
         let group = group_label(g_name);
         let detail = g_obj
             .get("description")
@@ -207,28 +210,105 @@ pub fn quotas_from_usage_report(usage: &Value) -> Vec<QuotaEntry> {
                 utilization: left.map(|f| (1.0 - f) * 100.0),
                 resets_at,
                 detail: detail.clone(),
+                group: Some(raw_group.clone()),
             });
         }
     }
     out
 }
 
+fn max_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (x, y) => x.or(y),
+    }
+}
+
+fn model_family(model: Option<&str>) -> Option<&'static str> {
+    let m = model?.to_lowercase();
+    if m.starts_with("gemini") {
+        Some("gemini")
+    } else if m.contains("claude") || m.contains("gpt") {
+        Some("claude") // "Claude and GPT models"
+    } else {
+        None
+    }
+}
+
 /// Whether an account's usage report shows an active limit (future or unknown reset).
-pub fn account_limit(usage: Option<&AccountUsage>, now_ms: u64) -> Option<AccountLimit> {
+/// For grouped reports (e.g. Antigravity), `model` selects matching model-family groups;
+/// without a matching family, every group must be spent.
+pub fn account_limit(
+    usage: Option<&AccountUsage>,
+    model: Option<&str>,
+    now_ms: u64,
+) -> Option<AccountLimit> {
     let usage = usage?;
-    let mut hit = false;
-    let mut max_reset: Option<u64> = None;
+    let is_spent =
+        |entry: &QuotaEntry| entry.status == QuotaStatus::Limited && entry.resets_at.is_none_or(|r| r > now_ms);
+
+    let mut ungrouped_hit = false;
+    let mut ungrouped_max: Option<u64> = None;
+    let mut groups: BTreeMap<&str, Option<Option<u64>>> = BTreeMap::new();
+
     for entry in usage.entries.values() {
-        if entry.status == QuotaStatus::Limited && entry.resets_at.is_none_or(|r| r > now_ms) {
-            hit = true;
-            if let Some(r) = entry.resets_at {
-                max_reset = Some(max_reset.map_or(r, |m| m.max(r)));
+        if let Some(group) = entry.group.as_deref() {
+            let slot = groups.entry(group).or_insert(None);
+            if is_spent(entry) {
+                *slot = Some(match *slot {
+                    None => entry.resets_at,
+                    Some(prev) => max_opt(prev, entry.resets_at),
+                });
             }
+        } else if is_spent(entry) {
+            ungrouped_hit = true;
+            ungrouped_max = max_opt(ungrouped_max, entry.resets_at);
         }
     }
-    hit.then_some(AccountLimit {
-        resets_at: max_reset,
-    })
+
+    let ungrouped_limit = ungrouped_hit.then_some(AccountLimit {
+        resets_at: ungrouped_max,
+    });
+
+    let grouped_limit = if groups.is_empty() {
+        None
+    } else {
+        let family = model_family(model);
+        let own: Vec<Option<Option<u64>>> = family
+            .map(|f| {
+                groups
+                    .iter()
+                    .filter(|(name, _)| name.to_lowercase().contains(f))
+                    .map(|(_, spent)| *spent)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !own.is_empty() {
+            let mut hit = false;
+            let mut max_reset = None;
+            for reset in own.into_iter().flatten() {
+                hit = true;
+                max_reset = max_opt(max_reset, reset);
+            }
+            hit.then_some(AccountLimit {
+                resets_at: max_reset,
+            })
+        } else if groups.values().all(Option::is_some) {
+            let min_reset = groups.values().copied().flatten().flatten().min();
+            Some(AccountLimit {
+                resets_at: min_reset,
+            })
+        } else {
+            None
+        }
+    };
+
+    match (ungrouped_limit, grouped_limit) {
+        (None, other) | (other, None) => other,
+        (Some(a), Some(b)) => Some(AccountLimit {
+            resets_at: max_opt(a.resets_at, b.resets_at),
+        }),
+    }
 }
 
 /// Parse an ASCII ISO-8601 / RFC 3339 timestamp into Unix epoch milliseconds.
@@ -400,6 +480,7 @@ mod tests {
         assert_eq!(five.utilization, Some(25.0));
         assert_eq!(five.resets_at, Some(1000));
         assert_eq!(five.detail.as_deref(), Some("Using extra usage"));
+        assert_eq!(five.group, None);
 
         let seven = entries.iter().find(|e| e.id == "claude:seven_day").unwrap();
         assert_eq!(seven.status, QuotaStatus::Limited);
@@ -435,6 +516,7 @@ mod tests {
         assert!((entries[0].utilization.unwrap() - 95.0).abs() < 1e-9);
         assert_eq!(entries[0].resets_at, Some(1_700_000_000_000));
         assert_eq!(entries[0].detail.as_deref(), Some("GPT-5"));
+        assert_eq!(entries[0].group.as_deref(), Some("codex"));
 
         assert_eq!(entries[1].id, "antigravity:Gemini Models-weekly");
         assert_eq!(entries[1].label, "Gemini weekly limit");
@@ -444,6 +526,7 @@ mod tests {
             entries[1].resets_at,
             parse_iso8601_ms("2026-12-23T12:30:45.250Z")
         );
+        assert_eq!(entries[1].group.as_deref(), Some("Gemini Models"));
     }
 
     #[test]
@@ -474,6 +557,7 @@ mod tests {
                 utilization: Some(100.0),
                 resets_at: Some(2_000),
                 detail: None,
+                group: None,
             },
         );
         entries.insert(
@@ -485,6 +569,7 @@ mod tests {
                 utilization: Some(100.0),
                 resets_at: Some(5_000),
                 detail: None,
+                group: None,
             },
         );
         let usage = AccountUsage {
@@ -492,11 +577,72 @@ mod tests {
             updated_at: 1_000,
         };
         assert_eq!(
-            account_limit(Some(&usage), 3_000),
+            account_limit(Some(&usage), None, 3_000),
             Some(AccountLimit {
                 resets_at: Some(5_000)
             })
         );
-        assert_eq!(account_limit(Some(&usage), 5_000), None);
+        assert_eq!(account_limit(Some(&usage), None, 5_000), None);
+    }
+
+    #[test]
+    fn account_limit_picks_group_by_model() {
+        let usage_from = |report: Value| AccountUsage {
+            entries: quotas_from_usage_report(&report)
+                .into_iter()
+                .map(|e| (e.id.clone(), e))
+                .collect(),
+            updated_at: 0,
+        };
+        let now_sec = 1_000_000u64;
+        let now = now_sec * 1000;
+        let reset_iso = "1970-01-12T14:00:00Z";
+        let reset = parse_iso8601_ms(reset_iso).unwrap();
+        assert!(reset > now);
+
+        let antigravity = usage_from(json!({ "groups": [
+            { "name": "Gemini Models", "buckets": [
+                { "id": "gemini-5h", "window": "5h", "remaining_fraction": 0.4, "resets_at": now_sec + 60 },
+            ]},
+            { "name": "Claude and GPT models", "buckets": [
+                { "id": "3p-5h", "window": "5h", "remaining_fraction": 0.0, "reset_time": reset_iso },
+                { "id": "3p-weekly", "window": "weekly", "remaining_fraction": 0.5 },
+            ]},
+        ]}));
+        assert_eq!(account_limit(Some(&antigravity), Some("gemini-3-pro"), now), None);
+        assert_eq!(
+            account_limit(Some(&antigravity), Some("claude-opus-5-5"), now),
+            Some(AccountLimit { resets_at: Some(reset) })
+        );
+        assert_eq!(
+            account_limit(Some(&antigravity), Some("gpt-oss-120b"), now),
+            Some(AccountLimit { resets_at: Some(reset) })
+        );
+        assert_eq!(account_limit(Some(&antigravity), None, now), None);
+        assert_eq!(account_limit(Some(&antigravity), Some("whatever"), now), None);
+
+        let both_spent = usage_from(json!({ "groups": [
+            { "name": "Gemini Models", "buckets": [
+                { "id": "g", "remaining_fraction": 0.0, "resets_at": now_sec + 500 },
+            ]},
+            { "name": "Claude and GPT models", "buckets": [
+                { "id": "c", "remaining_fraction": 0.0, "resets_at": now_sec + 100 },
+            ]},
+        ]}));
+        assert_eq!(
+            account_limit(Some(&both_spent), None, now),
+            Some(AccountLimit { resets_at: Some((now_sec + 100) * 1000) })
+        );
+
+        let codex = usage_from(json!({ "groups": [
+            { "name": "codex", "buckets": [
+                { "id": "codex-primary", "window": "5h", "remaining_fraction": 0.0 },
+                { "id": "codex-secondary", "window": "weekly", "remaining_fraction": 0.3, "resets_at": now_sec + 5 },
+            ]},
+        ]}));
+        assert_eq!(
+            account_limit(Some(&codex), Some("gpt-5.5-codex"), now),
+            Some(AccountLimit { resets_at: None })
+        );
     }
 }

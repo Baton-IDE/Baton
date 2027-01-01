@@ -240,6 +240,7 @@ mod tests {
             utilization: Some(41.6),
             resets_at: Some(1000 + 2 * 3_600_000),
             detail: Some("Max".into()),
+            group: None,
         };
         assert_eq!(quota_text(&entry, 1000), "42% used · Resets in 2h · Max");
     }

@@ -1043,12 +1043,10 @@ impl AppState {
             Action::SessionLimited { key, resets_at } => {
                 let now = now_ms();
                 if let Some(idx) = self.session_index(&key) {
-                    let account = {
-                        let s = &self.sessions[idx];
-                        account_key(&s.agent_id, profile_of(&s.launch))
-                    };
-                    let fallback =
-                        account_limit(self.account_usage.get(&account), now).and_then(|l| l.resets_at);
+                    let s = &self.sessions[idx];
+                    let account = account_key(&s.agent_id, profile_of(&s.launch));
+                    let fallback = account_limit(self.account_usage.get(&account), s.model(), now)
+                        .and_then(|l| l.resets_at);
                     self.sessions[idx].limited = Some(SessionLimit {
                         resets_at: resets_at.or(fallback),
                         dismissed: false,
@@ -2613,6 +2611,7 @@ mod tests {
             utilization: None,
             resets_at: None,
             detail: None,
+            group: None,
         };
         let mut state = AppState::new();
         state.apply(Action::AccountUsage {

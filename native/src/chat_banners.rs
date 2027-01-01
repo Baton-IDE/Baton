@@ -101,6 +101,7 @@ pub(crate) fn handoff_candidates<'a>(
                     state
                         .account_usage
                         .get(&account_key(&a.id, DEFAULT_PROFILE)),
+                    None,
                     now_ms,
                 )
                 .is_none()
@@ -854,6 +855,7 @@ mod tests {
                 utilization: Some(100.0),
                 resets_at: Some(now + 60_000),
                 detail: None,
+                group: None,
             },
         );
         state.account_usage.insert(
